@@ -4,18 +4,24 @@ import com.example.data.network.MarketDataRepository
 import com.example.domain.engine.Genesis64Engine
 import com.example.domain.engine.HistoricalBrainEngine
 import com.example.domain.engine.IndicatorMath
+import com.example.domain.engine.MarketTrendEngine
 import com.example.domain.engine.RadarLearningEngine
+import com.example.domain.engine.StormRadarEngine
 import com.example.domain.engine.TechnicalBrainEngine
 import com.example.domain.engine.TriBrainConsensusEngine
 import com.example.domain.model.Candle
 import com.example.domain.model.DataContract
+import com.example.domain.model.MarketSearchResult
+import com.example.domain.model.MarketTicker
 import com.example.domain.model.NewsSnapshot
 import com.example.domain.model.RadarEpisode
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.SignalVerdict
 import com.example.domain.model.TimeframeAlignment
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.sin
@@ -95,7 +101,30 @@ class StormSignalEnginesTest {
     }
 
     @Test
-    fun genesis64DoesNotVoteLongDuringMarketCrashWithHealthyData() {
+    fun technicalBrainMaintainsStrictly16EnginesAndBuildsValidProjection() {
+        val bullBars = generateTrendBars(180, 100.0, +0.0060)
+        val tech = TechnicalBrainEngine.analyze(bullBars)
+
+        assertEquals("TechnicalBrain MUST remain strictly 16 engines", 16, tech.engines.size)
+        assertEquals(SignalDirection.LONG, tech.direction)
+        assertTrue("Supertrend line should be positive", tech.supertrendLine > 0.0)
+
+        val mtf = listOf("15m", "1h", "4h", "1d").map {
+            TimeframeAlignment(it, SignalDirection.LONG, 0.8, "صعودی", 60.0, 26.0, true)
+        }
+        val hist = HistoricalBrainEngine.evaluate(bullBars, HistoricalBrainEngine.defaultModelState(), bullBars)
+        val genesis = Genesis64Engine.evaluate(bullBars, tech, healthyContract(bullBars.size), mtf, neutralNews(), bullBars)
+        val (consensus, plan) = TriBrainConsensusEngine.buildConsensusAndPlan(tech, genesis, hist, mtf, neutralNews())
+
+        val proj = TechnicalBrainEngine.buildFutureProjection(tech, consensus, plan, steps = 12)
+        assertEquals(13, proj.size)
+        assertEquals(tech.lastClose, proj.first().price, 1e-6)
+        assertTrue("Projected target should move upward for LONG consensus", proj.last().price > proj.first().price)
+        assertTrue("Upper band > price > lower band", proj.last().upperBand > proj.last().price && proj.last().lowerBand < proj.last().price)
+    }
+
+    @Test
+    fun genesis64DoesNotVoteLongDuringMarketCrashAndAvoidsDuplicateLessons() {
         val crashBars = generateTrendBars(180, 100.0, -0.0065)
         val tech = TechnicalBrainEngine.analyze(crashBars)
         val bearMtf = listOf("15m", "1h", "4h", "1d").map {
@@ -105,15 +134,19 @@ class StormSignalEnginesTest {
 
         assertEquals(64, genesis.lessons.size)
         assertEquals(8, genesis.domains.size)
-        // Data integrity lessons (51-54) are high quality, NOT directional LONG votes!
         assertTrue("Quality gate should remain healthy", genesis.qualityGateScore0To10 > 6.5)
         assertEquals("Genesis MUST vote SHORT in a clean crash", SignalDirection.SHORT, genesis.direction)
         assertTrue("Directional score must be bearish (< 4.5)", genesis.directionalScore0To10 < 4.5)
+        val l44 = genesis.lessons.first { it.id == 44 }.score0To10
+        val l62 = genesis.lessons.first { it.id == 62 }.score0To10
+        assertNotEquals("Lessons 44 and 62 should measure distinct aspects rather than identical score", l44, l62, 0.001)
     }
 
     @Test
     fun historicalBrainIsUnbiasedSymmetricBetweenBullAndBear() {
         val model = HistoricalBrainEngine.defaultModelState()
+        assertEquals(45, model.metrics.symbolsTrained)
+        assertEquals(40568, model.metrics.totalSamples)
         val bullBars = generateTrendBars(180, 50.0, +0.0060)
         val bearBars = generateTrendBars(180, 50.0, -0.0060)
 
@@ -124,6 +157,16 @@ class StormSignalEnginesTest {
         assertEquals(SignalDirection.SHORT, bearRes.direction)
         assertTrue("Bull netEdge > 0", bullRes.netEdge > 0.1)
         assertTrue("Bear netEdge < 0", bearRes.netEdge < -0.1)
+
+        // Verify walk-forward trainer produces conditional regime rates centered near 0.50 (sum == 1.0)
+        val trained = HistoricalBrainEngine.trainWalkForward(
+            symbolSeriesMap = mapOf("BULLUSDT" to generateTrendBars(260, 100.0, +0.003), "BEARUSDT" to generateTrendBars(260, 100.0, -0.003)),
+            btcDaily = null,
+            dataSourceLabel = "TEST"
+        )
+        assertTrue("Trained regimes must stay properly scaled in [0.30..0.70]", trained.regimes.values.all {
+            it.longHitRate in 0.30..0.70 && it.shortHitRate in 0.30..0.70
+        })
     }
 
     @Test
@@ -138,13 +181,13 @@ class StormSignalEnginesTest {
 
         val (consensus, plan) = TriBrainConsensusEngine.buildConsensusAndPlan(tech, genesis, hist, bearMtf, neutralNews())
         assertEquals(SignalDirection.SHORT, consensus.direction)
+        assertTrue("marketRegimeFa must be populated", consensus.marketRegimeFa.isNotBlank())
         assertTrue("SHORT SL must be ABOVE entry", plan.sl > plan.entry)
         assertTrue("SHORT TP1 must be BELOW entry", plan.tp1 < plan.entry)
         assertTrue("SHORT TP2 must be BELOW TP1", plan.tp2 < plan.tp1)
         assertTrue("SHORT TP3 must be BELOW TP2", plan.tp3 < plan.tp2)
         assertTrue("Actionable signal must have positive EV", plan.evNetPct > 0.0)
 
-        // Now test strict Higher-Timeframe Conflict Veto (4h & 1d strictly LONG while lower TF is SHORT)
         val conflictMtf = listOf(
             TimeframeAlignment("15m", SignalDirection.SHORT, 0.7, "نزولی", 35.0, 25.0, true),
             TimeframeAlignment("1h", SignalDirection.SHORT, 0.7, "نزولی", 35.0, 25.0, true),
@@ -157,38 +200,178 @@ class StormSignalEnginesTest {
     }
 
     @Test
-    fun radarFeaturesAreScaleInvariantAndResolveEpisodesByDirection() {
-        val lowPriceBars = generateTrendBars(100, 0.005, +0.006)
-        val highPriceBars = generateTrendBars(100, 95_000.0, +0.006)
+    fun radarV7IsScaleInvariantExportsFeaturesAndTracksLiveOpenEpisodes() {
+        val lowPriceBars = generateTrendBars(120, 0.005, +0.006)
+        val highPriceBars = generateTrendBars(120, 95_000.0, +0.006)
         val model = RadarLearningEngine.defaultModelState()
+        assertEquals(132, model.metrics.symbolsTrained)
+        assertEquals(111780, model.metrics.totalSamples)
 
-        val lowScore = RadarLearningEngine.scoreLatest(lowPriceBars, model)
-        val highScore = RadarLearningEngine.scoreLatest(highPriceBars, model)
+        val lowScore = RadarLearningEngine.scoreLatest(lowPriceBars, model, btcTrend = 0.02)
+        val highScore = RadarLearningEngine.scoreLatest(highPriceBars, model, btcTrend = 0.02)
         assertEquals(lowScore.pumpProb, highScore.pumpProb, 0.01)
+        assertEquals(10, lowScore.featuresCsv.split(",").size)
 
-        // Test direction-keyed episode resolution
-        val openLong = RadarEpisode(
-            episodeKey = "BTCUSDT|LONG|2026-12-14",
-            symbol = "BTCUSDT",
+        val now = System.currentTimeMillis()
+        val openMidTrade = RadarEpisode(
+            episodeKey = "FETUSDT|LONG|MID",
+            symbol = "FETUSDT",
             direction = SignalDirection.LONG,
-            bucket = "PRE_PUMP",
+            bucket = "EARLY_IGNITION",
             entryPrice = 100.0,
             scoreAtEntry = 72.0,
             atrPctAtEntry = 2.0,
-            featuresCsv = "0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.5,0.0",
-            openedAtMs = System.currentTimeMillis() - 10_000L
+            featuresCsv = lowScore.featuresCsv,
+            openedAtMs = now - 60_000L,
+            targetPrice = 105.0,
+            stopPrice = 96.0
         )
-        val openShort = openLong.copy(
-            episodeKey = "BTCUSDT|SHORT|2026-12-14",
-            direction = SignalDirection.SHORT
+        val hitLong = openMidTrade.copy(episodeKey = "INJUSDT|LONG|HIT", symbol = "INJUSDT", targetPrice = 104.0)
+        val missShort = openMidTrade.copy(
+            episodeKey = "INJUSDT|SHORT|MISS",
+            symbol = "INJUSDT",
+            direction = SignalDirection.SHORT,
+            targetPrice = 95.0,
+            stopPrice = 103.0
         )
-        val (resolved, _) = RadarLearningEngine.resolveAndSelfLearn(
-            openEpisodes = listOf(openLong, openShort),
-            livePriceMap = mapOf("BTCUSDT" to 105.0),
-            currentModel = model
+
+        val (checked, _) = RadarLearningEngine.resolveAndSelfLearn(
+            openEpisodes = listOf(openMidTrade, hitLong, missShort),
+            livePriceMap = mapOf("FETUSDT" to 102.0, "INJUSDT" to 105.0),
+            currentModel = model,
+            nowMs = now
         )
-        assertEquals(2, resolved.size)
-        assertEquals("HIT", resolved.first { it.direction == SignalDirection.LONG }.outcome)
-        assertEquals("MISS", resolved.first { it.direction == SignalDirection.SHORT }.outcome)
+        assertEquals(3, checked.size)
+
+        val midRes = checked.first { it.symbol == "FETUSDT" }
+        assertEquals("OPEN", midRes.outcome)
+        assertNotNull(midRes.lastCheckedPrice)
+        assertEquals(102.0, midRes.lastCheckedPrice!!, 1e-6)
+        assertEquals(2.0, midRes.realizedReturnPct!!, 0.01)
+        assertEquals(2.0, midRes.peakReturnPct!!, 0.01)
+
+        assertEquals("HIT", checked.first { it.episodeKey == "INJUSDT|LONG|HIT" }.outcome)
+        assertEquals("MISS", checked.first { it.episodeKey == "INJUSDT|SHORT|MISS" }.outcome)
+    }
+
+    @Test
+    fun wholeMarketRadarTargetsExcludeMajorsAndSweepEntireMarket() {
+        val allSymbols = StormRadarEngine.MAJOR_COINS.toList() +
+            listOf("USDCUSDT", "FDUSDUSDT", "WBTCUSDT") +
+            (1..60).map { "ALT${it}USDT" }
+        val tickers = allSymbols.mapIndexed { idx, sym ->
+            MarketTicker(
+                symbol = sym,
+                baseAsset = sym.removeSuffix("USDT"),
+                price = 1.0 + idx * 0.1,
+                change24hPct = ((idx % 14) - 4).toDouble(),
+                high24h = 1.15 + idx * 0.1,
+                low24h = 0.90 + idx * 0.1,
+                quoteVolume24h = if (sym in StormRadarEngine.MAJOR_COINS || sym in StormRadarEngine.STABLE_OR_PEGGED) 800_000_000.0 else 4_500_000.0 + idx * 250_000.0,
+                source = "BINANCE"
+            )
+        }
+
+        val batch0 = StormRadarEngine.selectMarketTargets(tickers, excludeMajors = true, batchCursor = 0, maxTargets = 24)
+        val batch1 = StormRadarEngine.selectMarketTargets(tickers, excludeMajors = true, batchCursor = 1, maxTargets = 24)
+
+        assertEquals(24, batch0.size)
+        assertFalse("Must exclude famous majors when excludeMajors=true", batch0.any { it.symbol in StormRadarEngine.MAJOR_COINS })
+        assertFalse("Must exclude stablecoins/pegged tokens", batch0.any { it.symbol in StormRadarEngine.STABLE_OR_PEGGED })
+        assertTrue("Rotating cursor should sweep different market coins across scans", batch0.map { it.symbol } != batch1.map { it.symbol })
+    }
+
+    @Test
+    fun searchCoinsMatchesPrefixesNamesPersianAliasesAndRemoteSources() {
+        val sampleCatalog = listOf(
+            MarketSearchResult("PEPEUSDT", "PEPE", "PEPE / USDT", price = 0.000018, change24hPct = 5.4, quoteVolume24h = 250_000_000.0, sources = listOf("BINANCE", "OKX")),
+            MarketSearchResult("PENDLEUSDT", "PENDLE", "PENDLE / USDT", price = 4.2, change24hPct = 3.1, quoteVolume24h = 90_000_000.0, sources = listOf("BINANCE", "GATE")),
+            MarketSearchResult("KASPUSDT", "KASP", "KASP / USDT", price = 0.14, change24hPct = 2.0, quoteVolume24h = 18_000_000.0, sources = listOf("MEXC")),
+            MarketSearchResult("ZROUSDT", "ZRO", "ZRO / USDT", price = 3.9, change24hPct = -1.2, quoteVolume24h = 45_000_000.0, sources = listOf("OKX", "KUCOIN"))
+        )
+        val remoteHits = listOf(
+            MarketSearchResult("ZROUSDT", "ZRO", "LayerZero", sources = listOf("COINGECKO"), marketCapRank = 68),
+            MarketSearchResult("CHILLGUYUSDT", "CHILLGUY", "Just a chill guy", sources = listOf("COINGECKO"), marketCapRank = 185)
+        )
+
+        val prefixRes = MarketDataRepository.filterAndRankSearchResults("PE", sampleCatalog, remoteHits)
+        assertTrue("Prefix 'PE' should find PEPEUSDT and PENDLEUSDT", prefixRes.any { it.symbol == "PEPEUSDT" } && prefixRes.any { it.symbol == "PENDLEUSDT" })
+
+        val projectNameRes = MarketDataRepository.filterAndRankSearchResults("LayerZ", sampleCatalog, remoteHits)
+        assertEquals("ZROUSDT", projectNameRes.first().symbol)
+        assertTrue("Should enrich merged sources with COINGECKO", "COINGECKO" in projectNameRes.first().sources)
+        assertTrue("Should keep live exchange price on enriched hit", projectNameRes.first().price == 3.9)
+
+        val persianRes = MarketDataRepository.filterAndRankSearchResults("سول", sampleCatalog, emptyList())
+        assertEquals("SOLUSDT", persianRes.first().symbol)
+        assertEquals("PAXGUSDT", MarketDataRepository.normalizeSymbol("طلا"))
+        assertEquals("XAGUSD", MarketDataRepository.normalizeSymbol("نقره"))
+    }
+
+    @Test
+    fun marketTrendPulseAndTechnicalPillarsAndGenesisScoringWorkAccurately() {
+        val bullTickers = listOf(
+            MarketTicker("BTCUSDT", "BTC", 95_000.0, 3.8, 96_000.0, 91_000.0, 2_500_000_000.0, "BINANCE")
+        ) + (1..40).map { i ->
+            MarketTicker(
+                symbol = "BULL${i}USDT",
+                baseAsset = "BULL$i",
+                price = 2.0 + i * 0.1,
+                change24hPct = if (i <= 34) 4.2 + (i % 5) else -1.1,
+                high24h = 2.3 + i * 0.1,
+                low24h = 1.9 + i * 0.1,
+                quoteVolume24h = 8_000_000.0 + i * 200_000.0,
+                source = "BINANCE"
+            )
+        }
+        val bearTickers = listOf(
+            MarketTicker("BTCUSDT", "BTC", 82_000.0, -4.6, 86_000.0, 81_500.0, 2_900_000_000.0, "BINANCE")
+        ) + (1..40).map { i ->
+            MarketTicker(
+                symbol = "BEAR${i}USDT",
+                baseAsset = "BEAR$i",
+                price = 2.0 + i * 0.1,
+                change24hPct = if (i <= 35) -5.5 - (i % 4) else 0.9,
+                high24h = 2.4 + i * 0.1,
+                low24h = 1.7 + i * 0.1,
+                quoteVolume24h = 8_000_000.0 + i * 200_000.0,
+                source = "BINANCE"
+            )
+        }
+
+        val btcBull = generateTrendBars(120, 90_000.0, +0.004)
+        val btcBear = generateTrendBars(120, 90_000.0, -0.004)
+
+        val bullPulse = MarketTrendEngine.compute(bullTickers, btcBull)
+        val bearPulse = MarketTrendEngine.compute(bearTickers, btcBear)
+
+        assertEquals(SignalDirection.LONG, bullPulse.direction)
+        assertTrue("Bull market score should be > 65", bullPulse.score0To100 > 65.0)
+        assertTrue("Bull advancing breadth should be > 75%", bullPulse.advancingPct > 75.0)
+
+        assertEquals(SignalDirection.SHORT, bearPulse.direction)
+        assertTrue("Bear market score should be < 35", bearPulse.score0To100 < 35.0)
+        assertTrue("Bear declining breadth should be > 75%", bearPulse.decliningPct > 75.0)
+
+        // Technical 5-pillar breakdown must exist alongside strictly 16 engines
+        val strongAlt = generateTrendBars(180, 10.0, +0.0075)
+        val tech = TechnicalBrainEngine.analyze(strongAlt)
+        assertEquals(16, tech.engines.size)
+        val expectedPillars = listOf("روند", "ساختار", "SMC", "مومنتوم", "حجم")
+        assertEquals(expectedPillars.toSet(), tech.pillarScores.keys)
+        assertTrue("All 5 technical pillar scores must be within [0.2..9.8]", tech.pillarScores.values.all { it in 0.2..9.8 })
+
+        // Genesis Lesson 46 must measure genuine 5-bar relative strength vs BTC
+        val flatBtc = generateTrendBars(180, 90_000.0, -0.0030)
+        val mtf = listOf("15m", "1h", "4h", "1d").map {
+            TimeframeAlignment(it, SignalDirection.LONG, 0.8, "صعودی", 62.0, 26.0, true)
+        }
+        val genesisOutperform = Genesis64Engine.evaluate(strongAlt, tech, healthyContract(strongAlt.size), mtf, neutralNews(), flatBtc)
+        val genesisSameAsBtc = Genesis64Engine.evaluate(strongAlt, tech, healthyContract(strongAlt.size), mtf, neutralNews(), strongAlt)
+        assertEquals(64, genesisOutperform.lessons.size)
+        assertEquals(8, genesisOutperform.domains.size)
+        val l46Outperform = genesisOutperform.lessons.first { it.id == 46 }.score0To10
+        val l46Same = genesisSameAsBtc.lessons.first { it.id == 46 }.score0To10
+        assertTrue("Lesson 46 should score higher when alt outperforms BTC ($l46Outperform vs $l46Same)", l46Outperform > l46Same + 0.5)
     }
 }

@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import android.util.Log
 import com.example.domain.engine.TechnicalBrainEngine
+import com.example.domain.model.MarketTrendPulse
 import com.example.domain.model.UnifiedAnalysisResult
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -49,7 +50,7 @@ sealed interface DeepAuditUiState {
 
 /**
  * Gemini Deep Institutional Signal Auditor powered by Firebase AI Logic (no API key).
- * Uses gemini-4-carbon with ThinkingLevel.HIGH (and NO maxOutputTokens) for complex multi-brain
+ * Uses gemini-4-hydrogen with ThinkingLevel.HIGH (and NO maxOutputTokens) for complex multi-brain
  * market auditing, paired with automatic transient failover to gemini-3.5-flash-lite.
  */
 class GeminiDeepAuditService {
@@ -72,10 +73,10 @@ class GeminiDeepAuditService {
         )
     }
 
-    // Primary Deep Thinking model: gemini-4-carbon + ThinkingLevel.HIGH + NO maxOutputTokens
+    // Primary Deep Thinking model: gemini-4-hydrogen + ThinkingLevel.HIGH + NO maxOutputTokens
     private val primaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-4-carbon",
+            modelName = "gemini-4-hydrogen",
             systemInstruction = systemPrompt,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
@@ -111,16 +112,19 @@ class GeminiDeepAuditService {
         return false
     }
 
-    fun streamDeepAudit(analysis: UnifiedAnalysisResult): Flow<DeepAuditUiState> = flow {
+    fun streamDeepAudit(
+        analysis: UnifiedAnalysisResult,
+        marketTrend: MarketTrendPulse? = null
+    ): Flow<DeepAuditUiState> = flow {
         emit(DeepAuditUiState.Loading)
-        val prompt = buildAuditPrompt(analysis)
+        val prompt = buildAuditPrompt(analysis, marketTrend)
 
         try {
-            val text = streamFromModel(primaryModel, "gemini-4-carbon (High Thinking)", PRIMARY_TIMEOUT_MS, prompt) { partial ->
-                emit(DeepAuditUiState.Streaming(partial, "gemini-4-carbon (High Thinking)"))
+            val text = streamFromModel(primaryModel, "gemini-4-hydrogen (High Thinking)", PRIMARY_TIMEOUT_MS, prompt) { partial ->
+                emit(DeepAuditUiState.Streaming(partial, "gemini-4-hydrogen (High Thinking)"))
             }
             if (text.isNotBlank()) {
-                emit(DeepAuditUiState.Success(text, "gemini-4-carbon (High Thinking)"))
+                emit(DeepAuditUiState.Success(text, "gemini-4-hydrogen (High Thinking)"))
             } else {
                 emit(DeepAuditUiState.Error("مدل پاسخی برنگرداند. لطفاً دوباره تلاش کنید."))
             }
@@ -185,11 +189,20 @@ class GeminiDeepAuditService {
         sb.toString()
     }
 
-    private fun buildAuditPrompt(a: UnifiedAnalysisResult): String {
+    private fun buildAuditPrompt(
+        a: UnifiedAnalysisResult,
+        marketTrend: MarketTrendPulse? = null
+    ): String {
         val pFmt = { p: Double -> TechnicalBrainEngine.formatSmartPrice(p) }
         val mtfSummary = a.mtfAlignments.joinToString(" | ") {
             "${it.timeframe}: ${it.direction.name} (RSI=${"%.1f".format(it.rsi)}, ADX=${"%.1f".format(it.adx)})"
         }
+        val pillarsSummary = if (a.technical.pillarScores.isNotEmpty()) {
+            a.technical.pillarScores.entries.joinToString(" | ") { (k, v) -> "$k=${"%.1f".format(v)}/10" }
+        } else "ناموجود"
+        val marketTrendSummary = marketTrend?.takeIf { it.totalCoinsEvaluated > 0 }?.let { mt ->
+            "${mt.regimeLabelFa} (${"%.0f".format(mt.score0To100)}/100 | سبز ${mt.advancingPct.toInt()}% | میانه ۲۴h ${"%+.1f".format(mt.medianChange24hPct)}% | برتری آلت ${mt.altOutperformPct.toInt()}%)"
+        } ?: "در دسترس نیست"
         val vetoes = if (a.consensus.vetoReasonsFa.isEmpty()) "بدون وتو"
         else a.consensus.vetoReasonsFa.joinToString(" ; ")
         val topNews = a.news.items.take(3).joinToString(" | ") { it.title }.ifBlank { "بدون خبر مهم" }
@@ -197,10 +210,11 @@ class GeminiDeepAuditService {
         return """
             گزارش کمی لحظه‌ای برای ممیزی عمیق:
             - نماد: ${a.canonicalSymbol} | تایم‌فریم: ${a.interval} | منبع: ${a.source} | قیمت فعلی: ${pFmt(a.price)} (${"%+.2f".format(a.change24hPct)}% در ۲۴ ساعت)
+            - نبض و روند کل بازار کریپتو: $marketTrendSummary
             - کیفیت داده OHLCV: سلامت ${(a.contract.integrityScore * 100).toInt()}% | کندل بسته: ${a.contract.closedBarsCount} | کندل گمشده: ${a.contract.missingBars}
             - اجماع نهایی سه‌مغز: ${a.consensus.verdict.labelFa} | امتیاز ${"%.1f".format(a.consensus.unifiedScore0To100)}/100 | اطمینان ${"%.1f".format(a.consensus.confidence0To100)}% | درجه ${a.consensus.signalGrade}
             - وتوها و هشدارهای ریسک: $vetoes
-            - مغز ۱ (تکنیکال ۱۶ موتوره): جهت ${a.technical.direction.name} | امتیاز ${"%.1f".format(a.technical.score0To10)}/10 | خرید=${a.technical.bullCount} فروش=${a.technical.bearCount} | ساختار=${a.technical.bosChochFa} | وایکوف=${a.technical.wyckoffPhaseFa} | RSI=${"%.1f".format(a.technical.rsi14)} | ADX=${"%.1f".format(a.technical.adx14)} | ATR%=${"%.2f".format(a.technical.atrPct)}% | RVOL=${"%.2f".format(a.technical.rvol)}x | Squeeze=${a.technical.squeezeOn || a.technical.squeezeRelease}
+            - مغز ۱ (تکنیکال ۱۶ موتوره): جهت ${a.technical.direction.name} | امتیاز ${"%.1f".format(a.technical.score0To10)}/10 | ۵ ستون ($pillarsSummary) | خرید=${a.technical.bullCount} فروش=${a.technical.bearCount} | ساختار=${a.technical.bosChochFa} | وایکوف=${a.technical.wyckoffPhaseFa} | RSI=${"%.1f".format(a.technical.rsi14)} | ADX=${"%.1f".format(a.technical.adx14)} | ATR%=${"%.2f".format(a.technical.atrPct)}% | RVOL=${"%.2f".format(a.technical.rvol)}x | Squeeze=${a.technical.squeezeOn || a.technical.squeezeRelease}
             - مغز ۲ (جنسیس ۶۴ درس): جهت ${a.genesis.direction.name} | امتیاز جهت‌دار ${"%.1f".format(a.genesis.directionalScore0To10)}/10 | گیت کیفیت/ریسک ${"%.1f".format(a.genesis.qualityGateScore0To10)}/10 | دامنه‌های صعودی=${a.genesis.bullDomains} نزولی=${a.genesis.bearDomains}
             - مغز ۳ (حافظه تاریخی): جهت ${a.historical.direction.name} | شانس لانگ ${(a.historical.longProb * 100).toInt()}% | شانس شورت ${(a.historical.shortProb * 100).toInt()}% | ${a.historical.regimeSummaryFa} | محرک‌ها: ${a.historical.topDriversFa.joinToString(", ")}
             - تایم‌فریم‌های واقعی (MTF): $mtfSummary

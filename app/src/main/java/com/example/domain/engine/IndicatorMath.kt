@@ -17,7 +17,10 @@ import kotlin.math.sqrt
  */
 object IndicatorMath {
 
-    fun clamp(v: Double, lo: Double, hi: Double): Double = max(lo, min(hi, v))
+    fun clamp(v: Double, lo: Double, hi: Double): Double {
+        if (!v.isFinite()) return (lo + hi) * 0.5
+        return max(lo, min(hi, v))
+    }
 
     fun sma(values: List<Double>, period: Int): List<Double> {
         val n = values.size

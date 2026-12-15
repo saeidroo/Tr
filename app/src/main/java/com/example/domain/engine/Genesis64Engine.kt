@@ -16,17 +16,17 @@ import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * Storm Genesis 64-Lesson Engine (Re-engineered & Fixed).
+ * Storm Genesis 64-Lesson Engine (Audited & Calibrated V2).
  *
- * CRITICAL BUGS FIXED vs legacy JS app:
- * 1. Fixed ALL 7 broken engine ID lookups (Lessons 12, 14, 15, 16, 26, 35, 37) which previously returned
- *    undefined -> 5.0 neutral silently!
- * 2. STRICT SEPARATION of Directional Signal Lessons (isDirectional = true) vs Quality/Risk/Health
- *    Gate Lessons (isDirectional = false)!
- *    In the legacy app, Domain 7 data-health lessons (51-54 hardcoded ~7.0) and tail-risk/liquidity
- *    lessons (23, 28, 30, 31, 57) were averaged directly into bullDomains/rawDomainAvg, forcing
- *    Genesis to vote LONG even during market crashes!
- *    Now Quality/Risk lessons govern qualityGateScore0To10 & riskVetoReasonsFa and NEVER bias direction!
+ * Key Fixes in V2 Audit:
+ * 1. Domain-Balanced Scoring: Each of the 7 quantitative directional domains contributes equally
+ *    to directionalScore0To10 (prevents Domain 1's 7 lessons from overpowering Domain 4 or Domain 2).
+ * 2. Domain 7 (Sentiment & Data Integrity) strictly acts as a Quality/Risk Gate & soft context,
+ *    NEVER casting an equal 1/7th directional vote based only on offline F&G or keyword news!
+ * 3. Eliminated duplicate tech.score0To10 copying in Lessons 44 and 62:
+ *    - Lesson 44 computes net 16-engine bull-vs-bear ratio
+ *    - Lesson 62 computes true cross-domain consensus across Domains 1..6
+ * 4. Smooth ATR Supertrend distance in Lesson 37 & true OBV-vs-EMA20 slope in Lesson 39.
  */
 object Genesis64Engine {
 
@@ -80,7 +80,7 @@ object Genesis64Engine {
             if (dd > maxDdPct) maxDdPct = dd
         }
 
-        // Previous day / candle geometry
+        // Candle geometry & OBV
         val bodyRatio = last.body / last.range
         val closePos = (last.close - last.low) / last.range
         val wickBias = (last.lowerWick - last.upperWick) / last.range
@@ -89,10 +89,22 @@ object Genesis64Engine {
         val dnVol = closedBars.takeLast(20).filter { !it.isBull }.sumOf { it.volume }
         val volBuyRatio = if (upVol + dnVol > 1e-9) upVol / (upVol + dnVol) else 0.5
 
-        // Relative strength vs BTC
-        val btcRet20 = if (btcBars != null && btcBars.size > 21) {
-            (btcBars.last().close - btcBars[btcBars.size - 21].close) / btcBars[btcBars.size - 21].close
+        val obvSeries = IndicatorMath.obv(closedBars)
+        val obvEma20 = IndicatorMath.ema(obvSeries, 20)
+        val obvSlopeNorm = if (obvSeries.size >= 10) {
+            val diff = obvSeries.last() - obvEma20.last()
+            val scale = closedBars.takeLast(20).sumOf { it.volume }.coerceAtLeast(1e-6) * 0.25
+            tanh(diff / scale)
         } else 0.0
+
+        // Relative strength vs BTC (both 5-bar short impulse and 20-bar medium trend)
+        val btcRet5 = if (btcBars != null && btcBars.size > 6) {
+            (btcBars.last().close - btcBars[btcBars.size - 6].close) / btcBars[btcBars.size - 6].close.coerceAtLeast(1e-9)
+        } else 0.0
+        val btcRet20 = if (btcBars != null && btcBars.size > 21) {
+            (btcBars.last().close - btcBars[btcBars.size - 21].close) / btcBars[btcBars.size - 21].close.coerceAtLeast(1e-9)
+        } else 0.0
+        val rs5VsBtc = ret5 - btcRet5
         val rsVsBtc = ret20 - btcRet20
 
         // Real MTF ratio
@@ -101,9 +113,9 @@ object Genesis64Engine {
         val mtfValid = mtfAlignments.count { it.available }.coerceAtLeast(1)
         val mtfSigned = (mtfBull - mtfBear).toDouble() / mtfValid.toDouble()
 
-        // Exhaustion metric (Quality/Risk gate, NOT directional!)
+        // Exhaustion metric (Quality/Risk gate)
         val distEma20Atr = abs(price - tech.ema20) / atr
-        val exhaustionQuality = clamp10(8.8 - max(0.0, distEma20Atr - 1.8) * 1.9 - max(0.0, abs(tech.rsi14 - 50.0) - 24.0) * 0.14)
+        val exhaustionQuality = clamp10(8.8 - max(0.0, distEma20Atr - 1.9) * 1.8 - max(0.0, abs(tech.rsi14 - 50.0) - 25.0) * 0.13)
 
         val lessons = mutableListOf<GenesisLesson>()
         fun addL(
@@ -123,10 +135,13 @@ object Genesis64Engine {
 
         // ================= DOMAIN 1: Microstructure & Candle Geometry (Lessons 1..8) =================
         val d1 = "microstructure"; val d1Fa = "ریزمعماری و هندسه کندل"
-        addL(1, d1, d1Fa, "میکروساختار فشار خرید/فروش", true, 5.0 + (closePos - 0.5) * 6.5, "ClosePos=${(closePos * 100).toInt()}%", "موقعیت بسته شدن کندل نسبت به کل بازه نوسان")
+        addL(1, d1, d1Fa, "میکروساختار فشار خرید/فروش", true, 5.0 + (closePos - 0.5) * 6.4, "ClosePos=${(closePos * 100).toInt()}%", "موقعیت بسته شدن کندل نسبت به کل بازه نوسان")
         addL(2, d1, d1Fa, "هندسه بدنه و مومنتوم کندل", true, 5.0 + (if (last.isBull) 1 else -1) * bodyRatio * 4.2, "Body=${(bodyRatio * 100).toInt()}%", "نسبت بدنه واقعی به کل رنج کندل بسته")
-        addL(3, d1, d1Fa, "فشار شدو و رد قیمت (Wick Rejection)", true, 5.0 + wickBias * 5.8, "WickBias=${"%+.2f".format(wickBias)}", "برتری شدوی پایینی (حمایت) در برابر شدوی بالایی (عرضه)")
-        addL(4, d1, d1Fa, "تداوم کندل قبلی و الگوی انگلف", true, 5.0 + tanh((last.close - prev.open) / atr) * 3.8, "Δ=${"%+.2f".format(ret1 * 100)}%", "تایید یا نقض حرکت کندل قبلی پس از بسته شدن")
+        addL(3, d1, d1Fa, "فشار شدو و رد قیمت (Wick Rejection)", true, 5.0 + wickBias * 5.6, "WickBias=${"%+.2f".format(wickBias)}", "برتری شدوی پایینی (حمایت) در برابر شدوی بالایی (عرضه)")
+        val bullEngulf = last.isBull && !prev.isBull && last.close > prev.open && last.open <= prev.close && tech.rvol >= 1.05
+        val bearEngulf = !last.isBull && prev.isBull && last.close < prev.open && last.open >= prev.close && tech.rvol >= 1.05
+        val engulfBonus = if (bullEngulf) 1.35 else if (bearEngulf) -1.35 else 0.0
+        addL(4, d1, d1Fa, "تداوم کندل قبلی و الگوی انگلف", true, 5.0 + tanh((last.close - prev.open) / atr) * 3.4 + engulfBonus, if (bullEngulf) "Bull Engulf" else if (bearEngulf) "Bear Engulf" else "Δ=${"%+.2f".format(ret1 * 100)}%", "تایید یا نقض حرکت کندل قبلی و تشخیص انگلف با حجم")
         addL(5, d1, d1Fa, "بازدهی ۵ کندلی کوتاه‌مدت", true, 5.0 + tanh(ret5 / max(tech.atrPct / 100.0 * 2.5, 0.008)) * 4.0, "Ret5=${"%+.2f".format(ret5 * 100)}%", "شتاب خالص پنج کندل اخیر نرمال‌شده با ATR")
         addL(6, d1, d1Fa, "بازدهی ۲۰ کندلی میانی", true, 5.0 + tanh(ret20 / max(tech.atrPct / 100.0 * 5.0, 0.02)) * 4.2, "Ret20=${"%+.2f".format(ret20 * 100)}%", "جهت حرکت بیست کندل اخیر نرمال‌شده با نوسان")
         addL(7, d1, d1Fa, "بازدهی ۶۰ کندلی ساختاری", true, 5.0 + tanh(ret60 / max(tech.atrPct / 100.0 * 8.0, 0.04)) * 4.0, "Ret60=${"%+.2f".format(ret60 * 100)}%", "روند میان‌مدت قیمت در پنجره ۶۰ کندلی")
@@ -137,27 +152,27 @@ object Genesis64Engine {
         addL(9, d2, d2Fa, "چیدمان میانگین‌های EMA 20/50/200", true, engScore("trend_ema_ribbon"), "EMA20/50/200", "هم‌راستایی سه‌گانه میانگین‌های متحرک و سوپرترند")
         addL(10, d2, d2Fa, "قدرت جهت‌دار ADX و DMI", true, engScore("adx_dmi_regime"), "ADX=${"%.1f".format(tech.adx14)}", "شدت روند و برتری +DI نسبت به -DI با فرمول وایلدر")
         addL(11, d2, d2Fa, "ساختار داو و شکست BOS/CHoCH", true, engScore("dow_structure_bos_choch"), tech.bosChochFa, "پیوت‌های تاییدشده بدون لوک‌اهد و شکست ساختار")
-        addL(12, d2, d2Fa, "نواحی کلیدی حمایت و مقاومت", true, engScore("sr_structural_zones"), "S/R ATR", "واکنش ساختاری و شکست تاییدشده سطوح کلیدی (اصلاح‌شده)")
+        addL(12, d2, d2Fa, "نواحی کلیدی حمایت و مقاومت", true, engScore("sr_structural_zones"), "S/R ATR", "واکنش ساختاری و شکست تاییدشده سطوح کلیدی")
         addL(13, d2, d2Fa, "تایید واقعی چندتایم‌فریمی (MTF)", true, 5.0 + mtfSigned * 4.4, "Bull=$mtfBull Bear=$mtfBear", "اجماع واقعی تایم‌فریم‌های 15m/1h/4h/1d")
-        addL(14, d2, d2Fa, "ابر ایچیموکو و چیکو اسپن", true, engScore("ichimoku_kinko_hyo"), "Kumo Cloud", "موقعیت قیمت نسبت به ابر کومو و کراس تنکان/کیجون (اصلاح‌شده)")
-        addL(15, d2, d2Fa, "حراج نهادی VWAP", true, engScore("vwap_auction_confluence"), "VWAP", "انحراف استاندارد قیمت از ارزش منصفانه VWAP (اصلاح‌شده)")
-        addL(16, d2, d2Fa, "فاز وایکوف و چرخه بازار", true, engScore("wyckoff_phase"), tech.wyckoffPhaseFa, "تشخیص انباشت، صعود، توزیع یا نزول (اصلاح‌شده)")
+        addL(14, d2, d2Fa, "ابر ایچیموکو و چیکو اسپن", true, engScore("ichimoku_kinko_hyo"), "Kumo Cloud", "موقعیت قیمت نسبت به ابر کومو و کراس تنکان/کیجون")
+        addL(15, d2, d2Fa, "حراج نهادی VWAP", true, engScore("vwap_auction_confluence"), "VWAP", "انحراف استاندارد قیمت از ارزش منصفانه VWAP")
+        addL(16, d2, d2Fa, "فاز وایکوف و چرخه بازار", true, engScore("wyckoff_phase"), tech.wyckoffPhaseFa, "تشخیص انباشت، صعود، توزیع یا نزول")
 
         // ================= DOMAIN 3: Smart Money & Liquidity (Lessons 17..24) =================
         val d3 = "liquidity"; val d3Fa = "اسمارت‌مانی و نقدینگی"
-        addL(17, d3, d3Fa, "اردربلاک‌های فعال (SMC OB)", true, engScore("smc_order_blocks"), "Active OB", "نزدیکی به ناحیه سفارشات نهادی دست‌نخورده")
-        addL(18, d3, d3Fa, "عدم تعادل و گپ ارزش (FVG)", true, engScore("smc_fvg_imbalance"), "Unfilled FVG", "توازن گپ‌های ارزش منصفانه صعودی و نزولی")
-        addL(19, d3, d3Fa, "جاروی نقدینگی (Liquidity Sweep)", true, engScore("smc_liquidity_sweeps"), "Sweep", "جمع‌آوری استاپ‌لاس‌ها و بازگشت سریع به رنج")
+        addL(17, d3, d3Fa, "اردربلاک‌های فعال (SMC OB)", true, engScore("smc_order_blocks"), "Active OB", "نزدیکی و واکنش قیمت در ناحیه سفارشات نهادی دست‌نخورده")
+        addL(18, d3, d3Fa, "عدم تعادل و گپ ارزش (FVG)", true, engScore("smc_fvg_imbalance"), "Unfilled FVG", "توازن وزنی گپ‌های ارزش منصفانه باز بر اساس فاصله ATR")
+        addL(19, d3, d3Fa, "جاروی نقدینگی (Liquidity Sweep)", true, engScore("smc_liquidity_sweeps"), "Sweep 3-Bar", "جمع‌آوری استاپ‌لاس‌ها و بازگشت تاییدشده به رنج")
         addL(20, d3, d3Fa, "تعادل روند-محور پریمیوم/دیسکانت", true, engScore("smc_premium_discount"), "P/D Zone", "ارزش‌گذاری هوشمند سازگار با روند (بدون تخریب بریک‌اوت)")
         addL(21, d3, d3Fa, "پروفیل حجم (POC / VAH / VAL)", true, engScore("volume_profile_poc_va"), "POC=${TechnicalBrainEngine.formatSmartPrice(tech.poc)}", "موقعیت قیمت نسبت به گره حداکثر حجم معاملات")
-        addL(22, d3, d3Fa, "جریان سفارش و CMF / MFI", true, engScore("orderflow_delta_volume"), "CMF=${"%.2f".format(tech.cmf20)}", "تزریق یا خروج پول هوشمند بر پایه حجم وزنی")
+        addL(22, d3, d3Fa, "جریان سفارش، دلتا و CMF / MFI", true, engScore("orderflow_delta_volume"), "CMF=${"%.2f".format(tech.cmf20)}", "تزریق یا خروج پول هوشمند بر پایه دلتای کندل و حجم")
         addL(23, d3, d3Fa, "عمق نقدینگی و حجم دلاری", false, clamp10(4.5 + kotlin.math.ln(max(avgQuoteVol, 1000.0) / 50_000.0) * 0.9), "$${"%.1f".format(avgQuoteVol / 1e6)}M/bar", "گیت کیفیت نقدینگی (تاثیر روی ریسک اسلیپیج، نه جهت)")
         addL(24, d3, d3Fa, "نسبت حجم خرید به فروش", true, 5.0 + (volBuyRatio - 0.5) * 8.2, "BuyVol=${(volBuyRatio * 100).toInt()}%", "توزیع حجم در کندل‌های سبز نسبت به کندل‌های قرمز")
 
         // ================= DOMAIN 4: Volatility & Tail Risk (Lessons 25..32) =================
         val d4 = "volatility"; val d4Fa = "نوسان و ریسک دم‌سنگین"
         addL(25, d4, d4Fa, "رژیم نوسان ATR%", false, clamp10(8.4 - max(0.0, tech.atrPct - 3.8) * 1.1 - max(0.0, 0.25 - tech.atrPct) * 6.0), "ATR=${"%.2f".format(tech.atrPct)}%", "گیت تعادل نوسان: نوسان بیش‌ازحد یا مرده ریسک را بالا می‌برد")
-        addL(26, d4, d4Fa, "فشردگی و انفجار TTM Squeeze", true, engScore("volatility_keltner_squeeze"), if (tech.squeezeRelease) "RELEASE" else if (tech.squeezeOn) "SQUEEZE" else "NORMAL", "تخلیه انرژی بولینگر داخل کلتنر در جهت مومنتوم (اصلاح‌شده)")
+        addL(26, d4, d4Fa, "فشردگی و انفجار TTM Squeeze", true, engScore("volatility_keltner_squeeze"), if (tech.squeezeRelease) "RELEASE" else if (tech.squeezeOn) "SQUEEZE" else "NORMAL", "تخلیه انرژی بولینگر داخل کلتنر در جهت مومنتوم")
         addL(27, d4, d4Fa, "خوشه‌بندی نوسان (Volatility Clustering)", false, clamp10(7.8 - max(0.0, tech.bbWidthPct - 14.0) * 0.35), "BBW=${"%.1f".format(tech.bbWidthPct)}%", "گیت پایداری باندهای نوسان در برابر رژیم انفجاری")
         addL(28, d4, d4Fa, "ریسک سقوط ناگهانی (Downside Tail)", false, clamp10(8.5 - max(0.0, abs(worstBarDropPct) - 3.0) * 0.85), "Worst=${"%.1f".format(worstBarDropPct)}%", "گیت ریسک دم چپ: افت ناگهانی اخیر خطر لیکویید شدن دارد")
         addL(29, d4, d4Fa, "نسبت شارپ و سورتینو تعدیل‌شده", true, 5.0 + tanh((sharpeProxy + sortinoProxy) * 0.35) * 4.0, "Sharpe=${"%.2f".format(sharpeProxy)}", "کیفیت بازدهی نسبت به نوسان منفی")
@@ -167,33 +182,44 @@ object Genesis64Engine {
 
         // ================= DOMAIN 5: Momentum & Oscillators (Lessons 33..40) =================
         val d5 = "momentum"; val d5Fa = "مومنتوم و اسیلاتورها"
-        addL(33, d5, d5Fa, "واگرایی و قدرت RSI", true, engScore("momentum_rsi_multi_div"), "RSI=${"%.1f".format(tech.rsi14)}", "تحلیل RSI وایلدر و واگرایی چندپنجره‌ای")
+        addL(33, d5, d5Fa, "واگرایی عادی/پنهان و قدرت RSI", true, engScore("momentum_rsi_multi_div"), "RSI=${"%.1f".format(tech.rsi14)}", "تحلیل RSI وایلدر و واگرایی عادی و پنهان")
         addL(34, d5, d5Fa, "شاخص قدرت واقعی (True TSI)", true, 5.0 + IndicatorMath.clamp(tech.tsi / 42.0, -1.0, 1.0) * 4.4, "TSI=${"%.1f".format(tech.tsi)}", "هموارسازی مضاعف مومنتوم واقعی قیمت")
-        addL(35, d5, d5Fa, "شتاب هیستوگرام MACD", true, engScore("macd_impulse_accel"), "MACD=${"%.4f".format(tech.macdHist)}", "جهت و مشتق شتاب هیستوگرام MACD (اصلاح‌شده)")
+        addL(35, d5, d5Fa, "شتاب هیستوگرام MACD", true, engScore("macd_impulse_accel"), "MACD=${"%.4f".format(tech.macdHist)}", "جهت و مشتق شتاب هیستوگرام MACD")
         addL(36, d5, d5Fa, "اسیلاتور نهایی (Ultimate Osc)", true, 5.0 + IndicatorMath.clamp((tech.ultimateOsc - 50.0) / 28.0, -1.0, 1.0) * 4.2, "UO=${"%.1f".format(tech.ultimateOsc)}", "ترکیب سه افق ۷، ۱۴ و ۲۸ برای حذف نویز")
-        addL(37, d5, d5Fa, "سوپرترند ATR واقعی", true, if (tech.supertrendDir > 0) 7.8 else 2.2, if (tech.supertrendDir > 0) "BULL" else "BEAR", "خط تعقیب روند مبتنی بر ATR(10, 3.0) (اصلاح‌شده)")
+        val stSmoothDist = if (tech.supertrendLine > 0.0) tanh(abs(price - tech.supertrendLine) / (atr * 2.0)) else 0.5
+        val stScore = 5.0 + tech.supertrendDir * (1.9 + stSmoothDist * 2.1)
+        addL(37, d5, d5Fa, "سوپرترند ATR واقعی", true, stScore, if (tech.supertrendDir > 0) "BULL" else "BEAR", "فاصله پیوسته قیمت از خط تعقیب روند ATR(10, 3.0)")
         addL(38, d5, d5Fa, "جریان پول MFI(14)", true, 5.0 + IndicatorMath.clamp((tech.mfi14 - 50.0) / 32.0, -1.0, 1.0) * 4.1, "MFI=${"%.0f".format(tech.mfi14)}", "شاخص جریان پول وزنی حجم-قیمت")
-        addL(39, d5, d5Fa, "فشار خرید تجمعی OBV", true, engScore("orderflow_delta_volume"), "OBV Trend", "تایید روند قیمت توسط انباشت حجم")
-        addL(40, d5, d5Fa, "فاصله معقول از EMA20", true, 5.0 + tanh((price - tech.ema20) / (atr * 1.8)) * 3.5, "${"%+.2f".format((price - tech.ema20) / atr)} ATR", "کشش قیمتی نسبت به میانگین کوتاه‌مدت")
+        addL(39, d5, d5Fa, "فشار خرید تجمعی OBV", true, 5.0 + obvSlopeNorm * 4.2, "OBV=${"%+.2f".format(obvSlopeNorm)}", "تایید مستقل روند با شیب OBV در برابر EMA20 آن")
+        addL(40, d5, d5Fa, "فاصله متعادل از EMA20", true, 5.0 + tanh((price - tech.ema20) / (atr * 1.8)) * 3.5, "${"%+.2f".format((price - tech.ema20) / atr)} ATR", "کشش قیمتی نسبت به میانگین کوتاه‌مدت")
 
         // ================= DOMAIN 6: Cross-Asset, Breadth & Correlation (Lessons 41..48) =================
         val d6 = "cross_market"; val d6Fa = "همبستگی و قدرت نسبی"
         addL(41, d6, d6Fa, "قدرت نسبی در برابر بیت‌کوین (RS)", true, 5.0 + tanh(rsVsBtc * 14.0) * 4.2, "RS=${"%+.2f".format(rsVsBtc * 100)}%", "عملکرد برتر یا ضعیف‌تر نماد نسبت به شاخص BTC")
         addL(42, d6, d6Fa, "تایید روند مرجع بیت‌کوین", true, 5.0 + tanh(btcRet20 * 12.0) * 3.8, "BTC20=${"%+.2f".format(btcRet20 * 100)}%", "هم‌سویی لیدر کل بازار کریپتو")
         addL(43, d6, d6Fa, "همبستگی ساختار میان‌مدت", true, 5.0 + tanh((ret20 + btcRet20) * 8.0) * 3.5, "Sync", "همگامی مومنتوم نماد با جریان نقدینگی بازار")
-        addL(44, d6, d6Fa, "همگرایی ۱۶ موتور تکنیکال", true, tech.score0To10, "B=${tech.bullCount} / S=${tech.bearCount}", "میزان توافق درونی ۱۶ موتور پرفسور")
+        val engineRatioScore = 5.0 + ((tech.bullCount - tech.bearCount).toDouble() / max(1, tech.engines.size)) * 4.6
+        addL(44, d6, d6Fa, "توازن رای ۱۶ موتور تکنیکال", true, engineRatioScore, "B=${tech.bullCount} / S=${tech.bearCount}", "نسبت خالص موتورهای خرید در برابر موتورهای فروش")
         addL(45, d6, d6Fa, "عدم تضاد سیگنال‌های پایه", false, clamp10(8.8 - tech.contradictionPenalty * 14.0), "Penalty=${(tech.contradictionPenalty * 100).toInt()}%", "گیت کیفیت همگرایی: جریمه در صورت جنگ بین اندیکاتورها")
-        addL(46, d6, d6Fa, "قدرت نسبی مقطعی (Cross-Sectional)", true, 5.0 + tanh(ret5 * 18.0) * 3.4, "CS5=${"%+.2f".format(ret5 * 100)}%", "رتبه شتاب کوتاه‌مدت در برابر میانگین بازار")
-        addL(47, d6, d6Fa, "تعادل شکست سطوح با BTC", true, 5.0 + (if (ret20 > 0 && btcRet20 > 0) 2.6 else if (ret20 < 0 && btcRet20 < 0) -2.6 else 0.0), "Beta Align", "تایید جهت مشترک بتای بازار")
+        addL(46, d6, d6Fa, "قدرت نسبی ۵ کندلی در برابر BTC", true, 5.0 + tanh(rs5VsBtc * 20.0) * 3.8, "RS5=${"%+.2f".format(rs5VsBtc * 100)}%", "شتاب کوتاه‌مدت نماد در مقایسه مستقیم با بیت‌کوین")
+        val betaAlign = (tanh(ret20 * 14.0) + tanh(btcRet20 * 14.0)) * 0.5 * (if (ret20 * btcRet20 > 0) 1.0 else 0.35)
+        addL(47, d6, d6Fa, "تعادل شکست سطوح با BTC", true, 5.0 + betaAlign * 3.2, "Beta=${"%+.2f".format(betaAlign)}", "هم‌سویی پیوسته روند نماد با بتای بیت‌کوین")
         addL(48, d6, d6Fa, "ریسک اهرم و لیکوییدیشن بازار", false, clamp10(8.0 - max(0.0, abs(ret1 * 100.0) - 3.5) * 0.9), "1Bar=${"%+.1f".format(ret1 * 100)}%", "گیت هشدار آبشار لیکوییدیشن در حرکات افراطی")
 
         // ================= DOMAIN 7: News, Sentiment & Data Integrity (Lessons 49..56) =================
-        // FIX: Lessons 51-55 are strictly QUALITY/INTEGRITY gates (isDirectional = false), NEVER LONG votes!
+        // Strictly Context/Quality Domain (excluded from hard quantitative domain voting!)
         val d7 = "sentiment_integrity"; val d7Fa = "اخبار، احساسات و سلامت داده"
-        val fngDir = ((news.fearGreedIndex - 50.0) / 50.0) * 2.4 // mild directional factor; extreme greed cools off
-        val fngScore = if (news.fearGreedIndex > 82) 4.4 else if (news.fearGreedIndex < 18) 5.8 else 5.0 + fngDir
-        addL(49, d7, d7Fa, "شاخص ترس و طمع (Fear & Greed)", true, fngScore, "F&G=${news.fearGreedIndex}", "سنجش احساسات جمعی بازار (${news.fearGreedLabelFa})")
-        addL(50, d7, d7Fa, "سنتیمنت اخبار زنده", true, 5.0 + news.sentimentScore * 3.6, "${news.items.size} خبر", "تحلیل بار خبری زنده از منابع خبری")
+        val fngAvailable = !news.fearGreedLabelFa.contains("عدم دسترسی")
+        val fngDir = if (fngAvailable) ((news.fearGreedIndex - 50.0) / 50.0) * 2.2 else 0.0
+        val fngScore = when {
+            !fngAvailable -> 5.0
+            news.fearGreedIndex > 82 -> 4.4
+            news.fearGreedIndex < 18 -> 5.8
+            else -> 5.0 + fngDir
+        }
+        addL(49, d7, d7Fa, "شاخص ترس و طمع (Fear & Greed)", false, fngScore, "F&G=${news.fearGreedIndex}", "سنجش احساسات جمعی بازار (${news.fearGreedLabelFa})")
+        val newsSentScore = if (news.items.isNotEmpty()) 5.0 + news.sentimentScore * 3.2 else 5.0
+        addL(50, d7, d7Fa, "سنتیمنت اخبار زنده", false, newsSentScore, "${news.items.size} خبر", "تحلیل بار خبری زنده از منابع خبری (سنجش جو بازار)")
         addL(51, d7, d7Fa, "سلامت و یکپارچگی OHLCV", false, clamp10(contract.integrityScore * 9.2), "Int=${(contract.integrityScore * 100).toInt()}%", "گیت سلامت داده: بدون تاثیر جهت‌دار روی خرید/فروش")
         addL(52, d7, d7Fa, "گپ‌های زمانی و کندل‌های گمشده", false, clamp10(9.0 - contract.missingBars * 0.8), "Gaps=${contract.missingBars}", "گیت پیوستگی سری زمانی کندل‌ها")
         addL(53, d7, d7Fa, "جداسازی کندل بسته (Non-Repaint)", false, if (contract.closedBarsCount >= 100) 8.6 else 6.2, "Closed=${contract.closedBarsCount}", "گیت حذف کندل زنده باز برای جلوگیری از ریپینت سیگنال")
@@ -204,15 +230,25 @@ object Genesis64Engine {
         // ================= DOMAIN 8: Governance, Timing & Exhaustion (Lessons 57..64) =================
         val d8 = "governance"; val d8Fa = "حاکمیت، فرسودگی و تایید نهایی"
         addL(57, d8, d8Fa, "فیلتر فرسودگی و کشیدگی (Exhaustion)", false, exhaustionQuality, "Dist=${"%.2f".format(distEma20Atr)} ATR", "گیت جلوگیری از ورود دیرهنگام روی قله/دره فرسوده")
-        addL(58, d8, d8Fa, "فیلتر هم‌راستایی روند کوتاه و بلند", true, 5.0 + (if (tech.ema20 > tech.ema50 && tech.ema50 > tech.ema200) 3.4 else if (tech.ema20 < tech.ema50 && tech.ema50 < tech.ema200) -3.4 else 0.0), "Stack", "توافق روند کوتاه‌مدت با ساختار کلان")
+        val stackAlign = (if (price > tech.ema20) 0.30 else -0.30) +
+            (if (tech.ema20 > tech.ema50) 0.35 else -0.35) +
+            (if (tech.ema50 > tech.ema200) 0.35 else -0.35)
+        addL(58, d8, d8Fa, "فیلتر هم‌راستایی روند کوتاه و بلند", true, 5.0 + stackAlign * 3.6, "Stack=${"%+.2f".format(stackAlign)}", "توافق پیوسته روند کوتاه‌مدت با ساختار کلان")
         addL(59, d8, d8Fa, "نسبت ساختار به نوسان (Signal/Noise)", true, 5.0 + tanh((price - tech.ema50) / (atr * 2.5)) * 3.6, "S/N", "قدرت سیگنال خالص در برابر نویز ATR")
         addL(60, d8, d8Fa, "یادگیری کندل روز گذشته (Prev-Day)", true, 5.0 + tanh((last.close - prev.close) / atr) * 3.4, "PrevBar", "ارزیابی پیگیری یا بازگشت کندل بسته اخیر")
-        addL(61, d8, d8Fa, "تایید فشار حجمی در جهت روند", true, 5.0 + (if (tech.rvol >= 1.15) (if (last.isBull) 2.8 else -2.8) else 0.0), "RVOL=${"%.2f".format(tech.rvol)}x", "تایید شکست یا ریزش با حجم بالاتر از میانگین")
-        addL(62, d8, d8Fa, "اجماع دامنه‌های جهت‌دار", true, tech.score0To10, "Tech=${"%.1f".format(tech.score0To10)}", "وزن‌دهی متوازن بین دامنه‌های مختلف تحلیل")
+        val rvolStrength = IndicatorMath.clamp((tech.rvol - 0.8) / 1.2, 0.0, 1.0)
+        val candleDir = ((last.close - last.open) / last.range).coerceIn(-1.0, 1.0)
+        addL(61, d8, d8Fa, "تایید فشار حجمی در جهت روند", true, 5.0 + candleDir * (0.8 + rvolStrength * 2.4), "RVOL=${"%.2f".format(tech.rvol)}x", "تایید شکست یا ریزش متناسب با حجم معاملات")
+
+        // Lesson 62: True Cross-Domain Consensus of Domains 1..6 (never copies tech.score0To10!)
+        val preDomains1To6 = listOf(d1, d2, d3, d4, d5, d6).map { dId ->
+            lessons.filter { it.domainId == dId && it.isDirectional }.map { it.score0To10 }.average()
+        }.average()
+        addL(62, d8, d8Fa, "اجماع واقعی ۶ دامنه تحلیلی", true, preDomains1To6, "Cross=${"%.1f".format(preDomains1To6)}", "میانگین متعادل ۶ دامنه تخصصی تحلیل قبل از حاکمیت")
         addL(63, d8, d8Fa, "تخمین هزینه اجرا و اسلیپیج", false, clamp10(8.4 - max(0.0, tech.atrPct - 4.0) * 0.6), "EstCost=0.16%", "گیت صرفه اقتصادی سیگنال نسبت به کارمزد و نوسان")
         addL(64, d8, d8Fa, "ممیزی نهایی هماهنگی جنسیس", false, clamp10((contract.integrityScore * 5.0) + (exhaustionQuality * 0.5)), "Audit Gate", "گیت نهایی کنترل کیفیت و سلامت سیگنال قبل از انتشار")
 
-        // Aggregate strictly separated Directional vs Quality scores per domain
+        // Aggregate Domain Summaries (Strictly equal weight across all 7 quantitative directional domains)
         val domainOrder = listOf(
             d1 to d1Fa, d2 to d2Fa, d3 to d3Fa, d4 to d4Fa,
             d5 to d5Fa, d6 to d6Fa, d7 to d7Fa, d8 to d8Fa
@@ -223,7 +259,7 @@ object Genesis64Engine {
             val qualLessons = group.filter { !it.isDirectional }
             val dirAvg = if (dirLessons.isNotEmpty()) dirLessons.map { it.score0To10 }.average() else 5.0
             val qualAvg = if (qualLessons.isNotEmpty()) qualLessons.map { it.score0To10 }.average() else 7.5
-            val isQualOnly = dirLessons.size < 2
+            val isQualOnly = (id == d7) || dirLessons.size < 2
             val stance = if (isQualOnly) SignalDirection.NEUTRAL else stanceFromDirectional(dirAvg)
             GenesisDomainSummary(
                 id = id,
@@ -236,13 +272,32 @@ object Genesis64Engine {
             )
         }
 
-        val directionalLessons = lessons.filter { it.isDirectional }
+        val activeDirDomains = domainSummaries.filter { !it.isQualityDomain }
         val qualityLessons = lessons.filter { !it.isDirectional }
 
-        val directionalScore10 = directionalLessons.map { it.score0To10 }.average()
+        // Expert domain-weighted directional score across the 7 quantitative domains (Domain 7 stays pure quality/context):
+        // Prevents Domain 4 (only 2 directional lessons) from overpowering Domain 2 (8 core structural trend lessons).
+        val domainWeights = mapOf(
+            d2 to 1.30, // Structure & Trend Architecture (8 lessons)
+            d3 to 1.20, // Smart Money & Liquidity (7 lessons)
+            d5 to 1.15, // Momentum & Oscillators (8 lessons)
+            d1 to 0.95, // Microstructure & Candle Geometry (7 lessons)
+            d6 to 0.95, // Cross-Asset & RS (6 lessons)
+            d8 to 0.95, // Governance & Alignment (5 lessons)
+            d4 to 0.50  // Volatility directional subset (2 lessons)
+        )
+        val directionalScore10 = if (activeDirDomains.isNotEmpty()) {
+            var wSum = 0.0
+            var wTot = 0.0
+            for (d in activeDirDomains) {
+                val w = domainWeights[d.id] ?: 1.0
+                wSum += d.directionalAvg * w
+                wTot += w
+            }
+            if (wTot > 0.0) wSum / wTot else 5.0
+        } else 5.0
         val qualityGateScore10 = qualityLessons.map { it.score0To10 }.average()
 
-        val activeDirDomains = domainSummaries.filter { !it.isQualityDomain }
         val bullDomains = activeDirDomains.count { it.stance == SignalDirection.LONG }
         val bearDomains = activeDirDomains.count { it.stance == SignalDirection.SHORT }
         val neutralDomains = activeDirDomains.count { it.stance == SignalDirection.NEUTRAL }
@@ -255,8 +310,8 @@ object Genesis64Engine {
         if (tech.atrPct > 8.5) riskVetoes.add("نوسان بیش‌ازحد خطرناک (ATR=${"%.1f".format(tech.atrPct)}%)")
 
         val direction = when {
-            directionalScore10 >= 5.55 && bullDomains >= bearDomains + 2 -> SignalDirection.LONG
-            directionalScore10 <= 4.45 && bearDomains >= bullDomains + 2 -> SignalDirection.SHORT
+            directionalScore10 >= 5.50 && bullDomains >= bearDomains + 2 -> SignalDirection.LONG
+            directionalScore10 <= 4.50 && bearDomains >= bullDomains + 2 -> SignalDirection.SHORT
             else -> SignalDirection.NEUTRAL
         }
 

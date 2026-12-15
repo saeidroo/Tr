@@ -21,7 +21,7 @@ data class ModelBlobEntity(
 
 @Entity(tableName = "radar_episodes")
 data class RadarEpisodeEntity(
-    @PrimaryKey val episodeKey: String, // e.g., BTCUSDT|LONG|2026-12-14
+    @PrimaryKey val episodeKey: String, // e.g., FETUSDT|LONG|2026-12-14
     val symbol: String,
     val direction: String,
     val bucket: String,
@@ -33,7 +33,13 @@ data class RadarEpisodeEntity(
     val resolvedAtMs: Long? = null,
     val resolvedPrice: Double? = null,
     val realizedReturnPct: Double? = null,
-    val outcome: String = "OPEN"
+    val outcome: String = "OPEN",
+    val targetPrice: Double = 0.0,
+    val stopPrice: Double = 0.0,
+    val lastCheckedPrice: Double? = null,
+    val lastCheckedAtMs: Long? = null,
+    val peakReturnPct: Double? = null,
+    val sourceType: String = "RADAR"
 )
 
 @Entity(tableName = "signal_history")
@@ -69,6 +75,9 @@ interface StormDao {
     @Query("SELECT * FROM radar_episodes WHERE outcome = 'OPEN'")
     suspend fun getOpenRadarEpisodes(): List<RadarEpisodeEntity>
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRadarEpisodesIfAbsent(episodes: List<RadarEpisodeEntity>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRadarEpisodes(episodes: List<RadarEpisodeEntity>)
 
@@ -87,7 +96,7 @@ interface StormDao {
 
 @Database(
     entities = [ModelBlobEntity::class, RadarEpisodeEntity::class, SignalHistoryEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class StormDatabase : RoomDatabase() {

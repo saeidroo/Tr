@@ -6,20 +6,25 @@ import com.example.domain.model.CandleBatch
 import com.example.domain.model.DataContract
 import com.example.domain.model.ExchangeHealth
 import com.example.domain.model.GlanceAsset
+import com.example.domain.model.MarketSearchResult
 import com.example.domain.model.MarketTicker
 import com.example.domain.model.NewsItem
 import com.example.domain.model.NewsSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -47,25 +52,95 @@ class MarketDataRepository {
             else -> 3600L
         }
 
+        data class CoinMeta(val symbol: String, val base: String, val name: String, val aliasesFa: List<String>)
+
+        val KNOWN_COIN_CATALOG: List<CoinMeta> = listOf(
+            CoinMeta("BTCUSDT", "BTC", "Bitcoin", listOf("بیت کوین", "بیتکوین", "بیت")),
+            CoinMeta("ETHUSDT", "ETH", "Ethereum", listOf("اتریوم", "اتر")),
+            CoinMeta("SOLUSDT", "SOL", "Solana", listOf("سولانا", "سول")),
+            CoinMeta("PAXGUSDT", "PAXG", "Gold / PAX Gold (طلا)", listOf("طلا", "انس طلا", "گلد", "gold", "xau", "xauusd")),
+            CoinMeta("XAGUSD", "XAG", "Silver Spot (نقره)", listOf("نقره", "انس نقره", "سیلور", "silver", "xagusd")),
+            CoinMeta("BNBUSDT", "BNB", "BNB Chain", listOf("بایننس", "بی ان بی")),
+            CoinMeta("XRPUSDT", "XRP", "Ripple XRP", listOf("ریپل")),
+            CoinMeta("ADAUSDT", "ADA", "Cardano", listOf("کاردانو", "آدا")),
+            CoinMeta("DOGEUSDT", "DOGE", "Dogecoin", listOf("دوج", "دوج کوین")),
+            CoinMeta("TONUSDT", "TON", "Toncoin", listOf("تون", "تون کوین")),
+            CoinMeta("TRXUSDT", "TRX", "TRON", listOf("ترون")),
+            CoinMeta("AVAXUSDT", "AVAX", "Avalanche", listOf("آوالانچ", "اولنچ")),
+            CoinMeta("LINKUSDT", "LINK", "Chainlink", listOf("چین لینک", "لینک")),
+            CoinMeta("SUIUSDT", "SUI", "Sui Network", listOf("سویی")),
+            CoinMeta("SHIBUSDT", "SHIB", "Shiba Inu", listOf("شیبا")),
+            CoinMeta("PEPEUSDT", "PEPE", "Pepe", listOf("پپه")),
+            CoinMeta("DOTUSDT", "DOT", "Polkadot", listOf("پولکادات", "دات")),
+            CoinMeta("LTCUSDT", "LTC", "Litecoin", listOf("لایت کوین")),
+            CoinMeta("ICPUSDT", "ICP", "Internet Computer", listOf("آی سی پی")),
+            CoinMeta("NEARUSDT", "NEAR", "NEAR Protocol", listOf("نیر")),
+            CoinMeta("APTUSDT", "APT", "Aptos", listOf("آپتوس")),
+            CoinMeta("ARBUSDT", "ARB", "Arbitrum", listOf("آربیتروم")),
+            CoinMeta("OPUSDT", "OP", "Optimism", listOf("آپتیمیزم")),
+            CoinMeta("FETUSDT", "FET", "Artificial Superintelligence (FET)", listOf("فچ")),
+            CoinMeta("TAOUSDT", "TAO", "Bittensor", listOf("تائو", "بیتنسور")),
+            CoinMeta("RENDERUSDT", "RENDER", "Render", listOf("رندر")),
+            CoinMeta("INJUSDT", "INJ", "Injective", listOf("اینجکتیو")),
+            CoinMeta("KASUSDT", "KAS", "Kaspa", listOf("کاسپا")),
+            CoinMeta("POLUSDT", "POL", "Polygon (POL/MATIC)", listOf("پالیگان", "متیک", "matic")),
+            CoinMeta("ATOMUSDT", "ATOM", "Cosmos", listOf("اتم", "کازماس")),
+            CoinMeta("UNIUSDT", "UNI", "Uniswap", listOf("یونی", "یونی سواپ")),
+            CoinMeta("AAVEUSDT", "AAVE", "Aave", listOf("آوه")),
+            CoinMeta("FILUSDT", "FIL", "Filecoin", listOf("فایل کوین")),
+            CoinMeta("HBARUSDT", "HBAR", "Hedera", listOf("هدرا")),
+            CoinMeta("XLMUSDT", "XLM", "Stellar", listOf("استلار")),
+            CoinMeta("BCHUSDT", "BCH", "Bitcoin Cash", listOf("بیت کوین کش")),
+            CoinMeta("ETCUSDT", "ETC", "Ethereum Classic", listOf("اتریوم کلاسیک")),
+            CoinMeta("TIAUSDT", "TIA", "Celestia", listOf("سلستیا", "تیا")),
+            CoinMeta("SEIUSDT", "SEI", "Sei Network", listOf("سی")),
+            CoinMeta("WIFUSDT", "WIF", "dogwifhat", listOf("ویف")),
+            CoinMeta("BONKUSDT", "BONK", "Bonk", listOf("بونک")),
+            CoinMeta("FLOKIUSDT", "FLOKI", "Floki", listOf("فلوکی")),
+            CoinMeta("NOTUSDT", "NOT", "Notcoin", listOf("نوت کوین", "نات کوین")),
+            CoinMeta("DOGSUSDT", "DOGS", "Dogs", listOf("داگز")),
+            CoinMeta("HMSTRUSDT", "HMSTR", "Hamster Kombat", listOf("همستر")),
+            CoinMeta("ENAUSDT", "ENA", "Ethena", listOf("اتنا")),
+            CoinMeta("PENDLEUSDT", "PENDLE", "Pendle", listOf("پندل")),
+            CoinMeta("JUPUSDT", "JUP", "Jupiter", listOf("ژوپیتر")),
+            CoinMeta("RUNEUSDT", "RUNE", "THORChain", listOf("تورچین", "رون")),
+            CoinMeta("ARUSDT", "AR", "Arweave", listOf("آرویو")),
+            CoinMeta("GALAUSDT", "GALA", "Gala Games", listOf("گالا")),
+            CoinMeta("SANDUSDT", "SAND", "The Sandbox", listOf("سندباکس")),
+            CoinMeta("MANAUSDT", "MANA", "Decentraland", listOf("مانا")),
+            CoinMeta("GRTUSDT", "GRT", "The Graph", listOf("گراف"))
+        )
+
+        private val KNOWN_BY_SYMBOL = KNOWN_COIN_CATALOG.associateBy { it.symbol }
+
         /**
          * FIX: Properly separate SILVER (XAGUSD) from GOLD (PAXGUSDT / XAUUSD).
-         * The legacy JS app erroneously mapped SILVER/XAGUSD to PAXGUSDT (Gold)!
+         * Resolves English names, ticker prefixes, and Persian aliases cleanly.
          */
         fun normalizeSymbol(raw: String): String {
-            val clean = raw.trim().uppercase()
+            val trimmed = raw.trim()
+            val clean = trimmed.uppercase()
                 .replace("/", "")
                 .replace("-", "")
                 .replace("_", "")
                 .replace(" ", "")
             return when (clean) {
-                "", "BTC", "BITCOIN" -> "BTCUSDT"
-                "ETH", "ETHEREUM" -> "ETHUSDT"
-                "SOL", "SOLANA" -> "SOLUSDT"
+                "", "BTC", "BITCOIN", "بیتکوین", "بیت" -> "BTCUSDT"
+                "ETH", "ETHEREUM", "اتریوم" -> "ETHUSDT"
+                "SOL", "SOLANA", "سولانا" -> "SOLUSDT"
                 "BNB" -> "BNBUSDT"
-                "XRP" -> "XRPUSDT"
+                "XRP", "RIPPLE", "ریپل" -> "XRPUSDT"
                 "ICP" -> "ICPUSDT"
-                "GOLD", "XAU", "XAUUSD", "XAUUSDT", "PAXG", "PAXGUSDT", "طلا" -> "PAXGUSDT"
-                "SILVER", "XAG", "XAGUSD", "XAGUSDT", "SI=F", "SLV", "نقره" -> "XAGUSD"
+                "DOGE", "DOGECOIN", "دوج", "دوجکوین" -> "DOGEUSDT"
+                "SHIB", "SHIBAINU", "شیبا" -> "SHIBUSDT"
+                "PEPE", "پپه" -> "PEPEUSDT"
+                "TON", "TONCOIN", "تون", "تونکوین" -> "TONUSDT"
+                "ADA", "CARDANO", "کاردانو" -> "ADAUSDT"
+                "LINK", "CHAINLINK", "چینلینک" -> "LINKUSDT"
+                "AVAX", "AVALANCHE", "آوالانچ" -> "AVAXUSDT"
+                "MATIC", "POLYGON", "پالیگان", "متیک" -> "POLUSDT"
+                "GOLD", "XAU", "XAUUSD", "XAUUSDT", "PAXG", "PAXGUSDT", "طلا", "انسطلا" -> "PAXGUSDT"
+                "SILVER", "XAG", "XAGUSD", "XAGUSDT", "SI=F", "SLV", "نقره", "انسنقره" -> "XAGUSD"
                 else -> {
                     if (clean.endsWith("USDT") || clean.endsWith("USD") || clean.endsWith("USDC")) clean
                     else "${clean}USDT"
@@ -81,6 +156,124 @@ class MarketDataRepository {
         fun isGoldSymbol(symbol: String): Boolean {
             val s = normalizeSymbol(symbol)
             return s == "PAXGUSDT" || s == "XAUTUSDT" || s == "XAUUSD"
+        }
+
+        /**
+         * Pure offline-testable prefix, name, alias & multi-source search ranker.
+         */
+        fun filterAndRankSearchResults(
+            query: String,
+            catalog: List<MarketSearchResult>,
+            remoteMatches: List<MarketSearchResult> = emptyList(),
+            limit: Int = 18
+        ): List<MarketSearchResult> {
+            val merged = LinkedHashMap<String, MarketSearchResult>()
+
+            // Seed built-in alias/commodity metadata first if missing from exchange list
+            for (meta in KNOWN_COIN_CATALOG) {
+                merged[meta.symbol] = MarketSearchResult(
+                    symbol = meta.symbol,
+                    baseAsset = meta.base,
+                    displayName = meta.name,
+                    price = null,
+                    change24hPct = null,
+                    quoteVolume24h = 0.0,
+                    sources = emptyList()
+                )
+            }
+
+            // Overlay live multi-exchange tickers
+            for (item in catalog) {
+                val meta = KNOWN_BY_SYMBOL[item.symbol]
+                val existing = merged[item.symbol]
+                merged[item.symbol] = MarketSearchResult(
+                    symbol = item.symbol,
+                    baseAsset = item.baseAsset,
+                    displayName = meta?.name ?: item.displayName.ifBlank { item.baseAsset },
+                    price = item.price ?: existing?.price,
+                    change24hPct = item.change24hPct ?: existing?.change24hPct,
+                    quoteVolume24h = max(item.quoteVolume24h, existing?.quoteVolume24h ?: 0.0),
+                    sources = ((existing?.sources.orEmpty()) + item.sources).distinct(),
+                    marketCapRank = item.marketCapRank ?: existing?.marketCapRank
+                )
+            }
+
+            // Enrich or add remote market search hits (e.g., CoinGecko name/symbol search)
+            for (rem in remoteMatches) {
+                val existing = merged[rem.symbol]
+                if (existing != null) {
+                    val isGenericName = existing.displayName.isBlank() ||
+                        existing.displayName.equals(existing.baseAsset, ignoreCase = true) ||
+                        existing.displayName.equals(existing.symbol, ignoreCase = true) ||
+                        existing.displayName.endsWith("/USDT", ignoreCase = true) ||
+                        existing.displayName.endsWith("/ USDT", ignoreCase = true)
+                    val betterName = if (rem.displayName.isNotBlank() && isGenericName) {
+                        rem.displayName
+                    } else existing.displayName
+                    merged[rem.symbol] = existing.copy(
+                        displayName = betterName,
+                        sources = (existing.sources + rem.sources).distinct(),
+                        marketCapRank = existing.marketCapRank ?: rem.marketCapRank
+                    )
+                } else {
+                    merged[rem.symbol] = rem
+                }
+            }
+
+            val qRaw = query.trim()
+            if (qRaw.isEmpty()) {
+                return merged.values
+                    .filter { it.sources.isNotEmpty() || it.symbol == "PAXGUSDT" || it.symbol == "XAGUSD" }
+                    .sortedWith(
+                        compareByDescending<MarketSearchResult> {
+                            (if (it.symbol in listOf("BTCUSDT", "ETHUSDT", "PAXGUSDT", "XAGUSD", "SOLUSDT")) 1000.0 else 0.0) +
+                                ln((it.quoteVolume24h / 100_000.0).coerceAtLeast(1.0)) * 20.0
+                        }
+                    )
+                    .take(limit)
+            }
+
+            val qClean = qRaw.uppercase().replace("/", "").replace("-", "").replace(" ", "")
+            val qLower = qRaw.lowercase()
+            val qCompact = qRaw.replace(" ", "").lowercase()
+
+            fun scoreMatch(item: MarketSearchResult): Double {
+                val symU = item.symbol.uppercase()
+                val baseU = item.baseAsset.uppercase()
+                val nameL = item.displayName.lowercase()
+                val meta = KNOWN_BY_SYMBOL[symU]
+                val aliasMatch = meta?.aliasesFa?.any { alias ->
+                    val aLow = alias.lowercase()
+                    val aComp = aLow.replace(" ", "")
+                    aLow.startsWith(qLower) || aComp.startsWith(qCompact) || aLow.contains(qLower) || aComp.contains(qCompact)
+                } ?: false
+
+                val textScore = when {
+                    baseU == qClean || symU == qClean -> 10_000.0
+                    meta?.aliasesFa?.any { it.replace(" ", "").equals(qCompact, ignoreCase = true) } == true -> 9_200.0
+                    nameL == qLower -> 8_500.0
+                    baseU.startsWith(qClean) || symU.startsWith(qClean) -> 5_500.0 - baseU.length * 15.0
+                    nameL.startsWith(qLower) || nameL.split(" ", "/", "(").any { it.startsWith(qLower) } -> 4_000.0
+                    aliasMatch -> 3_800.0
+                    baseU.contains(qClean) || nameL.contains(qLower) -> 1_600.0
+                    else -> return -1.0
+                }
+
+                val liveExBonus = if (item.price != null) 450.0 else 0.0
+                val liqBonus = ln((item.quoteVolume24h / 10_000.0).coerceAtLeast(1.0)) * 28.0
+                val rankBonus = item.marketCapRank?.let { (400 - it).coerceAtLeast(0) * 2.5 } ?: 0.0
+                val sourceBonus = item.sources.size * 25.0
+                return textScore + liveExBonus + liqBonus + rankBonus + sourceBonus
+            }
+
+            return merged.values
+                .mapNotNull { item ->
+                    val s = scoreMatch(item)
+                    if (s > 0.0) item to s else null
+                }
+                .sortedByDescending { it.second }
+                .map { it.first }
+                .take(limit)
         }
     }
 
@@ -98,6 +291,11 @@ class MarketDataRepository {
     }
 
     private val candleCache = ConcurrentHashMap<String, Pair<Long, CandleBatch>>()
+    private val catalogMutex = Mutex()
+    @Volatile
+    private var cachedMarketCatalog: List<MarketSearchResult> = emptyList()
+    @Volatile
+    private var catalogFetchedAtMs: Long = 0L
 
     fun getExchangeHealthList(): List<ExchangeHealth> =
         listOf("BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN").mapNotNull { healthMap[it] }
@@ -486,115 +684,289 @@ class MarketDataRepository {
      * Fetch all USDT spot tickers for Storm Radar / Trending / Gainers / Losers / New Listings.
      */
     suspend fun fetchAllUsdtTickers(): List<MarketTicker> {
-        // 1. Binance Vision
-        try {
+        val sources: List<Pair<String, suspend () -> List<MarketTicker>>> = listOf(
+            "BINANCE" to { fetchBinanceTickers(minQuoteVol = 150_000.0) },
+            "OKX" to { fetchOkxTickers(minQuoteVol = 150_000.0) },
+            "KUCOIN" to { fetchKucoinTickers(minQuoteVol = 150_000.0) },
+            "GATE" to { fetchGateTickers(minQuoteVol = 150_000.0) },
+            "MEXC" to { fetchMexcTickers(minQuoteVol = 150_000.0) }
+        )
+        for ((name, fetcher) in sources) {
             val start = System.currentTimeMillis()
-            val arr = JSONArray(httpGet("https://data-api.binance.vision/api/v3/ticker/24hr", 12_000L))
-            val out = mutableListOf<MarketTicker>()
-            val excludedStable = setOf("USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "DAIUSDT", "BUSDUSDT", "EURUSDT", "USD1USDT")
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val sym = o.optString("symbol")
-                if (!sym.endsWith("USDT") || sym in excludedStable) continue
-                if (sym.contains("UPUSDT") || sym.contains("DOWNUSDT") || sym.contains("BULL") || sym.contains("BEAR")) continue
-                val price = o.optString("lastPrice").toDoubleOrNull() ?: continue
-                val qVol = o.optString("quoteVolume").toDoubleOrNull() ?: 0.0
-                if (price <= 0.0 || qVol < 150_000.0) continue
-                out.add(
-                    MarketTicker(
-                        symbol = sym,
-                        baseAsset = sym.removeSuffix("USDT"),
-                        price = price,
-                        change24hPct = o.optString("priceChangePercent").toDoubleOrNull() ?: 0.0,
-                        high24h = o.optString("highPrice").toDoubleOrNull() ?: price,
-                        low24h = o.optString("lowPrice").toDoubleOrNull() ?: price,
-                        quoteVolume24h = qVol,
-                        source = "BINANCE"
-                    )
-                )
+            try {
+                val list = fetcher()
+                if (list.isNotEmpty()) {
+                    recordHealth(name, true, System.currentTimeMillis() - start)
+                    return list.sortedByDescending { it.quoteVolume24h }
+                }
+            } catch (e: Exception) {
+                recordHealth(name, false, 0L, e.message)
             }
-            if (out.isNotEmpty()) {
-                recordHealth("BINANCE", true, System.currentTimeMillis() - start)
-                return out.sortedByDescending { it.quoteVolume24h }
-            }
-        } catch (e: Exception) {
-            recordHealth("BINANCE", false, 0L, e.message)
         }
-
-        // 2. OKX Fallback
-        try {
-            val start = System.currentTimeMillis()
-            val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/tickers?instType=SPOT", 12_000L))
-            val arr = root.getJSONArray("data")
-            val out = mutableListOf<MarketTicker>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val inst = o.optString("instId")
-                if (!inst.endsWith("-USDT")) continue
-                val sym = inst.replace("-", "")
-                val price = o.optString("last").toDoubleOrNull() ?: continue
-                val open = o.optString("open24h").toDoubleOrNull() ?: price
-                val qVol = o.optString("volCcy24h").toDoubleOrNull() ?: 0.0
-                if (price <= 0.0 || qVol < 150_000.0) continue
-                val chg = if (open > 0.0) ((price - open) / open) * 100.0 else 0.0
-                out.add(
-                    MarketTicker(
-                        symbol = sym,
-                        baseAsset = sym.removeSuffix("USDT"),
-                        price = price,
-                        change24hPct = chg,
-                        high24h = o.optString("high24h").toDoubleOrNull() ?: price,
-                        low24h = o.optString("low24h").toDoubleOrNull() ?: price,
-                        quoteVolume24h = qVol,
-                        source = "OKX"
-                    )
-                )
-            }
-            if (out.isNotEmpty()) {
-                recordHealth("OKX", true, System.currentTimeMillis() - start)
-                return out.sortedByDescending { it.quoteVolume24h }
-            }
-        } catch (e: Exception) {
-            recordHealth("OKX", false, 0L, e.message)
-        }
-
-        // 3. KuCoin Fallback
-        try {
-            val start = System.currentTimeMillis()
-            val root = JSONObject(httpGet("https://api.kucoin.com/api/v1/market/allTickers", 12_000L))
-            val arr = root.getJSONObject("data").getJSONArray("ticker")
-            val out = mutableListOf<MarketTicker>()
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val rawSym = o.optString("symbol")
-                if (!rawSym.endsWith("-USDT")) continue
-                val sym = rawSym.replace("-", "")
-                val price = o.optString("last").toDoubleOrNull() ?: continue
-                val qVol = o.optString("volValue").toDoubleOrNull() ?: 0.0
-                if (price <= 0.0 || qVol < 150_000.0) continue
-                val chg = (o.optString("changeRate").toDoubleOrNull() ?: 0.0) * 100.0
-                out.add(
-                    MarketTicker(
-                        symbol = sym,
-                        baseAsset = sym.removeSuffix("USDT"),
-                        price = price,
-                        change24hPct = chg,
-                        high24h = o.optString("high").toDoubleOrNull() ?: price,
-                        low24h = o.optString("low").toDoubleOrNull() ?: price,
-                        quoteVolume24h = qVol,
-                        source = "KUCOIN"
-                    )
-                )
-            }
-            if (out.isNotEmpty()) {
-                recordHealth("KUCOIN", true, System.currentTimeMillis() - start)
-                return out.sortedByDescending { it.quoteVolume24h }
-            }
-        } catch (e: Exception) {
-            recordHealth("KUCOIN", false, 0L, e.message)
-        }
-
         return emptyList()
+    }
+
+    /**
+     * Preloads and merges full USDT spot coin catalogs across Binance, OKX, KuCoin, Gate & MEXC
+     * (plus Gold & Silver commodities) for instant first-letter autocomplete across the whole market.
+     */
+    suspend fun preloadMarketCatalog(forceRefresh: Boolean = false): List<MarketSearchResult> = catalogMutex.withLock {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedMarketCatalog.isNotEmpty() && (now - catalogFetchedAtMs) < 180_000L) {
+            return@withLock cachedMarketCatalog
+        }
+        val merged = coroutineScope {
+            val binanceJob = async { runCatching { fetchBinanceTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
+            val okxJob = async { runCatching { fetchOkxTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
+            val kucoinJob = async { runCatching { fetchKucoinTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
+            val gateJob = async { runCatching { fetchGateTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
+            val mexcJob = async { runCatching { fetchMexcTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
+            val silverJob = async { runCatching { fetchSilverGlance() }.getOrNull() }
+
+            val allLists = listOf(
+                binanceJob.await(),
+                okxJob.await(),
+                kucoinJob.await(),
+                gateJob.await(),
+                mexcJob.await()
+            )
+            val bySymbol = LinkedHashMap<String, MarketSearchResult>()
+            for (list in allLists) {
+                for (t in list) {
+                    val prev = bySymbol[t.symbol]
+                    val meta = KNOWN_BY_SYMBOL[t.symbol]
+                    if (prev == null) {
+                        bySymbol[t.symbol] = MarketSearchResult(
+                            symbol = t.symbol,
+                            baseAsset = t.baseAsset,
+                            displayName = meta?.name ?: "${t.baseAsset} / USDT",
+                            price = t.price,
+                            change24hPct = t.change24hPct,
+                            quoteVolume24h = t.quoteVolume24h,
+                            sources = listOf(t.source)
+                        )
+                    } else {
+                        val useNewPrice = t.quoteVolume24h > prev.quoteVolume24h
+                        bySymbol[t.symbol] = prev.copy(
+                            price = if (useNewPrice) t.price else prev.price,
+                            change24hPct = if (useNewPrice) t.change24hPct else prev.change24hPct,
+                            quoteVolume24h = max(prev.quoteVolume24h, t.quoteVolume24h),
+                            sources = (prev.sources + t.source).distinct()
+                        )
+                    }
+                }
+            }
+            silverJob.await()?.let { sil ->
+                if (sil.isLive && sil.price > 0.0) {
+                    bySymbol["XAGUSD"] = MarketSearchResult(
+                        symbol = "XAGUSD",
+                        baseAsset = "XAG",
+                        displayName = "Silver Spot (نقره)",
+                        price = sil.price,
+                        change24hPct = sil.change24hPct,
+                        quoteVolume24h = 500_000_000.0,
+                        sources = listOf(sil.source)
+                    )
+                }
+            }
+            bySymbol.values.sortedByDescending { it.quoteVolume24h }
+        }
+        if (merged.isNotEmpty()) {
+            cachedMarketCatalog = merged
+            catalogFetchedAtMs = System.currentTimeMillis()
+        }
+        return@withLock cachedMarketCatalog
+    }
+
+    /**
+     * Instant local prefix/name/alias search against merged multi-exchange catalog.
+     */
+    fun searchCoinsInstant(query: String, limit: Int = 18): List<MarketSearchResult> {
+        return filterAndRankSearchResults(query, cachedMarketCatalog, emptyList(), limit)
+    }
+
+    /**
+     * Full market search: combines merged 5-exchange spot catalog with live CoinGecko search
+     * so typing the first few letters of a coin's project name OR symbol finds it immediately.
+     */
+    suspend fun searchCoinsAcrossMarkets(query: String, limit: Int = 18): List<MarketSearchResult> {
+        val catalog = if (cachedMarketCatalog.isEmpty()) preloadMarketCatalog() else cachedMarketCatalog
+        val clean = query.trim()
+        if (clean.length < 2) {
+            return filterAndRankSearchResults(clean, catalog, emptyList(), limit)
+        }
+        val remote = fetchCoinGeckoSearch(clean)
+        return filterAndRankSearchResults(clean, catalog, remote, limit)
+    }
+
+    private suspend fun fetchCoinGeckoSearch(query: String): List<MarketSearchResult> {
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val body = httpGet("https://api.coingecko.com/api/v3/search?query=$encoded", 4_500L)
+            val coins = JSONObject(body).optJSONArray("coins") ?: return emptyList()
+            val out = mutableListOf<MarketSearchResult>()
+            for (i in 0 until minOf(coins.length(), 20)) {
+                val c = coins.getJSONObject(i)
+                val sym = c.optString("symbol").trim().uppercase()
+                val name = c.optString("name").trim()
+                if (sym.isBlank() || sym.length > 14 || !sym.all { it.isLetterOrDigit() }) continue
+                val rank = if (c.isNull("market_cap_rank")) null else c.optInt("market_cap_rank", 0).takeIf { it > 0 }
+                val usdtSym = if (sym.endsWith("USDT") || sym.endsWith("USD")) sym else "${sym}USDT"
+                out.add(
+                    MarketSearchResult(
+                        symbol = usdtSym,
+                        baseAsset = sym,
+                        displayName = name.ifBlank { sym },
+                        sources = listOf("COINGECKO"),
+                        marketCapRank = rank
+                    )
+                )
+            }
+            out
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    private suspend fun fetchBinanceTickers(minQuoteVol: Double): List<MarketTicker> {
+        val arr = JSONArray(httpGet("https://data-api.binance.vision/api/v3/ticker/24hr", 10_000L))
+        val out = mutableListOf<MarketTicker>()
+        val excludedStable = setOf("USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "DAIUSDT", "BUSDUSDT", "EURUSDT", "USD1USDT")
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val sym = o.optString("symbol")
+            if (!sym.endsWith("USDT") || sym in excludedStable) continue
+            if (sym.contains("UPUSDT") || sym.contains("DOWNUSDT") || sym.contains("BULL") || sym.contains("BEAR")) continue
+            val price = o.optString("lastPrice").toDoubleOrNull() ?: continue
+            val qVol = o.optString("quoteVolume").toDoubleOrNull() ?: 0.0
+            if (price <= 0.0 || qVol < minQuoteVol) continue
+            out.add(
+                MarketTicker(
+                    symbol = sym,
+                    baseAsset = sym.removeSuffix("USDT"),
+                    price = price,
+                    change24hPct = o.optString("priceChangePercent").toDoubleOrNull() ?: 0.0,
+                    high24h = o.optString("highPrice").toDoubleOrNull() ?: price,
+                    low24h = o.optString("lowPrice").toDoubleOrNull() ?: price,
+                    quoteVolume24h = qVol,
+                    source = "BINANCE"
+                )
+            )
+        }
+        return out
+    }
+
+    private suspend fun fetchOkxTickers(minQuoteVol: Double): List<MarketTicker> {
+        val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/tickers?instType=SPOT", 10_000L))
+        val arr = root.getJSONArray("data")
+        val out = mutableListOf<MarketTicker>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val inst = o.optString("instId")
+            if (!inst.endsWith("-USDT")) continue
+            val sym = inst.replace("-", "")
+            val price = o.optString("last").toDoubleOrNull() ?: continue
+            val open = o.optString("open24h").toDoubleOrNull() ?: price
+            val qVol = o.optString("volCcy24h").toDoubleOrNull() ?: 0.0
+            if (price <= 0.0 || qVol < minQuoteVol) continue
+            val chg = if (open > 0.0) ((price - open) / open) * 100.0 else 0.0
+            out.add(
+                MarketTicker(
+                    symbol = sym,
+                    baseAsset = sym.removeSuffix("USDT"),
+                    price = price,
+                    change24hPct = chg,
+                    high24h = o.optString("high24h").toDoubleOrNull() ?: price,
+                    low24h = o.optString("low24h").toDoubleOrNull() ?: price,
+                    quoteVolume24h = qVol,
+                    source = "OKX"
+                )
+            )
+        }
+        return out
+    }
+
+    private suspend fun fetchKucoinTickers(minQuoteVol: Double): List<MarketTicker> {
+        val root = JSONObject(httpGet("https://api.kucoin.com/api/v1/market/allTickers", 10_000L))
+        val arr = root.getJSONObject("data").getJSONArray("ticker")
+        val out = mutableListOf<MarketTicker>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val rawSym = o.optString("symbol")
+            if (!rawSym.endsWith("-USDT")) continue
+            val sym = rawSym.replace("-", "")
+            val price = o.optString("last").toDoubleOrNull() ?: continue
+            val qVol = o.optString("volValue").toDoubleOrNull() ?: 0.0
+            if (price <= 0.0 || qVol < minQuoteVol) continue
+            val chg = (o.optString("changeRate").toDoubleOrNull() ?: 0.0) * 100.0
+            out.add(
+                MarketTicker(
+                    symbol = sym,
+                    baseAsset = sym.removeSuffix("USDT"),
+                    price = price,
+                    change24hPct = chg,
+                    high24h = o.optString("high").toDoubleOrNull() ?: price,
+                    low24h = o.optString("low").toDoubleOrNull() ?: price,
+                    quoteVolume24h = qVol,
+                    source = "KUCOIN"
+                )
+            )
+        }
+        return out
+    }
+
+    private suspend fun fetchGateTickers(minQuoteVol: Double): List<MarketTicker> {
+        val arr = JSONArray(httpGet("https://api.gateio.ws/api/v4/spot/tickers", 10_000L))
+        val out = mutableListOf<MarketTicker>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val pair = o.optString("currency_pair")
+            if (!pair.endsWith("_USDT")) continue
+            val sym = pair.replace("_", "")
+            val price = o.optString("last").toDoubleOrNull() ?: continue
+            val qVol = o.optString("quote_volume").toDoubleOrNull() ?: 0.0
+            if (price <= 0.0 || qVol < minQuoteVol) continue
+            out.add(
+                MarketTicker(
+                    symbol = sym,
+                    baseAsset = sym.removeSuffix("USDT"),
+                    price = price,
+                    change24hPct = o.optString("change_percentage").toDoubleOrNull() ?: 0.0,
+                    high24h = o.optString("high_24h").toDoubleOrNull() ?: price,
+                    low24h = o.optString("low_24h").toDoubleOrNull() ?: price,
+                    quoteVolume24h = qVol,
+                    source = "GATE"
+                )
+            )
+        }
+        return out
+    }
+
+    private suspend fun fetchMexcTickers(minQuoteVol: Double): List<MarketTicker> {
+        val arr = JSONArray(httpGet("https://api.mexc.com/api/v3/ticker/24hr", 10_000L))
+        val out = mutableListOf<MarketTicker>()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            val sym = o.optString("symbol")
+            if (!sym.endsWith("USDT")) continue
+            if (sym.contains("3LUSDT") || sym.contains("3SUSDT") || sym.contains("5LUSDT") || sym.contains("5SUSDT")) continue
+            val price = o.optString("lastPrice").toDoubleOrNull() ?: continue
+            val qVol = o.optString("quoteVolume").toDoubleOrNull() ?: 0.0
+            if (price <= 0.0 || qVol < minQuoteVol) continue
+            out.add(
+                MarketTicker(
+                    symbol = sym,
+                    baseAsset = sym.removeSuffix("USDT"),
+                    price = price,
+                    change24hPct = o.optString("priceChangePercent").toDoubleOrNull() ?: 0.0,
+                    high24h = o.optString("highPrice").toDoubleOrNull() ?: price,
+                    low24h = o.optString("lowPrice").toDoubleOrNull() ?: price,
+                    quoteVolume24h = qVol,
+                    source = "MEXC"
+                )
+            )
+        }
+        return out
     }
 
     /**

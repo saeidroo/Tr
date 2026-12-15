@@ -161,11 +161,11 @@ fun LabToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     StormCard {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(h.metrics.dataSourceLabel, style = MaterialTheme.typography.bodySmall, color = AccentCyan)
+                            Text("${h.version} · ${h.metrics.dataSourceLabel}", style = MaterialTheme.typography.bodySmall, color = AccentCyan)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MetricBadge("دقت OOS لانگ", "${(h.metrics.oosLongPrecision * 100).toInt()}%", BullEmeraldGlow, Modifier.weight(1f))
                                 MetricBadge("دقت OOS شورت", "${(h.metrics.oosShortPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
-                                MetricBadge("نمونه‌ها", "${h.metrics.totalSamples}", StormTextPrimary, Modifier.weight(1f))
+                                MetricBadge("نمونه (${h.metrics.symbolsTrained} ارز)", "${h.metrics.totalSamples}", StormTextPrimary, Modifier.weight(1f))
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MetricBadge("PF لانگ", "${"%.2f".format(h.metrics.oosLongProfitFactor)}", if (h.metrics.oosLongProfitFactor >= 1.1) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
@@ -274,6 +274,11 @@ fun LabToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     StormCard {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "نسخه ${rm.version} · آموزش‌دیده روی ${rm.metrics.symbolsTrained} ارز متنوع (${rm.metrics.totalSamples} نمونه 4h)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AccentCyan
+                            )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MetricBadge("دقت پامپ OOS", "${(rm.metrics.oosPumpPrecision * 100).toInt()}%", BullEmeraldGlow, Modifier.weight(1f))
                                 MetricBadge("دقت دامپ OOS", "${(rm.metrics.oosDumpPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
@@ -290,7 +295,7 @@ fun LabToolsScreen(
                                 ) {
                                     Icon(Icons.Rounded.ModelTraining, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("آموزش رادار", style = MaterialTheme.typography.labelMedium)
+                                    Text("آموزش عمیق ۶۰ ارز", style = MaterialTheme.typography.labelMedium)
                                 }
                                 OutlinedButton(
                                     onClick = onDailySelfLearn,
@@ -365,6 +370,15 @@ fun LabToolsScreen(
                     }
                 } else {
                     items(shownEps.take(30), key = { it.episodeKey }) { ep ->
+                        val pFmt = { p: Double -> TechnicalBrainEngine.formatSmartPrice(p) }
+                        val outCol = when (ep.outcome) {
+                            "HIT" -> BullEmeraldGlow
+                            "MISS" -> BearCrimsonGlow
+                            else -> WarnAmberGlow
+                        }
+                        val pnl = ep.realizedReturnPct
+                        val pnlCol = if ((pnl ?: 0.0) >= 0.0) BullEmeraldGlow else BearCrimsonGlow
+                        val curP = ep.lastCheckedPrice ?: ep.resolvedPrice
                         StormCard {
                             Row(
                                 modifier = Modifier
@@ -373,26 +387,39 @@ fun LabToolsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(ep.symbol, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
                                         DirectionPill(ep.direction)
+                                        Surface(shape = RoundedCornerShape(6.dp), color = AccentCyanSoft) {
+                                            Text(
+                                                if (ep.sourceType == "SIGNAL") "سیگنال" else "رادار",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AccentCyan,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
                                     }
                                     Text(
-                                        "ورود: ${TechnicalBrainEngine.formatSmartPrice(ep.entryPrice)} · امتیاز ${"%.0f".format(ep.scoreAtEntry)}%",
+                                        "ورود: ${pFmt(ep.entryPrice)}${if (curP != null) " → فعلی: ${pFmt(curP)}" else ""} · امتیاز ${"%.0f".format(ep.scoreAtEntry)}%",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = StormTextSecondary
                                     )
+                                    if (ep.targetPrice > 0.0 || ep.peakReturnPct != null) {
+                                        Text(
+                                            buildString {
+                                                if (ep.targetPrice > 0.0) append("TP ${pFmt(ep.targetPrice)} / SL ${pFmt(ep.stopPrice)} ")
+                                                ep.peakReturnPct?.let { append("· سقف ${"%+.1f".format(it)}%") }
+                                            },
+                                            style = MonoNumberStyle.copy(fontSize = 10.5.sp),
+                                            color = StormTextMuted
+                                        )
+                                    }
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
-                                    val outCol = when (ep.outcome) {
-                                        "HIT" -> BullEmeraldGlow
-                                        "MISS" -> BearCrimsonGlow
-                                        else -> WarnAmberGlow
-                                    }
                                     Text(ep.outcome, style = MonoNumberStyle, color = outCol)
-                                    ep.realizedReturnPct?.let { r ->
-                                        Text("${"%+.2f".format(r)}%", style = MonoNumberStyle.copy(fontSize = 11.sp), color = outCol)
+                                    pnl?.let { r ->
+                                        Text("${"%+.2f".format(r)}%", style = MonoNumberStyle.copy(fontSize = 11.5.sp), color = pnlCol)
                                     }
                                 }
                             }

@@ -4,24 +4,29 @@ import com.example.domain.model.BacktestResult
 import com.example.domain.model.BacktestTrade
 import com.example.domain.model.Candle
 import com.example.domain.model.FairValueGap
+import com.example.domain.model.FutureProjectionPoint
 import com.example.domain.model.OrderBlock
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.SubEngineResult
 import com.example.domain.model.TechnicalBrainResult
 import com.example.domain.model.TimeframeAlignment
 import com.example.domain.model.TradePlan
+import com.example.domain.model.UnifiedConsensus
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
+import kotlin.math.sqrt
 import kotlin.math.tanh
 
 /**
- * 16-Engine Professor TechnicalBrain (Re-engineered & Fixed).
+ * 16-Engine Professor TechnicalBrain (Upgraded Precision Edition — strictly 16 engines).
  * - Strictly runs on closedBars (non-repainting)
  * - Uses canonical engine IDs aligned 1-to-1 with Genesis64Engine
- * - Trend-aware Premium/Discount and RSI logic (eliminates breakout vs mean-reversion self-sabotage)
- * - Structural TradePlan strictly enforces SL/TP geometry for the FINAL consensus side
- * - Honest conservative walk-forward backtest (checks SL before TP on ambiguous bars)
+ * - Multi-bar Liquidity Sweep lookback (3 closed bars), ATR-proximity/reaction-weighted Order Blocks & FVGs
+ * - Regular + Hidden RSI Divergence, squeeze compression duration + momentum turn, intrabar Orderflow Delta
+ * - Smooth composite-driven Walk-Forward Backtest & Future Dashed Path Projection builder
  */
 object TechnicalBrainEngine {
 
@@ -59,7 +64,9 @@ object TechnicalBrainEngine {
         val minusDi = adxRes.minusDi.last()
         val macdHist = macdRes.histogram.last()
         val prevMacdHist = if (n >= 2) macdRes.histogram[n - 2] else 0.0
+        val prev2MacdHist = if (n >= 3) macdRes.histogram[n - 3] else prevMacdHist
         val supertrendDir = stRes.direction.last()
+        val supertrendLine = stRes.line.last()
         val tsiVal = IndicatorMath.tsi(closes, 25, 13)
         val uoVal = IndicatorMath.ultimateOscillator(closedBars, 7, 14, 28)
         val cmf20 = IndicatorMath.cmf(closedBars, 20)
@@ -69,7 +76,13 @@ object TechnicalBrainEngine {
 
         val squeezeNow = bbRes.upper.last() < kcRes.upper.last() && bbRes.lower.last() > kcRes.lower.last()
         val squeezePrev = n >= 3 && (bbRes.upper[n - 2] < kcRes.upper[n - 2] && bbRes.lower[n - 2] > kcRes.lower[n - 2])
-        val squeezeRelease = !squeezeNow && squeezePrev
+        val squeezePrev2 = n >= 4 && (bbRes.upper[n - 3] < kcRes.upper[n - 3] && bbRes.lower[n - 3] > kcRes.lower[n - 3])
+        val squeezeRelease = !squeezeNow && (squeezePrev || squeezePrev2)
+        var squeezeDuration = 0
+        for (idx in (n - 1) downTo max(0, n - 14)) {
+            if (bbRes.upper[idx] < kcRes.upper[idx] && bbRes.lower[idx] > kcRes.lower[idx]) squeezeDuration++
+            else if (idx < n - 1) break
+        }
 
         // Support / Resistance from confirmed pivots + recent window
         val pivotHighs = pivots.filter { it.isHigh }
@@ -77,16 +90,17 @@ object TechnicalBrainEngine {
         val recentSlice = closedBars.takeLast(min(60, n))
         val rangeHigh = recentSlice.maxOf { it.high }
         val rangeLow = recentSlice.minOf { it.low }
-        val resistance = pivotHighs.filter { it.price >= price * 0.995 }.minByOrNull { it.price }?.price
+        val resistance = pivotHighs.filter { it.price >= price * 0.992 }.minByOrNull { it.price }?.price
             ?: rangeHigh
-        val support = pivotLows.filter { it.price <= price * 1.005 }.maxByOrNull { it.price }?.price
+        val support = pivotLows.filter { it.price <= price * 1.008 }.maxByOrNull { it.price }?.price
             ?: rangeLow
 
-        // --- 1. Dow Structure (BOS / CHoCH) ---
+        // --- 1. Dow Structure (BOS / CHoCH + Structural Slope Blending) ---
         val lastTwoHighs = pivotHighs.takeLast(2)
         val lastTwoLows = pivotLows.takeLast(2)
-        var dowSigned = 0.0
-        var bosChochFa = "رنج / ساختار خنثی"
+        val ema50SlopeAtr = if (n >= 12) (ema50 - ema50Series[n - 12]) / atr14 else 0.0
+        var dowSigned: Double
+        var bosChochFa: String
         if (lastTwoHighs.size == 2 && lastTwoLows.size == 2) {
             val hh = lastTwoHighs[1].price > lastTwoHighs[0].price
             val hl = lastTwoLows[1].price > lastTwoLows[0].price
@@ -94,161 +108,224 @@ object TechnicalBrainEngine {
             val ll = lastTwoLows[1].price < lastTwoLows[0].price
             val brokeUp = price > lastTwoHighs[1].price
             val brokeDown = price < lastTwoLows[1].price
+            val slopeAdj = tanh(ema50SlopeAtr * 0.35) * 0.14
             when {
-                brokeUp && hl -> { dowSigned = 0.88; bosChochFa = "شکست ساختاری صعودی (Bullish BOS)" }
-                brokeDown && lh -> { dowSigned = -0.88; bosChochFa = "شکست ساختاری نزولی (Bearish BOS)" }
-                hh && hl -> { dowSigned = 0.65; bosChochFa = "ساختار صعودی (HH + HL)" }
-                lh && ll -> { dowSigned = -0.65; bosChochFa = "ساختار نزولی (LH + LL)" }
-                brokeUp -> { dowSigned = 0.52; bosChochFa = "تغییر کاراکتر صعودی (Bullish CHoCH)" }
-                brokeDown -> { dowSigned = -0.52; bosChochFa = "تغییر کاراکتر نزولی (Bearish CHoCH)" }
-                else -> { dowSigned = 0.0; bosChochFa = "تراکم و رنج ساختاری" }
+                brokeUp && hl -> {
+                    dowSigned = IndicatorMath.clamp(0.84 + slopeAdj, 0.55, 0.96)
+                    bosChochFa = "شکست ساختاری صعودی (Bullish BOS)"
+                }
+                brokeDown && lh -> {
+                    dowSigned = IndicatorMath.clamp(-0.84 + slopeAdj, -0.96, -0.55)
+                    bosChochFa = "شکست ساختاری نزولی (Bearish BOS)"
+                }
+                hh && hl -> {
+                    dowSigned = IndicatorMath.clamp(0.62 + slopeAdj, 0.35, 0.85)
+                    bosChochFa = "ساختار صعودی (HH + HL)"
+                }
+                lh && ll -> {
+                    dowSigned = IndicatorMath.clamp(-0.62 + slopeAdj, -0.85, -0.35)
+                    bosChochFa = "ساختار نزولی (LH + LL)"
+                }
+                brokeUp -> {
+                    dowSigned = IndicatorMath.clamp(0.52 + slopeAdj, 0.25, 0.78)
+                    bosChochFa = "تغییر کاراکتر صعودی (Bullish CHoCH)"
+                }
+                brokeDown -> {
+                    dowSigned = IndicatorMath.clamp(-0.52 + slopeAdj, -0.78, -0.25)
+                    bosChochFa = "تغییر کاراکتر نزولی (Bearish CHoCH)"
+                }
+                else -> {
+                    dowSigned = IndicatorMath.clamp(slopeAdj * 1.6, -0.30, 0.30)
+                    bosChochFa = "تراکم و رنج ساختاری"
+                }
             }
         } else {
-            dowSigned = tanh((price - ema50) / (atr14 * 2.5)) * 0.55
+            dowSigned = tanh((price - ema50) / (atr14 * 2.4)) * 0.62
             bosChochFa = if (dowSigned > 0.15) "تمایل ساختاری صعودی" else if (dowSigned < -0.15) "تمایل ساختاری نزولی" else "ساختار خنثی"
         }
 
-        // --- 2. SMC Order Blocks ---
+        // --- 2. SMC Order Blocks (ATR-Proximity + Candle Reaction Weighted) ---
         val orderBlocks = detectOrderBlocks(closedBars, atrSeries)
-        val activeBullOb = orderBlocks.filter { it.isBullish && !it.mitigated && it.high <= price * 1.02 }
+        val activeBullOb = orderBlocks.filter { it.isBullish && !it.mitigated && it.low <= price * 1.015 }
             .minByOrNull { abs(price - it.mid) }
-        val activeBearOb = orderBlocks.filter { !it.isBullish && !it.mitigated && it.low >= price * 0.98 }
+        val activeBearOb = orderBlocks.filter { !it.isBullish && !it.mitigated && it.high >= price * 0.985 }
             .minByOrNull { abs(price - it.mid) }
         val bullObDistAtr = activeBullOb?.let { abs(price - it.mid) / atr14 } ?: 99.0
         val bearObDistAtr = activeBearOb?.let { abs(price - it.mid) / atr14 } ?: 99.0
+        val bullObBounce = activeBullOb != null && bullObDistAtr < 1.8 && (last.isBull || last.lowerWick > last.body)
+        val bearObReject = activeBearOb != null && bearObDistAtr < 1.8 && (!last.isBull || last.upperWick > last.body)
         val obSigned = when {
-            bullObDistAtr < 1.4 && bullObDistAtr < bearObDistAtr -> 0.72
-            bearObDistAtr < 1.4 && bearObDistAtr < bullObDistAtr -> -0.72
-            activeBullOb != null && activeBearOb == null -> 0.30
-            activeBearOb != null && activeBullOb == null -> -0.30
+            bullObDistAtr < 1.8 && bullObDistAtr < bearObDistAtr ->
+                IndicatorMath.clamp(0.55 + (1.8 - bullObDistAtr) * 0.14 + (if (bullObBounce) 0.18 else 0.0), 0.30, 0.90)
+            bearObDistAtr < 1.8 && bearObDistAtr < bullObDistAtr ->
+                -IndicatorMath.clamp(0.55 + (1.8 - bearObDistAtr) * 0.14 + (if (bearObReject) 0.18 else 0.0), 0.30, 0.90)
+            activeBullOb != null && activeBearOb == null -> 0.28
+            activeBearOb != null && activeBullOb == null -> -0.28
             else -> 0.0
         }
 
-        // --- 3. SMC Fair Value Gaps (FVG) ---
+        // --- 3. SMC Fair Value Gaps (Proximity-Weighted Open Imbalances) ---
         val fvgs = detectFvgs(closedBars, atrSeries)
-        val unmitBullFvgs = fvgs.count { it.isBullish && !it.filled }
-        val unmitBearFvgs = fvgs.count { !it.isBullish && !it.filled }
-        val fvgSigned = IndicatorMath.clamp((unmitBullFvgs - unmitBearFvgs) * 0.28, -0.80, 0.80)
+        var bullFvgWeight = 0.0
+        var bearFvgWeight = 0.0
+        var unmitBullFvgs = 0
+        var unmitBearFvgs = 0
+        for (fvg in fvgs) {
+            if (fvg.filled) continue
+            val mid = (fvg.top + fvg.bottom) * 0.5
+            val distAtr = abs(price - mid) / atr14
+            val w = 1.0 / (1.0 + distAtr * 0.45)
+            if (fvg.isBullish) {
+                unmitBullFvgs++; bullFvgWeight += w
+            } else {
+                unmitBearFvgs++; bearFvgWeight += w
+            }
+        }
+        val fvgSigned = IndicatorMath.clamp((bullFvgWeight - bearFvgWeight) * 0.42, -0.82, 0.82)
 
-        // --- 4. SMC Liquidity Sweeps ---
-        val prev20High = closedBars.dropLast(1).takeLast(min(20, n - 1)).maxOf { it.high }
-        val prev20Low = closedBars.dropLast(1).takeLast(min(20, n - 1)).minOf { it.low }
-        val bullSweep = last.low < prev20Low && last.close > prev20Low && last.lowerWick > last.body * 0.8
-        val bearSweep = last.high > prev20High && last.close < prev20High && last.upperWick > last.body * 0.8
-        val sweepSigned = when {
-            bullSweep -> 0.78
-            bearSweep -> -0.78
-            else -> 0.0
+        // --- 4. SMC Liquidity Sweeps (3-Bar Lookback with Confirmation Persistence) ---
+        var sweepSigned = 0.0
+        var sweepDetail = "بدون جاروی نقدینگی فعال"
+        val sweepLookback = min(3, n - 22)
+        if (sweepLookback >= 1) {
+            for (offset in 0 until sweepLookback) {
+                val idx = n - 1 - offset
+                val priorHigh = closedBars.subList(max(0, idx - 20), idx).maxOf { it.high }
+                val priorLow = closedBars.subList(max(0, idx - 20), idx).minOf { it.low }
+                val bar = closedBars[idx]
+                val decay = when (offset) { 0 -> 1.0; 1 -> 0.78; else -> 0.56 }
+                val isBullSwp = bar.low < priorLow && bar.close > priorLow && bar.lowerWick > bar.body * 0.55
+                val isBearSwp = bar.high > priorHigh && bar.close < priorHigh && bar.upperWick > bar.body * 0.55
+                if (isBullSwp && !isBearSwp) {
+                    sweepSigned = 0.84 * decay
+                    sweepDetail = if (offset == 0) "جاروی کف و بازگشت صعودی فوری" else "جاروی کف تاییدشده (${offset} کندل قبل)"
+                    break
+                } else if (isBearSwp && !isBullSwp) {
+                    sweepSigned = -0.84 * decay
+                    sweepDetail = if (offset == 0) "جاروی سقف و ریجکت نزولی فوری" else "جاروی سقف تاییدشده (${offset} کندل قبل)"
+                    break
+                }
+            }
         }
 
-        // --- 5. Trend-Aware Premium / Discount (FIX: no longer punishes valid breakouts!) ---
+        // --- 5. Trend-Aware Premium / Discount ---
         val posInRange = if (rangeHigh > rangeLow) (price - rangeLow) / (rangeHigh - rangeLow) else 0.5
-        val strongBullTrend = ema20 > ema50 && ema50 > ema200 && adx14 >= 20.0 && plusDi > minusDi
-        val strongBearTrend = ema20 < ema50 && ema50 < ema200 && adx14 >= 20.0 && minusDi > plusDi
+        val strongBullTrend = ema20 > ema50 && ema50 > ema200 && adx14 >= 19.0 && plusDi > minusDi
+        val strongBearTrend = ema20 < ema50 && ema50 < ema200 && adx14 >= 19.0 && minusDi > plusDi
         val pdSigned = when {
-            strongBullTrend -> {
-                // In confirmed uptrend, pullback to discount is strong buy; holding upper range is healthy continuation (+0.20)
-                when {
-                    posInRange < 0.40 -> 0.72
-                    posInRange < 0.70 -> 0.42
-                    posInRange < 0.92 -> 0.20
-                    else -> 0.05 // mildly extended, NOT bearish!
-                }
+            strongBullTrend -> when {
+                posInRange < 0.42 -> 0.74
+                posInRange < 0.72 -> 0.44
+                posInRange < 0.92 -> 0.22
+                else -> 0.06
             }
-            strongBearTrend -> {
-                when {
-                    posInRange > 0.60 -> -0.72
-                    posInRange > 0.30 -> -0.42
-                    posInRange > 0.08 -> -0.20
-                    else -> -0.05
-                }
+            strongBearTrend -> when {
+                posInRange > 0.58 -> -0.74
+                posInRange > 0.28 -> -0.44
+                posInRange > 0.08 -> -0.22
+                else -> -0.06
             }
-            else -> {
-                // True ranging market: mean-reversion works
-                IndicatorMath.clamp((0.5 - posInRange) * 1.15, -0.65, 0.65)
-            }
+            else -> IndicatorMath.clamp((0.5 - posInRange) * 1.10, -0.65, 0.65)
         }
 
-        // --- 6. Volume Profile (POC / VAH / VAL) ---
+        // --- 6. Volume Profile (POC / VAH / VAL Smooth ATR Distance) ---
+        val pocAtr = (price - vp.poc) / atr14
         val vpSigned = when {
-            price > vp.vah && dowSigned >= 0.0 -> 0.68
-            price < vp.valPrice && dowSigned <= 0.0 -> -0.68
-            price > vp.poc -> 0.32
-            price < vp.poc -> -0.32
-            else -> 0.0
+            price > vp.vah && dowSigned >= 0.0 -> IndicatorMath.clamp(0.55 + tanh(pocAtr * 0.3) * 0.25, 0.35, 0.82)
+            price < vp.valPrice && dowSigned <= 0.0 -> -IndicatorMath.clamp(0.55 + tanh(abs(pocAtr) * 0.3) * 0.25, 0.35, 0.82)
+            else -> IndicatorMath.clamp(tanh(pocAtr * 0.55) * 0.50, -0.55, 0.55)
         }
 
         // --- 7. Wyckoff Phase ---
-        val ema50Slope = if (n >= 10) (ema50 - ema50Series[n - 10]) / atr14 else 0.0
         val (wyckoffSigned, wyckoffPhaseFa) = when {
-            ema50Slope > 0.45 && price > ema20 && cmf20 > 0.04 -> 0.74 to "فاز صعودی (Markup)"
-            ema50Slope < -0.45 && price < ema20 && cmf20 < -0.04 -> -0.74 to "فاز نزولی (Markdown)"
-            posInRange < 0.38 && cmf20 > 0.05 && squeezeNow -> 0.58 to "انباشت هوشمند (Accumulation)"
-            posInRange > 0.62 && cmf20 < -0.05 && squeezeNow -> -0.58 to "توزیع هوشمند (Distribution)"
-            ema50Slope > 0.15 -> 0.35 to "بازانباشت (Re-Accumulation)"
-            ema50Slope < -0.15 -> -0.35 to "بازتوزیع (Re-Distribution)"
+            ema50SlopeAtr > 0.42 && price > ema20 && cmf20 > 0.03 -> 0.76 to "فاز صعودی (Markup)"
+            ema50SlopeAtr < -0.42 && price < ema20 && cmf20 < -0.03 -> -0.76 to "فاز نزولی (Markdown)"
+            posInRange < 0.38 && cmf20 > 0.04 && (squeezeNow || rvol >= 1.15) -> 0.60 to "انباشت هوشمند (Accumulation)"
+            posInRange > 0.62 && cmf20 < -0.04 && (squeezeNow || rvol >= 1.15) -> -0.60 to "توزیع هوشمند (Distribution)"
+            ema50SlopeAtr > 0.14 -> 0.36 to "بازانباشت (Re-Accumulation)"
+            ema50SlopeAtr < -0.14 -> -0.36 to "بازتوزیع (Re-Distribution)"
             else -> 0.0 to "فاز تعادل و رنج"
         }
 
-        // --- 8. Momentum RSI + Divergence + TSI + UO (Trend-regime aware!) ---
-        val rsiDiv = detectRsiDivergence(closedBars, rsiSeries)
+        // --- 8. Momentum RSI + Regular & Hidden Divergence + TSI + UO ---
+        val rsiDiv = detectRsiDivergence(closedBars, rsiSeries, strongBullTrend, strongBearTrend)
         val rsiBase = when {
             strongBullTrend -> when {
-                rsi14 in 45.0..74.0 -> 0.55
-                rsi14 in 74.0..83.0 -> 0.25
+                rsi14 in 44.0..74.0 -> 0.58
+                rsi14 in 74.0..83.0 -> 0.28
                 rsi14 > 83.0 -> -0.15
-                else -> -0.25
+                else -> -0.22
             }
             strongBearTrend -> when {
-                rsi14 in 26.0..55.0 -> -0.55
-                rsi14 in 17.0..26.0 -> -0.25
+                rsi14 in 26.0..56.0 -> -0.58
+                rsi14 in 17.0..26.0 -> -0.28
                 rsi14 < 17.0 -> 0.15
-                else -> 0.25
+                else -> 0.22
             }
-            else -> IndicatorMath.clamp((rsi14 - 50.0) / 32.0, -0.70, 0.70)
+            else -> IndicatorMath.clamp((rsi14 - 50.0) / 30.0, -0.72, 0.72)
         }
-        val tsiNorm = IndicatorMath.clamp(tsiVal / 45.0, -1.0, 1.0)
-        val uoNorm = IndicatorMath.clamp((uoVal - 50.0) / 28.0, -1.0, 1.0)
-        val rsiSigned = IndicatorMath.clamp(rsiBase * 0.45 + rsiDiv * 0.30 + tsiNorm * 0.15 + uoNorm * 0.10, -0.95, 0.95)
+        val tsiNorm = IndicatorMath.clamp(tsiVal / 42.0, -1.0, 1.0)
+        val uoNorm = IndicatorMath.clamp((uoVal - 50.0) / 26.0, -1.0, 1.0)
+        val rsiSigned = IndicatorMath.clamp(rsiBase * 0.42 + rsiDiv * 0.32 + tsiNorm * 0.16 + uoNorm * 0.10, -0.95, 0.95)
 
-        // --- 9. Trend EMA Ribbon + True Supertrend ---
+        // --- 9. Trend EMA Ribbon + True ATR Supertrend Distance ---
         var emaScore = 0.0
-        if (price > ema20) emaScore += 0.22 else emaScore -= 0.22
-        if (ema20 > ema50) emaScore += 0.28 else emaScore -= 0.28
-        if (ema50 > ema200) emaScore += 0.25 else emaScore -= 0.25
-        emaScore += supertrendDir * 0.25
+        if (price > ema20) emaScore += 0.20 else emaScore -= 0.20
+        if (ema20 > ema50) emaScore += 0.25 else emaScore -= 0.25
+        if (ema50 > ema200) emaScore += 0.23 else emaScore -= 0.23
+        val stDistAtr = tanh((price - supertrendLine) / (atr14 * 1.6))
+        emaScore += supertrendDir * 0.20 + stDistAtr * 0.12
         val emaRibbonSigned = IndicatorMath.clamp(emaScore, -1.0, 1.0)
 
-        // --- 10. MACD Impulse & Acceleration ---
-        val macdNorm = tanh(macdHist / (atr14 * 0.45))
-        val macdAccel = tanh((macdHist - prevMacdHist) / (atr14 * 0.25))
-        val macdSigned = IndicatorMath.clamp(macdNorm * 0.65 + macdAccel * 0.35, -0.95, 0.95)
+        // --- 10. MACD Impulse & 2-Bar Acceleration ---
+        val macdNorm = tanh(macdHist / (atr14 * 0.42))
+        val macdAccel1 = tanh((macdHist - prevMacdHist) / (atr14 * 0.22))
+        val macdAccel2 = tanh((macdHist - prev2MacdHist) / (atr14 * 0.35))
+        val macdSigned = IndicatorMath.clamp(macdNorm * 0.58 + macdAccel1 * 0.26 + macdAccel2 * 0.16, -0.95, 0.95)
 
-        // --- 11. Orderflow / Volume Delta (CMF + MFI + OBV Slope) ---
+        // --- 11. Orderflow / Intrabar Delta + CMF + MFI + Continuous OBV Slope ---
         val obvEma = IndicatorMath.ema(obvSeries, 20)
-        val obvDir = if (obvSeries.last() > obvEma.last()) 0.45 else -0.45
-        val mfiNorm = IndicatorMath.clamp((mfi14 - 50.0) / 35.0, -1.0, 1.0)
-        val cmfNorm = IndicatorMath.clamp(cmf20 * 3.2, -1.0, 1.0)
-        val orderflowSigned = IndicatorMath.clamp(cmfNorm * 0.45 + mfiNorm * 0.30 + obvDir * 0.25, -0.95, 0.95)
+        val obvSlope = if (n >= 6) obvSeries.last() - obvEma.last() else 0.0
+        val deltaSlice = closedBars.takeLast(5)
+        val deltaVolSum = deltaSlice.sumOf { it.volume }.coerceAtLeast(1e-9)
+        val obvDir = tanh(obvSlope / (deltaVolSum * 1.4)) * 0.65
+        val intrabarDelta = deltaSlice.sumOf { ((it.close - it.open) / it.range) * it.volume } / deltaVolSum
+        val mfiNorm = IndicatorMath.clamp((mfi14 - 50.0) / 34.0, -1.0, 1.0)
+        val cmfNorm = IndicatorMath.clamp(cmf20 * 3.0, -1.0, 1.0)
+        val orderflowSigned = IndicatorMath.clamp(
+            cmfNorm * 0.36 + intrabarDelta * 0.24 + mfiNorm * 0.22 + obvDir * 0.18,
+            -0.95, 0.95
+        )
 
-        // --- 12. Volatility / TTM Keltner Squeeze ---
-        val momDir = if (macdHist >= 0.0) 1.0 else -1.0
+        // --- 12. Volatility / Compression-Duration-Aware TTM Keltner Squeeze ---
+        val momTurn = macdHist - prevMacdHist
+        val momDir = when {
+            macdHist > 0.0 && momTurn >= 0.0 -> 1.0
+            macdHist < 0.0 && momTurn <= 0.0 -> -1.0
+            momTurn > 0.0 -> 0.55
+            else -> -0.55
+        }
+        val durBoost = IndicatorMath.clamp(squeezeDuration / 8.0, 0.0, 0.30)
         val squeezeSigned = when {
-            squeezeRelease && rvol >= 1.15 -> momDir * 0.85
-            squeezeRelease -> momDir * 0.58
-            squeezeNow -> momDir * 0.22 // Coiling with slight momentum lean
+            squeezeRelease && rvol >= 1.15 -> momDir * (0.76 + durBoost * 0.6)
+            squeezeRelease -> momDir * (0.54 + durBoost * 0.4)
+            squeezeNow -> momDir * (0.18 + durBoost * 0.35)
             else -> momDir * 0.15
         }
 
-        // --- 13. Structural Support / Resistance Zones (Smooth ATR-scaled) ---
+        // --- 13. Structural Support / Resistance Zones (Smooth Proximity Decay) ---
         val distToResAtr = (resistance - price) / atr14
         val distToSupAtr = (price - support) / atr14
+        val bullReact = if (last.isBull || last.lowerWick > last.body) 1.0 else 0.45
+        val bearReact = if (!last.isBull || last.upperWick > last.body) 1.0 else 0.45
         val srSigned = when {
-            price > resistance && last.isBull && rvol >= 1.1 -> 0.72 // Clean confirmed breakout
-            price < support && !last.isBull && rvol >= 1.1 -> -0.72 // Clean confirmed breakdown
-            distToSupAtr in 0.0..1.1 && last.isBull -> 0.52 // Support bounce
-            distToResAtr in 0.0..1.1 && !last.isBull -> -0.52 // Resistance rejection
-            else -> IndicatorMath.clamp((distToResAtr - distToSupAtr) * 0.08, -0.35, 0.35)
+            price > resistance && last.isBull -> IndicatorMath.clamp(0.58 + IndicatorMath.clamp((rvol - 1.0) * 0.22, 0.0, 0.24), 0.52, 0.82)
+            price < support && !last.isBull -> -IndicatorMath.clamp(0.58 + IndicatorMath.clamp((rvol - 1.0) * 0.22, 0.0, 0.24), 0.52, 0.82)
+            distToSupAtr in -0.25..1.4 && distToSupAtr <= distToResAtr ->
+                IndicatorMath.clamp((0.62 - max(0.0, distToSupAtr) * 0.26) * bullReact, 0.10, 0.65)
+            distToResAtr in -0.25..1.4 && distToResAtr < distToSupAtr ->
+                -IndicatorMath.clamp((0.62 - max(0.0, distToResAtr) * 0.26) * bearReact, 0.10, 0.65)
+            else -> IndicatorMath.clamp((distToResAtr - distToSupAtr) * 0.09, -0.35, 0.35)
         }
 
         // --- 14. Ichimoku Kinko Hyo ---
@@ -256,17 +333,15 @@ object TechnicalBrainEngine {
 
         // --- 15. ADX / DMI Trend Regime ---
         val diDiff = (plusDi - minusDi) / max(plusDi + minusDi, 1.0)
-        val adxStrength = IndicatorMath.clamp((adx14 - 14.0) / 26.0, 0.0, 1.0)
+        val adxStrength = IndicatorMath.clamp((adx14 - 14.0) / 25.0, 0.0, 1.0)
         val adxSigned = IndicatorMath.clamp(diDiff * (0.35 + 0.65 * adxStrength), -0.95, 0.95)
 
-        // --- 16. VWAP Institutional Auction Confluence ---
+        // --- 16. VWAP Institutional Auction Confluence (Continuous Overextension Taper) ---
         val vwapDistAtr = (price - vwap) / atr14
         val vwapSigned = when {
-            vwapDistAtr > 0.15 && vwapDistAtr < 2.6 -> IndicatorMath.clamp(vwapDistAtr * 0.42, 0.15, 0.82)
-            vwapDistAtr < -0.15 && vwapDistAtr > -2.6 -> IndicatorMath.clamp(vwapDistAtr * 0.42, -0.82, -0.15)
-            vwapDistAtr >= 2.6 -> 0.20 // Extended above VWAP (still bull, lower urgency)
-            vwapDistAtr <= -2.6 -> -0.20
-            else -> 0.0
+            abs(vwapDistAtr) <= 2.2 -> IndicatorMath.clamp(vwapDistAtr * 0.40, -0.84, 0.84)
+            vwapDistAtr > 2.2 -> IndicatorMath.clamp(0.84 - (vwapDistAtr - 2.2) * 0.22, 0.20, 0.84)
+            else -> -IndicatorMath.clamp(0.84 - (abs(vwapDistAtr) - 2.2) * 0.22, 0.20, 0.84)
         }
 
         fun makeEngine(id: String, nameFa: String, cat: String, signed: Double, weightConf: Double, detailFa: String): SubEngineResult {
@@ -275,23 +350,37 @@ object TechnicalBrainEngine {
             return SubEngineResult(id, nameFa, cat, s10, clamped, weightConf, detailFa)
         }
 
+        // STRICTLY 16 ENGINES (no 17th engine added!)
         val engines = listOf(
             makeEngine("dow_structure_bos_choch", "ساختار داو (BOS / CHoCH)", "ساختار", dowSigned, 1.35, bosChochFa),
             makeEngine("smc_order_blocks", "اردربلاک‌های اسمارت‌مانی", "SMC", obSigned, 1.05, "OB صعودی: ${orderBlocks.count { it.isBullish && !it.mitigated }} | نزولی: ${orderBlocks.count { !it.isBullish && !it.mitigated }}"),
             makeEngine("smc_fvg_imbalance", "گپ ارزش منصفانه (FVG)", "SMC", fvgSigned, 0.85, "FVG باز صعودی: $unmitBullFvgs | نزولی: $unmitBearFvgs"),
-            makeEngine("smc_liquidity_sweeps", "جاروی نقدینگی (Liquidity Sweep)", "SMC", sweepSigned, 0.95, if (bullSweep) "جاروی کف و بازگشت صعودی" else if (bearSweep) "جاروی سقف و ریجکت نزولی" else "بدون جاروی نقدینگی فعال"),
+            makeEngine("smc_liquidity_sweeps", "جاروی نقدینگی (Liquidity Sweep)", "SMC", sweepSigned, 1.00, sweepDetail),
             makeEngine("smc_premium_discount", "تعادل پریمیوم/دیسکانت", "SMC", pdSigned, 0.80, "موقعیت در رنج: ${(posInRange * 100).toInt()}%"),
             makeEngine("volume_profile_poc_va", "پروفیل حجم (POC / VA)", "حجم", vpSigned, 1.05, "POC: ${formatSmartPrice(vp.poc)}"),
             makeEngine("wyckoff_phase", "چرخه‌های وایکوف", "ساختار", wyckoffSigned, 1.05, wyckoffPhaseFa),
             makeEngine("momentum_rsi_multi_div", "مومنتوم RSI / TSI / واگرایی", "مومنتوم", rsiSigned, 1.15, "RSI=${"%.1f".format(rsi14)} | TSI=${"%.1f".format(tsiVal)} | UO=${"%.1f".format(uoVal)}"),
             makeEngine("trend_ema_ribbon", "روند EMA و Supertrend", "روند", emaRibbonSigned, 1.40, if (supertrendDir > 0) "سوپرترند صعودی | EMA20/50/200" else "سوپرترند نزولی | EMA20/50/200"),
             makeEngine("macd_impulse_accel", "شتاب و ایمپالس MACD", "مومنتوم", macdSigned, 1.10, "Hist=${"%.4f".format(macdHist)}"),
-            makeEngine("orderflow_delta_volume", "جریان سفارش و CMF / MFI", "حجم", orderflowSigned, 1.20, "CMF=${"%.2f".format(cmf20)} | MFI=${"%.0f".format(mfi14)} | RVOL=${"%.2f".format(rvol)}x"),
-            makeEngine("volatility_keltner_squeeze", "فشردگی و انفجار TTM Squeeze", "نوسان", squeezeSigned, 0.95, if (squeezeRelease) "رهاسازی اسکوئیز فعال!" else if (squeezeNow) "فشردگی فعال (BB داخل Keltner)" else "نوسان عادی (BBW=${"%.1f".format(bbWidthPct)}%)"),
+            makeEngine("orderflow_delta_volume", "جریان سفارش، دلتا و CMF/MFI", "حجم", orderflowSigned, 1.25, "CMF=${"%.2f".format(cmf20)} | Delta=${"%+.2f".format(intrabarDelta)} | RVOL=${"%.2f".format(rvol)}x"),
+            makeEngine("volatility_keltner_squeeze", "فشردگی و انفجار TTM Squeeze", "نوسان", squeezeSigned, 0.95, if (squeezeRelease) "رهاسازی اسکوئیز فعال!" else if (squeezeNow) "فشردگی ${squeezeDuration} کندلی فعال" else "نوسان عادی (BBW=${"%.1f".format(bbWidthPct)}%)"),
             makeEngine("sr_structural_zones", "نواحی حمایت و مقاومت", "ساختار", srSigned, 1.05, "حمایت ${formatSmartPrice(support)} | مقاومت ${formatSmartPrice(resistance)}"),
             makeEngine("ichimoku_kinko_hyo", "ابر ایچیموکو (Kinko Hyo)", "روند", ichiSigned, 1.15, if (ichiSigned > 0.25) "بالای ابر کومو صعودی" else if (ichiSigned < -0.25) "زیر ابر کومو نزولی" else "داخل ابر کومو (خنثی)"),
             makeEngine("adx_dmi_regime", "قدرت روند ADX / DMI", "روند", adxSigned, 1.15, "ADX=${"%.1f".format(adx14)} | +DI=${"%.1f".format(plusDi)} | -DI=${"%.1f".format(minusDi)}"),
             makeEngine("vwap_auction_confluence", "حراج نهادی VWAP", "حجم", vwapSigned, 1.10, "VWAP: ${formatSmartPrice(vwap)} (${"%+.2f".format(vwapDistAtr)} ATR)")
+        )
+
+        // Regime-Adaptive Dynamic Weighting across the STRICTLY 16 engines:
+        // In strong trends (high ADX), trend/structure/momentum engines earn higher weight;
+        // In range/compression regimes (low ADX), SMC/S&R/Volume-Profile/Squeeze engines earn higher weight.
+        val trendRegime = IndicatorMath.clamp((adx14 - 16.0) / 14.0, 0.0, 1.0)
+        val trendEngineIds = setOf(
+            "dow_structure_bos_choch", "trend_ema_ribbon", "adx_dmi_regime",
+            "ichimoku_kinko_hyo", "macd_impulse_accel"
+        )
+        val rangeEngineIds = setOf(
+            "smc_order_blocks", "smc_liquidity_sweeps", "smc_premium_discount",
+            "sr_structural_zones", "volume_profile_poc_va", "volatility_keltner_squeeze"
         )
 
         var weightedSum = 0.0
@@ -299,9 +388,19 @@ object TechnicalBrainEngine {
         var bullCount = 0
         var bearCount = 0
         var neutralCount = 0
+        var bullPower = 0.0
+        var bearPower = 0.0
         for (e in engines) {
-            weightedSum += e.signedSignal * e.confidence
-            totalWeight += e.confidence
+            val regimeMult = when (e.id) {
+                in trendEngineIds -> 0.90 + 0.28 * trendRegime
+                in rangeEngineIds -> 1.18 - 0.26 * trendRegime
+                else -> 1.0
+            }
+            val effWeight = e.confidence * regimeMult
+            weightedSum += e.signedSignal * effWeight
+            totalWeight += effWeight
+            if (e.signedSignal > 0.0) bullPower += e.signedSignal * effWeight
+            else if (e.signedSignal < 0.0) bearPower += abs(e.signedSignal) * effWeight
             when {
                 e.signedSignal >= 0.18 -> bullCount++
                 e.signedSignal <= -0.18 -> bearCount++
@@ -310,10 +409,46 @@ object TechnicalBrainEngine {
         }
         val avgSigned = if (totalWeight > 0.0) weightedSum / totalWeight else 0.0
 
-        // Contradiction penalty when strong bull and strong bear engines fight each other
+        // Compute 5-Pillar Category Scores (0..10) from the strictly 16 engines
+        val pillarOrder = listOf("روند", "ساختار", "SMC", "مومنتوم", "حجم")
+        val pillarSignedMap = LinkedHashMap<String, Double>()
+        val pillarScores = LinkedHashMap<String, Double>()
+        for (p in pillarOrder) {
+            val group = if (p == "حجم") {
+                engines.filter { it.category == "حجم" || it.category == "نوسان" }
+            } else {
+                engines.filter { it.category == p }
+            }
+            val pSigned = if (group.isNotEmpty()) group.map { it.signedSignal }.average() else 0.0
+            pillarSignedMap[p] = pSigned
+            pillarScores[p] = IndicatorMath.clamp(5.0 + pSigned * 4.8, 0.2, 9.8)
+        }
+
+        // Multi-Pillar Confluence Boost & Low-Volume Trap Damping
+        val pTrend = pillarSignedMap["روند"] ?: 0.0
+        val pStruct = pillarSignedMap["ساختار"] ?: 0.0
+        val pMom = pillarSignedMap["مومنتوم"] ?: 0.0
+        val pVol = pillarSignedMap["حجم"] ?: 0.0
+        val allCoreBull = pTrend >= 0.22 && pStruct >= 0.18 && pMom >= 0.18 && pVol >= 0.15
+        val allCoreBear = pTrend <= -0.22 && pStruct <= -0.18 && pMom <= -0.18 && pVol <= -0.15
+        val priceDir = (pTrend + pStruct) * 0.5
+        val volumeTrap = (priceDir >= 0.28 && pVol <= -0.18) || (priceDir <= -0.28 && pVol >= 0.18)
+
+        val pillarFactor = when {
+            allCoreBull || allCoreBear -> 1.07
+            volumeTrap -> 0.86
+            else -> 1.0
+        }
+
+        // Continuous magnitude-aware + count-based contradiction penalty
         val minOpp = min(bullCount, bearCount)
-        val contradictionPenalty = if (minOpp >= 4) ((minOpp - 3) * 0.06).coerceAtMost(0.30) else 0.0
-        val adjustedSigned = avgSigned * (1.0 - contradictionPenalty)
+        val countConflict = if (minOpp >= 4) ((minOpp - 3) * 0.05).coerceAtMost(0.24) else 0.0
+        val totalPower = (bullPower + bearPower).coerceAtLeast(1e-6)
+        val powerConflictRatio = min(bullPower, bearPower) / totalPower
+        val powerConflict = if (powerConflictRatio > 0.28) ((powerConflictRatio - 0.28) * 0.55).coerceAtMost(0.16) else 0.0
+        val contradictionPenalty = (countConflict + powerConflict).coerceAtMost(0.32)
+
+        val adjustedSigned = IndicatorMath.clamp(avgSigned * pillarFactor * (1.0 - contradictionPenalty), -1.0, 1.0)
 
         val score10 = IndicatorMath.clamp(5.0 + adjustedSigned * 4.8, 0.2, 9.8)
         val score100 = score10 * 10.0
@@ -325,7 +460,12 @@ object TechnicalBrainEngine {
         }
 
         val agreement = max(bullCount, bearCount).toDouble() / engines.size.toDouble()
-        val confidence = IndicatorMath.clamp((agreement * 0.65 + abs(adjustedSigned) * 0.35 - contradictionPenalty * 0.5) * 100.0, 15.0, 96.0)
+        val powerDominance = abs(bullPower - bearPower) / totalPower
+        val confidence = IndicatorMath.clamp(
+            (agreement * 0.45 + powerDominance * 0.25 + abs(adjustedSigned) * 0.30 - contradictionPenalty * 0.45) * 100.0,
+            15.0,
+            96.0
+        )
 
         return TechnicalBrainResult(
             direction = direction,
@@ -350,6 +490,7 @@ object TechnicalBrainEngine {
             atrPct = atrPct,
             macdHist = macdHist,
             supertrendDir = supertrendDir,
+            supertrendLine = supertrendLine,
             tsi = tsiVal,
             ultimateOsc = uoVal,
             squeezeOn = squeezeNow,
@@ -370,8 +511,84 @@ object TechnicalBrainEngine {
             bullCount = bullCount,
             bearCount = bearCount,
             neutralCount = neutralCount,
-            contradictionPenalty = contradictionPenalty
+            contradictionPenalty = contradictionPenalty,
+            pillarScores = pillarScores
         )
+    }
+
+    /**
+     * Builds a 12-step dashed Future Price Trajectory aligned with the 3-Brain consensus,
+     * ATR volatility envelope, EMA20/S&R pullback retest dynamics, and TradePlan targets.
+     */
+    fun buildFutureProjection(
+        tech: TechnicalBrainResult,
+        consensus: UnifiedConsensus,
+        plan: TradePlan,
+        steps: Int = 12
+    ): List<FutureProjectionPoint> {
+        val lastPrice = tech.lastClose.coerceAtLeast(1e-9)
+        val atr = tech.atr14.coerceAtLeast(lastPrice * 0.002)
+        val points = ArrayList<FutureProjectionPoint>(steps + 1)
+        points.add(FutureProjectionPoint(0, lastPrice, lastPrice, lastPrice))
+
+        val edgeStrength = IndicatorMath.clamp(abs(consensus.unifiedScore0To100 - 50.0) / 35.0, 0.15, 1.0)
+        val confScale = IndicatorMath.clamp(consensus.confidence0To100 / 85.0, 0.55, 1.10)
+        val adxBoost = IndicatorMath.clamp(tech.adx14 / 35.0, 0.40, 1.15)
+
+        for (step in 1..steps) {
+            val t = step.toDouble() / steps.toDouble()
+            val bandWidth = atr * (0.38 / confScale.coerceAtLeast(0.6)) * sqrt(step.toDouble())
+            val center = when (consensus.direction) {
+                SignalDirection.LONG -> {
+                    val target = if (plan.tp1 > lastPrice) {
+                        val reachFactor = IndicatorMath.clamp(0.60 + 0.40 * edgeStrength * confScale, 0.55, 1.08)
+                        lastPrice + (plan.tp1 - lastPrice) * reachFactor
+                    } else {
+                        lastPrice + atr * (1.8 + 1.3 * edgeStrength)
+                    }
+                    // Model realistic pullback toward EMA20/Support on steps 1..4 if currently extended
+                    val pullAnchor = max(tech.ema20, tech.support)
+                    val stretchAtr = ((lastPrice - pullAnchor) / atr).coerceIn(0.0, 2.2)
+                    val retestDip = -atr * 0.28 * stretchAtr * sin(t * PI) * (1.0 - t)
+                    val ease = t * (0.72 + 0.28 * t) * adxBoost.coerceIn(0.85, 1.10)
+                    (lastPrice + (target - lastPrice) * ease.coerceAtMost(1.12) + retestDip)
+                        .coerceAtLeast(lastPrice * 0.5)
+                }
+                SignalDirection.SHORT -> {
+                    val target = if (plan.tp1 < lastPrice && plan.tp1 > 0.0) {
+                        val reachFactor = IndicatorMath.clamp(0.60 + 0.40 * edgeStrength * confScale, 0.55, 1.08)
+                        lastPrice - (lastPrice - plan.tp1) * reachFactor
+                    } else {
+                        lastPrice - atr * (1.8 + 1.3 * edgeStrength)
+                    }
+                    val bounceAnchor = min(tech.ema20, tech.resistance)
+                    val stretchAtr = ((bounceAnchor - lastPrice) / atr).coerceIn(0.0, 2.2)
+                    val retestBounce = atr * 0.28 * stretchAtr * sin(t * PI) * (1.0 - t)
+                    val ease = t * (0.72 + 0.28 * t) * adxBoost.coerceIn(0.85, 1.10)
+                    (lastPrice - (lastPrice - target) * ease.coerceAtMost(1.12) + retestBounce)
+                        .coerceAtLeast(lastPrice * 0.1)
+                }
+                SignalDirection.NEUTRAL -> {
+                    val anchor = (tech.ema20 + tech.poc) * 0.5
+                    val amp = atr * 0.62
+                    val drift = (anchor - lastPrice) * (t * 0.55)
+                    val raw = lastPrice + drift + sin(t * 2.5 * PI) * amp * (1.0 - 0.25 * t)
+                    raw.coerceIn(
+                        min(lastPrice * 0.85, tech.support - atr * 0.35),
+                        max(lastPrice * 1.15, tech.resistance + atr * 0.35)
+                    )
+                }
+            }
+            points.add(
+                FutureProjectionPoint(
+                    stepIndex = step,
+                    price = center,
+                    upperBand = center + bandWidth,
+                    lowerBand = (center - bandWidth).coerceAtLeast(1e-9)
+                )
+            )
+        }
+        return points
     }
 
     /**
@@ -413,10 +630,6 @@ object TechnicalBrainEngine {
         return TimeframeAlignment(timeframe, dir, abs(pts).coerceIn(0.0, 1.0), bos, rsi, adx, true)
     }
 
-    /**
-     * FIX: Strictly computes Entry / SL / TP1-3 for the EXACT final consensus side!
-     * Eliminates the legacy bug where SHORT signals got LONG SL/TP coordinates!
-     */
     fun buildStructuralTradePlan(
         side: SignalDirection,
         tech: TechnicalBrainResult,
@@ -424,7 +637,7 @@ object TechnicalBrainEngine {
     ): TradePlan {
         val entry = tech.lastClose
         val atr = tech.atr14.coerceAtLeast(entry * 0.002)
-        val feeSlippagePct = 0.16 // realistic maker/taker + slippage round-trip
+        val feeSlippagePct = 0.16
 
         if (side == SignalDirection.NEUTRAL) {
             return TradePlan(
@@ -461,9 +674,25 @@ object TechnicalBrainEngine {
         }
 
         val risk = abs(entry - rawSl).coerceAtLeast(entry * 0.004)
-        val tp1 = if (isLong) entry + risk * 1.55 else entry - risk * 1.55
-        val tp2 = if (isLong) entry + risk * 2.50 else entry - risk * 2.50
-        val tp3 = if (isLong) entry + risk * 3.80 else entry - risk * 3.80
+        // Liquidity-aware structural TP1 snapping: take TP1 slightly before opposing structural liquidity
+        // when it lies inside [1.35R..1.90R], improving realistic fill probability without harming R:R.
+        val tp1 = if (isLong) {
+            val baseTp1 = entry + risk * 1.60
+            val nearbySupply = listOf(tech.resistance, tech.vah)
+                .filter { it > entry + risk * 1.38 && it < entry + risk * 1.92 }
+                .minOrNull()
+            if (nearbySupply != null) max(entry + risk * 1.35, min(baseTp1, nearbySupply - atr * 0.12))
+            else baseTp1
+        } else {
+            val baseTp1 = entry - risk * 1.60
+            val nearbyDemand = listOf(tech.support, tech.valPrice)
+                .filter { it < entry - risk * 1.38 && it > entry - risk * 1.92 }
+                .maxOrNull()
+            if (nearbyDemand != null) min(entry - risk * 1.35, max(baseTp1, nearbyDemand + atr * 0.12))
+            else baseTp1
+        }
+        val tp2 = if (isLong) entry + risk * 2.55 else entry - risk * 2.55
+        val tp3 = if (isLong) entry + risk * 3.85 else entry - risk * 3.85
 
         val slDistPct = (risk / entry) * 100.0
         val tp1DistPct = (abs(tp1 - entry) / entry) * 100.0
@@ -472,7 +701,6 @@ object TechnicalBrainEngine {
         val rr3 = abs(tp3 - entry) / risk
 
         val pWin = IndicatorMath.clamp(winProbEst, 0.25, 0.78)
-        // Blended target reward assuming scaling out (50% TP1 + 35% TP2 + 15% TP3)
         val blendedRewardPct = slDistPct * (0.50 * rr1 + 0.35 * rr2 + 0.15 * rr3)
         val evNetPct = (pWin * blendedRewardPct) - ((1.0 - pWin) * slDistPct) - feeSlippagePct
 
@@ -503,8 +731,8 @@ object TechnicalBrainEngine {
     }
 
     /**
-     * Honest non-overlapping walk-forward backtest using real SMA-EMA + Wilder ADX/RSI + Supertrend + ATR SL/TP.
-     * Conservatively checks SL before TP if both are touched within the same bar.
+     * Multi-factor composite walk-forward backtest aligned with TechnicalBrain signals.
+     * Strictly non-overlapping, checks SL before TP on ambiguous bars, deducts 0.16% round-trip fee.
      */
     fun runWalkForwardBacktest(closedBars: List<Candle>): BacktestResult {
         if (closedBars.size < 90) {
@@ -518,21 +746,35 @@ object TechnicalBrainEngine {
         val adxRes = IndicatorMath.adx(closedBars, 14)
         val macd = IndicatorMath.macd(closes)
         val st = IndicatorMath.supertrend(closedBars, 10, 3.0)
+        val vwap = IndicatorMath.rollingVwap(closedBars, min(48, closedBars.size))
 
         val trades = mutableListOf<BacktestTrade>()
         var i = 55
         val feePct = 0.16
         while (i < closedBars.size - 4) {
             val c = closedBars[i]
-            val longCond = c.close > ema20[i] && ema20[i] > ema50[i] &&
-                st.direction[i] == 1 && adxRes.adx[i] >= 18.0 &&
-                adxRes.plusDi[i] > adxRes.minusDi[i] &&
-                rsi[i] in 48.0..72.0 && macd.histogram[i] > 0.0
+            val a = atr[i].coerceAtLeast(c.close * 0.002)
+            var score = 0.0
+            score += if (c.close > ema20[i]) 0.20 else -0.20
+            score += if (ema20[i] > ema50[i]) 0.22 else -0.22
+            score += st.direction[i] * 0.22
+            score += if (c.close > vwap[i]) 0.12 else -0.12
+            score += tanh(macd.histogram[i] / (a * 0.4)) * 0.14
+            score += ((adxRes.plusDi[i] - adxRes.minusDi[i]) / max(adxRes.plusDi[i] + adxRes.minusDi[i], 1.0)) * 0.15
 
-            val shortCond = c.close < ema20[i] && ema20[i] < ema50[i] &&
-                st.direction[i] == -1 && adxRes.adx[i] >= 18.0 &&
-                adxRes.minusDi[i] > adxRes.plusDi[i] &&
-                rsi[i] in 28.0..52.0 && macd.histogram[i] < 0.0
+            // Short-window CMF10 volume flow confirmation
+            var mfv = 0.0
+            var volSum = 0.0
+            for (k in max(0, i - 9)..i) {
+                val bk = closedBars[k]
+                val mfm = ((bk.close - bk.low) - (bk.high - bk.close)) / bk.range
+                mfv += mfm * bk.volume
+                volSum += bk.volume
+            }
+            val cmf10 = if (volSum > 1e-9) mfv / volSum else 0.0
+
+            val longCond = score >= 0.48 && adxRes.adx[i] >= 17.5 && rsi[i] in 44.0..74.0 && cmf10 >= -0.06
+            val shortCond = score <= -0.48 && adxRes.adx[i] >= 17.5 && rsi[i] in 26.0..56.0 && cmf10 <= 0.06
 
             if (!longCond && !shortCond) {
                 i++
@@ -542,28 +784,38 @@ object TechnicalBrainEngine {
             val side = if (longCond) SignalDirection.LONG else SignalDirection.SHORT
             val entryIdx = i + 1
             val entry = closedBars[entryIdx].open
-            val risk = (atr[i] * 1.65).coerceAtLeast(entry * 0.004)
-            val sl = if (side == SignalDirection.LONG) entry - risk else entry + risk
-            val tp = if (side == SignalDirection.LONG) entry + risk * 2.2 else entry - risk * 2.2
+            val risk = (a * 1.60).coerceAtLeast(entry * 0.004)
+            var activeSl = if (side == SignalDirection.LONG) entry - risk else entry + risk
+            val tp = if (side == SignalDirection.LONG) entry + risk * 2.30 else entry - risk * 2.30
+            val beTrigger = if (side == SignalDirection.LONG) entry + risk * 1.20 else entry - risk * 1.20
+            var movedToBe = false
 
-            var exitIdx = min(entryIdx + 18, closedBars.size - 1)
+            var exitIdx = min(entryIdx + 20, closedBars.size - 1)
             var exitPrice = closedBars[exitIdx].close
             var reason = "TIME_EXIT"
             for (j in entryIdx..exitIdx) {
                 val bar = closedBars[j]
                 if (side == SignalDirection.LONG) {
-                    if (bar.low <= sl) {
-                        exitIdx = j; exitPrice = sl; reason = "SL"; break
+                    if (bar.low <= activeSl) {
+                        exitIdx = j; exitPrice = activeSl; reason = if (movedToBe) "BE" else "SL"; break
                     }
                     if (bar.high >= tp) {
                         exitIdx = j; exitPrice = tp; reason = "TP"; break
                     }
+                    if (!movedToBe && bar.high >= beTrigger) {
+                        activeSl = entry * 1.0008
+                        movedToBe = true
+                    }
                 } else {
-                    if (bar.high >= sl) {
-                        exitIdx = j; exitPrice = sl; reason = "SL"; break
+                    if (bar.high >= activeSl) {
+                        exitIdx = j; exitPrice = activeSl; reason = if (movedToBe) "BE" else "SL"; break
                     }
                     if (bar.low <= tp) {
                         exitIdx = j; exitPrice = tp; reason = "TP"; break
+                    }
+                    if (!movedToBe && bar.low <= beTrigger) {
+                        activeSl = entry * 0.9992
+                        movedToBe = true
                     }
                 }
             }
@@ -575,7 +827,7 @@ object TechnicalBrainEngine {
             }
             val netRet = rawRet - feePct
             trades.add(BacktestTrade(entryIdx, exitIdx, side, entry, exitPrice, netRet, reason))
-            i = exitIdx + 1 // Strictly non-overlapping
+            i = exitIdx + 1
         }
 
         if (trades.isEmpty()) {
@@ -623,7 +875,6 @@ object TechnicalBrainEngine {
             val next2 = bars[i + 2]
             val a = atr[i].coerceAtLeast(b.close * 0.001)
 
-            // Bullish OB: last down candle before strong impulsive up move (> 1.4 ATR)
             if (!b.isBull && (next1.close - b.high > a * 0.9 || next2.close - b.high > a * 1.4)) {
                 var mitigated = false
                 for (j in (i + 3) until bars.size) {
@@ -631,7 +882,6 @@ object TechnicalBrainEngine {
                 }
                 result.add(OrderBlock(true, b.high, b.low, (b.high + b.low) * 0.5, i, b.timeSec, mitigated))
             }
-            // Bearish OB: last up candle before strong impulsive down move
             if (b.isBull && (b.low - next1.close > a * 0.9 || b.low - next2.close > a * 1.4)) {
                 var mitigated = false
                 for (j in (i + 3) until bars.size) {
@@ -667,7 +917,15 @@ object TechnicalBrainEngine {
         return out
     }
 
-    private fun detectRsiDivergence(bars: List<Candle>, rsi: List<Double>): Double {
+    /**
+     * Detects both Regular Divergences (reversals) and Hidden Divergences (trend continuation).
+     */
+    private fun detectRsiDivergence(
+        bars: List<Candle>,
+        rsi: List<Double>,
+        strongBullTrend: Boolean,
+        strongBearTrend: Boolean
+    ): Double {
         if (bars.size < 30) return 0.0
         val n = bars.size
         val recentLowIdx = (n - 10 until n).minByOrNull { bars[it].low } ?: return 0.0
@@ -675,11 +933,16 @@ object TechnicalBrainEngine {
         val recentHighIdx = (n - 10 until n).maxByOrNull { bars[it].high } ?: return 0.0
         val priorHighIdx = (n - 26 until n - 10).maxByOrNull { bars[it].high } ?: return 0.0
 
-        val bullDiv = bars[recentLowIdx].low < bars[priorLowIdx].low * 0.998 && rsi[recentLowIdx] > rsi[priorLowIdx] + 2.5
-        val bearDiv = bars[recentHighIdx].high > bars[priorHighIdx].high * 1.002 && rsi[recentHighIdx] < rsi[priorHighIdx] - 2.5
+        val regBull = bars[recentLowIdx].low < bars[priorLowIdx].low * 0.998 && rsi[recentLowIdx] > rsi[priorLowIdx] + 2.5
+        val regBear = bars[recentHighIdx].high > bars[priorHighIdx].high * 1.002 && rsi[recentHighIdx] < rsi[priorHighIdx] - 2.5
+        val hidBull = strongBullTrend && bars[recentLowIdx].low > bars[priorLowIdx].low * 1.002 && rsi[recentLowIdx] < rsi[priorLowIdx] - 2.5
+        val hidBear = strongBearTrend && bars[recentHighIdx].high < bars[priorHighIdx].high * 0.998 && rsi[recentHighIdx] > rsi[priorHighIdx] + 2.5
+
         return when {
-            bullDiv && !bearDiv -> 0.72
-            bearDiv && !bullDiv -> -0.72
+            regBull && !regBear -> 0.78
+            regBear && !regBull -> -0.78
+            hidBull && !hidBear -> 0.56
+            hidBear && !hidBull -> -0.56
             else -> 0.0
         }
     }
@@ -700,7 +963,6 @@ object TechnicalBrainEngine {
         val price = bars.last().close
         val tenkan = midRange(9, n)
         val kijun = midRange(26, n)
-        // Current cloud is projected from 26 bars ago
         val cloudIdx = max(26, n - 26)
         val spanA = (midRange(9, cloudIdx) + midRange(26, cloudIdx)) * 0.5
         val spanB = midRange(52, cloudIdx)
@@ -715,7 +977,6 @@ object TechnicalBrainEngine {
         }
         score += if (tenkan > kijun) 0.25 else -0.25
         score += if (spanA > spanB) 0.15 else -0.15
-        // Chikou span vs price 26 bars ago
         if (n > 27) {
             score += if (price > bars[n - 27].close) 0.15 else -0.15
         }

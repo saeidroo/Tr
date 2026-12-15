@@ -88,11 +88,11 @@ fun GenesisScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Overview Card highlighting the FIXED directional vs quality gate separation
+        // Overview Card highlighting expert domain-weighted directional vs quality gate separation
         item {
             SectionHeader(
                 title = "طوفان جنسیس ۶۴ درس (${analysis.canonicalSymbol})",
-                subtitle = "جداسازی کامل دروس جهت‌دار از گیت‌های کیفیت/ریسک (رفع باگ بایاس صعودی دامنه ۷)"
+                subtitle = "وزن‌دهی تخصصی ۷ دامنه کمی + جداسازی کامل گیت‌های کیفیت و ریسک"
             )
             Spacer(Modifier.height(4.dp))
             StormCard(borderColor = directionColor(g.direction).copy(alpha = 0.55f)) {
@@ -102,13 +102,34 @@ fun GenesisScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("اجماع ۶۴ درس", style = MaterialTheme.typography.titleMedium, color = StormTextPrimary)
+                        Column {
+                            Text("اجماع ۶۴ درس جنسیس", style = MaterialTheme.typography.titleMedium, color = StormTextPrimary)
+                            Text(
+                                text = "اطمینان جنسیس: ${"%.0f".format(g.confidence)}% · دامنه‌های خنثی: ${g.neutralDomains}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StormTextSecondary
+                            )
+                        }
                         DirectionPill(g.direction)
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricBadge("امتیاز جهت‌دار", "${"%.1f".format(g.directionalScore0To10)}/10", directionColor(g.direction), Modifier.weight(1f))
+                        MetricBadge("نمره جهت‌دار", "${"%.1f".format(g.directionalScore0To10)}/10", directionColor(g.direction), Modifier.weight(1f))
                         MetricBadge("گیت کیفیت/ریسک", "${"%.1f".format(g.qualityGateScore0To10)}/10", AccentCyan, Modifier.weight(1f))
                         MetricBadge("دامنه‌ها (B/S)", "${g.bullDomains} / ${g.bearDomains}", StormTextPrimary, Modifier.weight(1f))
+                    }
+                    if (g.riskVetoReasonsFa.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = WarnAmber.copy(alpha = 0.14f),
+                            border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.45f))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text("هشدارهای گیت ریسک جنسیس:", style = MaterialTheme.typography.labelMedium, color = WarnAmberGlow)
+                                g.riskVetoReasonsFa.forEach { veto ->
+                                    Text("• $veto", style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
+                                }
+                            }
+                        }
                     }
                 }
             }

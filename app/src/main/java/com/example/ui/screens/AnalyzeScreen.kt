@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,13 +20,19 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -33,6 +40,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -43,6 +52,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,10 +100,13 @@ import com.example.ui.theme.WarnAmberSoft
 fun AnalyzeScreen(
     state: StormUiState,
     onAnalyze: (symbol: String, interval: String, source: String) -> Unit,
+    onSearchQueryChange: (String) -> Unit,
     onRunDeepAudit: () -> Unit,
-    onOpenGenesis: () -> Unit
+    onOpenGenesis: () -> Unit,
+    onTrackSignal: () -> Unit
 ) {
     var symbolInput by remember(state.selectedSymbol) { mutableStateOf(state.selectedSymbol) }
+    var showSuggestions by remember { mutableStateOf(false) }
     var showAllEngines by remember { mutableStateOf(false) }
 
     val quickSymbols = remember {
@@ -115,10 +129,35 @@ fun AnalyzeScreen(
                     ) {
                         OutlinedTextField(
                             value = symbolInput,
-                            onValueChange = { symbolInput = it.uppercase() },
-                            placeholder = { Text("مثلاً BTCUSDT، GOLD، SILVER", style = MaterialTheme.typography.bodySmall) },
+                            onValueChange = { typed ->
+                                symbolInput = typed
+                                showSuggestions = true
+                                onSearchQueryChange(typed)
+                            },
+                            placeholder = { Text("چند حرف اول نام یا نماد را بنویسید (مثلاً PE، Chain، سول)", style = MaterialTheme.typography.bodySmall) },
                             singleLine = true,
                             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = AccentCyan) },
+                            trailingIcon = {
+                                if (symbolInput.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = {
+                                            symbolInput = ""
+                                            showSuggestions = true
+                                            onSearchQueryChange("")
+                                        },
+                                        modifier = Modifier.testTag("clear_symbol_input")
+                                    ) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "پاک کردن و جستجوی ارز", tint = StormTextSecondary)
+                                    }
+                                }
+                            },
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = {
+                                    showSuggestions = false
+                                    onAnalyze(symbolInput, state.selectedInterval, state.selectedSource)
+                                }
+                            ),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("symbol_search_input"),
@@ -130,7 +169,10 @@ fun AnalyzeScreen(
                             )
                         )
                         Button(
-                            onClick = { onAnalyze(symbolInput, state.selectedInterval, state.selectedSource) },
+                            onClick = {
+                                showSuggestions = false
+                                onAnalyze(symbolInput, state.selectedInterval, state.selectedSource)
+                            },
                             enabled = !state.isAnalyzing,
                             modifier = Modifier
                                 .height(54.dp)
@@ -145,8 +187,193 @@ fun AnalyzeScreen(
                         }
                     }
 
-                    // Quick Symbol Chips
+                    Text(
+                        text = if (state.marketCatalogSize > 0) {
+                            "جستجوی زنده در ${state.marketCatalogSize}+ ارز صرافی‌ها (Binance, OKX, KuCoin, Gate, MEXC) و CoinGecko"
+                        } else {
+                            "با نوشتن چند حرف اول نام انگلیسی، نماد یا نام فارسی، ارز از صرافی‌ها و CoinGecko پیشنهاد می‌شود"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StormTextMuted
+                    )
+
+                    // Live Market Autocomplete Suggestions Box
+                    AnimatedVisibility(visible = showSuggestions) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = StormSurfaceElevated,
+                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.4f))
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (symbolInput.isBlank()) "پیشنهادهای کل بازار" else "نتایج جستجو در صرافی‌ها و مارکت",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = AccentCyan
+                                    )
+                                    Text(
+                                        text = "بستن",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = StormTextSecondary,
+                                        modifier = Modifier
+                                            .clickable { showSuggestions = false }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            .testTag("close_search_suggestions")
+                                    )
+                                }
+
+                                if (state.isSearchingCoins) {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                                        color = AccentCyan,
+                                        trackColor = StormBorder
+                                    )
+                                }
+
+                                val suggestions = state.searchResults.take(10)
+                                if (suggestions.isEmpty() && !state.isSearchingCoins) {
+                                    Text(
+                                        text = "موردی در کاتالوگ پیدا نشد؛ می‌توانید دکمه تحلیل مستقیم را بزنید.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StormTextSecondary,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                } else {
+                                    suggestions.forEachIndexed { idx, item ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    symbolInput = item.symbol
+                                                    showSuggestions = false
+                                                    onAnalyze(item.symbol, state.selectedInterval, state.selectedSource)
+                                                }
+                                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                                .testTag("search_suggestion_${item.symbol}"),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = item.symbol,
+                                                        style = MaterialTheme.typography.labelLarge,
+                                                        color = StormTextPrimary,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    if (item.marketCapRank != null) {
+                                                        Text(
+                                                            text = "#${item.marketCapRank}",
+                                                            style = MonoNumberStyle.copy(fontSize = 10.sp),
+                                                            color = AccentCyan
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = buildString {
+                                                        append(item.displayName)
+                                                        if (item.sources.isNotEmpty()) {
+                                                            append(" · ")
+                                                            append(item.sources.take(3).joinToString("/"))
+                                                        }
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = StormTextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Column(horizontalAlignment = Alignment.End) {
+                                                if (item.price != null && item.price > 0.0) {
+                                                    Text(
+                                                        text = "$${TechnicalBrainEngine.formatSmartPrice(item.price)}",
+                                                        style = MonoNumberStyle.copy(fontSize = 12.sp),
+                                                        color = StormTextPrimary
+                                                    )
+                                                    val chg = item.change24hPct ?: 0.0
+                                                    Text(
+                                                        text = "${"%+.2f".format(chg)}%",
+                                                        style = MonoNumberStyle.copy(fontSize = 10.sp),
+                                                        color = if (chg >= 0.0) BullEmeraldGlow else BearCrimsonGlow
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = "تحلیل زنده ←",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = AccentCyan
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (idx < suggestions.lastIndex) {
+                                            HorizontalDivider(color = StormBorder.copy(alpha = 0.5f))
+                                        }
+                                    }
+                                }
+
+                                val typedCanonical = MarketDataRepository.normalizeSymbol(symbolInput)
+                                if (symbolInput.trim().length >= 2 && suggestions.none { it.symbol.equals(typedCanonical, ignoreCase = true) }) {
+                                    HorizontalDivider(color = StormBorder)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                symbolInput = typedCanonical
+                                                showSuggestions = false
+                                                onAnalyze(typedCanonical, state.selectedInterval, state.selectedSource)
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                                            .testTag("search_direct_analyze"),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "تحلیل مستقیم «$typedCanonical» از ۶ صرافی",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = AccentCyan
+                                        )
+                                        Icon(Icons.Rounded.Search, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Quick Symbol Chips + All-Market Browser Chip
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        item {
+                            FilterChip(
+                                selected = showSuggestions,
+                                onClick = {
+                                    showSuggestions = !showSuggestions
+                                    if (showSuggestions) onSearchQueryChange(if (symbolInput == state.selectedSymbol) "" else symbolInput)
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = {
+                                    Text(
+                                        text = if (state.marketCatalogSize > 0) "کل بازار (${state.marketCatalogSize}+)" else "کل بازار",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                },
+                                modifier = Modifier.testTag("browse_market_coins_chip"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AccentCyanSoft,
+                                    selectedLabelColor = AccentCyan
+                                )
+                            )
+                        }
                         items(quickSymbols) { sym ->
                             val label = when (sym) {
                                 "PAXGUSDT" -> "طلا (PAXG)"
@@ -157,6 +384,7 @@ fun AnalyzeScreen(
                                 selected = state.selectedSymbol == sym,
                                 onClick = {
                                     symbolInput = sym
+                                    showSuggestions = false
                                     onAnalyze(sym, state.selectedInterval, state.selectedSource)
                                 },
                                 label = { Text(label, style = MaterialTheme.typography.labelMedium) },
@@ -267,6 +495,21 @@ fun AnalyzeScreen(
                             )
                         }
                         DirectionPill(c.direction, "رتبه ${c.signalGrade}")
+                    }
+
+                    if (c.marketRegimeFa.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = AccentCyanSoft,
+                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f))
+                        ) {
+                            Text(
+                                text = "رژیم فعلی بازار: ${c.marketRegimeFa}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
 
                     Text(c.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
@@ -397,6 +640,17 @@ fun AnalyzeScreen(
                             MetricBadge("ATR%", "${"%.2f".format(plan.atrPct)}%", StormTextPrimary, Modifier.weight(1f))
                         }
                         Text(plan.invalidationFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                        OutlinedButton(
+                            onClick = onTrackSignal,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("track_signal_button"),
+                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                        ) {
+                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("ثبت در پیگیری زنده ارزهای معرفی‌شده", color = AccentCyan, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
@@ -406,7 +660,7 @@ fun AnalyzeScreen(
         item {
             SectionHeader(
                 title = stringResource(R.string.section_gemini_audit),
-                subtitle = "استدلال عمیق gemini-4-carbon (High Thinking) بدون نیاز به کلید API"
+                subtitle = "استدلال عمیق gemini-4-hydrogen (High Thinking) بدون نیاز به کلید API"
             )
             Spacer(Modifier.height(4.dp))
             StormCard(borderColor = AccentIndigo.copy(alpha = 0.55f)) {
@@ -452,7 +706,7 @@ fun AnalyzeScreen(
                                 modifier = Modifier.padding(vertical = 8.dp)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentIndigo)
-                                Text("مدل gemini-4-carbon در حال استدلال عمیق (High Thinking)...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
+                                Text("مدل gemini-4-hydrogen در حال استدلال عمیق (High Thinking)...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
                             }
                         }
                         is DeepAuditUiState.Streaming -> {
@@ -475,7 +729,7 @@ fun AnalyzeScreen(
         item {
             SectionHeader(
                 title = stringResource(R.string.section_tech_engines),
-                subtitle = "خرید: ${analysis.technical.bullCount} · فروش: ${analysis.technical.bearCount} · خنثی: ${analysis.technical.neutralCount}",
+                subtitle = "وزن‌دهی پویا بر اساس رژیم ADX · خرید: ${analysis.technical.bullCount} · فروش: ${analysis.technical.bearCount} · خنثی: ${analysis.technical.neutralCount}",
                 trailing = {
                     Row(
                         modifier = Modifier
@@ -494,6 +748,22 @@ fun AnalyzeScreen(
                 }
             )
             Spacer(Modifier.height(4.dp))
+            if (analysis.technical.pillarScores.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    analysis.technical.pillarScores.forEach { (pillar, score) ->
+                        val pCol = when {
+                            score >= 5.6 -> BullEmeraldGlow
+                            score <= 4.4 -> BearCrimsonGlow
+                            else -> WarnAmberGlow
+                        }
+                        MetricBadge(pillar, "${"%.1f".format(score)}", pCol, Modifier.weight(1f))
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
             val displayed = if (showAllEngines) analysis.technical.engines else analysis.technical.engines.take(6)
             StormCard {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -509,7 +779,17 @@ fun AnalyzeScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary)
+                                    Surface(shape = RoundedCornerShape(5.dp), color = StormSurfaceElevated) {
+                                        Text(
+                                            eng.category,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StormTextMuted,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                }
                                 Text(eng.detailFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
                             }
                             Surface(

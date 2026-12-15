@@ -98,6 +98,7 @@ private fun StormSignalApp(
     val episodes by viewModel.radarEpisodes.collectAsStateWithLifecycle()
 
     var currentTab by rememberSaveable { mutableStateOf(StormTab.DASHBOARD) }
+    var radarInitialFilter by rememberSaveable { mutableStateOf("ALL") }
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(state.statusBannerFa) {
@@ -187,12 +188,20 @@ private fun StormSignalApp(
                     when (currentTab) {
                         StormTab.DASHBOARD -> DashboardScreen(
                             state = state,
+                            episodes = episodes,
                             onRefreshAll = {
                                 viewModel.refreshGlance()
                                 viewModel.analyzeSymbol(forceRefresh = true)
                             },
                             onOpenSymbol = openSymbolAndAnalyze,
-                            onGoToRadar = { currentTab = StormTab.RADAR },
+                            onGoToRadar = {
+                                radarInitialFilter = "ALL"
+                                currentTab = StormTab.RADAR
+                            },
+                            onGoToTracking = {
+                                radarInitialFilter = "TRACKING"
+                                currentTab = StormTab.RADAR
+                            },
                             onGoToLab = { currentTab = StormTab.LAB }
                         )
 
@@ -201,13 +210,23 @@ private fun StormSignalApp(
                             onAnalyze = { sym, tf, src ->
                                 viewModel.analyzeSymbol(sym, tf, src, forceRefresh = true)
                             },
+                            onSearchQueryChange = { q -> viewModel.updateSymbolSearch(q) },
                             onRunDeepAudit = { viewModel.runGeminiDeepAudit() },
-                            onOpenGenesis = { currentTab = StormTab.GENESIS }
+                            onOpenGenesis = { currentTab = StormTab.GENESIS },
+                            onTrackSignal = { viewModel.trackCurrentAnalysis() }
                         )
 
                         StormTab.RADAR -> RadarScreen(
                             state = state,
+                            episodes = episodes,
+                            initialFilter = radarInitialFilter,
                             onRunScan = { viewModel.runRadarScan() },
+                            onTrainRadarLive = { viewModel.trainRadarModelLive() },
+                            onSelectRadarInterval = { viewModel.setRadarInterval(it) },
+                            onToggleExcludeMajors = { viewModel.toggleExcludeMajorCoins() },
+                            onRefreshTracking = { viewModel.refreshTrackedCoins() },
+                            onEnsureTrackingFresh = { viewModel.ensureTrackingFresh() },
+                            onClearTracking = { viewModel.clearRadarEpisodes() },
                             onSelectSymbol = openSymbolAndAnalyze
                         )
 

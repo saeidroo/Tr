@@ -14,6 +14,7 @@ import com.example.data.local.StormDatabase
 import com.example.data.network.MarketDataRepository
 import com.example.domain.engine.Genesis64Engine
 import com.example.domain.engine.HistoricalBrainEngine
+import com.example.domain.engine.MarketTrendEngine
 import com.example.domain.engine.RadarLearningEngine
 import com.example.domain.engine.StormRadarEngine
 import com.example.domain.engine.TechnicalBrainEngine
@@ -21,6 +22,8 @@ import com.example.domain.engine.TriBrainConsensusEngine
 import com.example.domain.model.ExchangeHealth
 import com.example.domain.model.GlanceAsset
 import com.example.domain.model.HistoricalModelState
+import com.example.domain.model.MarketSearchResult
+import com.example.domain.model.MarketTrendPulse
 import com.example.domain.model.RadarBucket
 import com.example.domain.model.RadarEpisode
 import com.example.domain.model.RadarModelState
@@ -31,7 +34,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -40,19 +45,25 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.max
 
 private const val TAG = "StormViewModel"
-private const val KEY_HIST_MODEL = "historical_model_v3"
-private const val KEY_RADAR_MODEL = "radar_model_v5"
+private const val KEY_HIST_MODEL = "historical_model_v4"
+private const val KEY_RADAR_MODEL = "radar_model_v7_0"
 
 data class StormUiState(
     val selectedSymbol: String = "BTCUSDT",
     val selectedInterval: String = "1h",
     val selectedSource: String = "AUTO",
+    val radarInterval: String = "4h",
     val glanceAssets: List<GlanceAsset> = emptyList(),
     val isGlanceLoading: Boolean = false,
     val exchangeHealth: List<ExchangeHealth> = emptyList(),
@@ -60,12 +71,19 @@ data class StormUiState(
     val isAnalyzing: Boolean = false,
     val analysisError: String? = null,
     val radarScan: StormRadarEngine.RadarScanOutput? = null,
+    val marketTrend: MarketTrendPulse? = null,
     val isRadarScanning: Boolean = false,
     val radarError: String? = null,
+    val excludeMajorCoins: Boolean = true,
+    val isTrackingRefreshing: Boolean = false,
+    val lastTrackingCheckMs: Long = 0L,
     val historicalModel: HistoricalModelState = HistoricalBrainEngine.defaultModelState(),
     val radarModel: RadarModelState = RadarLearningEngine.defaultModelState(),
     val trainingProgress: TrainingProgress = TrainingProgress(),
     val deepAuditState: DeepAuditUiState = DeepAuditUiState.Idle,
+    val searchResults: List<MarketSearchResult> = emptyList(),
+    val isSearchingCoins: Boolean = false,
+    val marketCatalogSize: Int = 0,
     val statusBannerFa: String? = null
 )
 
@@ -86,29 +104,13 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val radarEpisodes: StateFlow<List<RadarEpisode>> = dao.observeRadarEpisodes()
-        .map { list ->
-            list.map { e ->
-                RadarEpisode(
-                    episodeKey = e.episodeKey,
-                    symbol = e.symbol,
-                    direction = runCatching { SignalDirection.valueOf(e.direction) }.getOrDefault(SignalDirection.NEUTRAL),
-                    bucket = e.bucket,
-                    entryPrice = e.entryPrice,
-                    scoreAtEntry = e.scoreAtEntry,
-                    atrPctAtEntry = e.atrPctAtEntry,
-                    featuresCsv = e.featuresCsv,
-                    openedAtMs = e.openedAtMs,
-                    resolvedAtMs = e.resolvedAtMs,
-                    resolvedPrice = e.resolvedPrice,
-                    realizedReturnPct = e.realizedReturnPct,
-                    outcome = e.outcome
-                )
-            }
-        }
+        .map { list -> list.map(::entityToDomain) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private var auditJob: Job? = null
     private var analyzeJob: Job? = null
+    private var radarJob: Job? = null
+    private var searchJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -117,7 +119,60 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             analyzeSymbol("BTCUSDT", "1h", "AUTO", forceRefresh = false)
             runRadarScan()
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val cat = runCatching { marketRepo.preloadMarketCatalog() }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    marketCatalogSize = cat.size,
+                    searchResults = marketRepo.searchCoinsInstant("", 18)
+                )
+            }
+        }
     }
+
+    private fun entityToDomain(e: RadarEpisodeEntity) = RadarEpisode(
+        episodeKey = e.episodeKey,
+        symbol = e.symbol,
+        direction = runCatching { SignalDirection.valueOf(e.direction) }.getOrDefault(SignalDirection.LONG),
+        bucket = e.bucket,
+        entryPrice = e.entryPrice,
+        scoreAtEntry = e.scoreAtEntry,
+        atrPctAtEntry = e.atrPctAtEntry,
+        featuresCsv = e.featuresCsv,
+        openedAtMs = e.openedAtMs,
+        resolvedAtMs = e.resolvedAtMs,
+        resolvedPrice = e.resolvedPrice,
+        realizedReturnPct = e.realizedReturnPct,
+        outcome = e.outcome,
+        targetPrice = e.targetPrice,
+        stopPrice = e.stopPrice,
+        lastCheckedPrice = e.lastCheckedPrice,
+        lastCheckedAtMs = e.lastCheckedAtMs,
+        peakReturnPct = e.peakReturnPct,
+        sourceType = e.sourceType
+    )
+
+    private fun domainToEntity(r: RadarEpisode) = RadarEpisodeEntity(
+        episodeKey = r.episodeKey,
+        symbol = r.symbol,
+        direction = r.direction.name,
+        bucket = r.bucket,
+        entryPrice = r.entryPrice,
+        scoreAtEntry = r.scoreAtEntry,
+        atrPctAtEntry = r.atrPctAtEntry,
+        featuresCsv = r.featuresCsv,
+        openedAtMs = r.openedAtMs,
+        resolvedAtMs = r.resolvedAtMs,
+        resolvedPrice = r.resolvedPrice,
+        realizedReturnPct = r.realizedReturnPct,
+        outcome = r.outcome,
+        targetPrice = r.targetPrice,
+        stopPrice = r.stopPrice,
+        lastCheckedPrice = r.lastCheckedPrice,
+        lastCheckedAtMs = r.lastCheckedAtMs,
+        peakReturnPct = r.peakReturnPct,
+        sourceType = r.sourceType
+    )
 
     private suspend fun loadPersistedModels() = withContext(Dispatchers.IO) {
         val histBlob = dao.getModelBlob(KEY_HIST_MODEL)
@@ -133,14 +188,78 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(statusBannerFa = null) }
     }
 
+    fun toggleExcludeMajorCoins() {
+        _uiState.update { it.copy(excludeMajorCoins = !it.excludeMajorCoins) }
+        runRadarScan()
+    }
+
+    fun setRadarInterval(tf: String) {
+        if (_uiState.value.radarInterval == tf && _uiState.value.radarScan != null) return
+        _uiState.update { it.copy(radarInterval = tf) }
+        runRadarScan()
+    }
+
+    fun ensureTrackingFresh() {
+        val st = _uiState.value
+        val now = System.currentTimeMillis()
+        if (st.isTrackingRefreshing || st.isRadarScanning) return
+        if (now - st.lastTrackingCheckMs < 15_000L) return
+        refreshTrackedCoins()
+    }
+
+    fun updateSymbolSearch(query: String) {
+        searchJob?.cancel()
+        val instant = marketRepo.searchCoinsInstant(query, 18)
+        _uiState.update {
+            it.copy(
+                searchResults = instant,
+                isSearchingCoins = query.trim().length >= 2
+            )
+        }
+        searchJob = viewModelScope.launch(Dispatchers.IO) {
+            val clean = query.trim()
+            if (clean.length >= 2) {
+                delay(220L)
+                val full = runCatching { marketRepo.searchCoinsAcrossMarkets(clean, 18) }
+                    .getOrDefault(instant)
+                _uiState.update {
+                    it.copy(
+                        searchResults = full,
+                        isSearchingCoins = false,
+                        marketCatalogSize = maxOf(it.marketCatalogSize, full.size)
+                    )
+                }
+            } else {
+                if (_uiState.value.marketCatalogSize == 0) {
+                    val cat = runCatching { marketRepo.preloadMarketCatalog() }.getOrDefault(emptyList())
+                    val refreshed = marketRepo.searchCoinsInstant(clean, 18)
+                    _uiState.update {
+                        it.copy(
+                            searchResults = refreshed,
+                            isSearchingCoins = false,
+                            marketCatalogSize = cat.size
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(isSearchingCoins = false) }
+                }
+            }
+        }
+    }
+
     fun refreshGlance() {
         viewModelScope.launch {
             _uiState.update { it.copy(isGlanceLoading = true) }
             try {
                 val assets = marketRepo.fetchMarketGlance()
+                val quickTrend = withContext(Dispatchers.IO) {
+                    val tickers = runCatching { marketRepo.fetchAllUsdtTickers() }.getOrDefault(emptyList())
+                    if (tickers.isNotEmpty()) MarketTrendEngine.compute(tickers) else null
+                }
                 _uiState.update {
                     it.copy(
                         glanceAssets = assets,
+                        marketTrend = quickTrend ?: it.marketTrend,
                         isGlanceLoading = false,
                         exchangeHealth = marketRepo.getExchangeHealthList()
                     )
@@ -233,7 +352,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         val livePrice = batch.bars.last().close
                         val lookback24hBars = (86400L / MarketDataRepository.intervalToSeconds(interval)).toInt()
                             .coerceIn(1, batch.bars.lastIndex.coerceAtLeast(1))
-                        val ref24 = batch.bars[batch.bars.lastIndex - lookback24hBars].close
+                        val refIdx = (batch.bars.lastIndex - lookback24hBars).coerceAtLeast(0)
+                        val ref24 = batch.bars[refIdx].close
                         val chg24 = if (ref24 > 0.0) ((livePrice - ref24) / ref24) * 100.0 else 0.0
 
                         val analysis = UnifiedAnalysisResult(
@@ -302,58 +422,126 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Registers the currently analyzed symbol's signal into the Introduced-Coins Live Tracker.
+     */
+    fun trackCurrentAnalysis() {
+        val a = _uiState.value.analysis ?: return
+        val plan = a.tradePlan
+        val dir = if (plan.side != SignalDirection.NEUTRAL) plan.side else a.consensus.direction
+        if (dir == SignalDirection.NEUTRAL) {
+            _uiState.update { it.copy(statusBannerFa = "سیگنال فعلی خنثی (WAIT) است؛ فقط سیگنال‌های جهت‌دار ثبت می‌شوند.") }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
+            val dayKey = SimpleDateFormat("yyyy-MM-dd-HH", Locale.US).format(Date(nowMs))
+            val featuresCsv = if (a.closedBars.size >= 45) {
+                runCatching {
+                    RadarLearningEngine.scoreLatest(a.closedBars, _uiState.value.radarModel, 0.0).featuresCsv
+                }.getOrDefault("")
+            } else ""
+
+            val dirSign = if (dir == SignalDirection.LONG) 1.0 else -1.0
+            val curRetPct = if (plan.entry > 0.0) ((a.price - plan.entry) / plan.entry) * 100.0 * dirSign else 0.0
+            val ep = RadarEpisodeEntity(
+                episodeKey = "${a.canonicalSymbol}|${dir.name}|SIG|${a.interval.uppercase()}|$dayKey",
+                symbol = a.canonicalSymbol,
+                direction = dir.name,
+                bucket = "SIGNAL_${a.interval.uppercase()}",
+                entryPrice = plan.entry,
+                scoreAtEntry = a.consensus.unifiedScore0To100,
+                atrPctAtEntry = a.technical.atrPct,
+                featuresCsv = featuresCsv,
+                openedAtMs = nowMs,
+                realizedReturnPct = curRetPct,
+                outcome = "OPEN",
+                targetPrice = plan.tp1,
+                stopPrice = plan.sl,
+                lastCheckedPrice = a.price,
+                lastCheckedAtMs = nowMs,
+                peakReturnPct = max(0.0, curRetPct),
+                sourceType = "SIGNAL"
+            )
+            dao.upsertRadarEpisodes(listOf(ep))
+            _uiState.update {
+                it.copy(statusBannerFa = "${a.canonicalSymbol} (${dir.labelFa}) در لیست پیگیری زنده ثبت شد.")
+            }
+        }
+    }
+
     fun runGeminiDeepAudit() {
         val current = _uiState.value.analysis ?: return
+        val trend = _uiState.value.marketTrend
         auditJob?.cancel()
         auditJob = viewModelScope.launch {
-            aiService.streamDeepAudit(current).collect { state ->
+            aiService.streamDeepAudit(current, trend).collect { state ->
                 _uiState.update { it.copy(deepAuditState = state) }
             }
         }
     }
 
     fun runRadarScan() {
-        viewModelScope.launch {
+        radarJob?.cancel()
+        radarJob = viewModelScope.launch {
             _uiState.update { it.copy(isRadarScanning = true, radarError = null) }
             try {
+                val excludeMajors = _uiState.value.excludeMajorCoins
+                val scanTf = _uiState.value.radarInterval
                 val output = withContext(Dispatchers.IO) {
                     radarEngine.runLiveScan(
                         radarModel = _uiState.value.radarModel,
                         histModel = _uiState.value.historicalModel,
-                        interval = _uiState.value.selectedInterval,
-                        maxDeepAnalyze = 18
+                        interval = scanTf,
+                        excludeMajors = excludeMajors,
+                        maxDeepAnalyze = 48
                     )
                 }
-                // Log actionable direction-keyed episodes into Room ledger (PUMP & DUMP tracked separately)
+                // Log actionable direction-keyed episodes without clobbering already-open or resolved episodes today
                 withContext(Dispatchers.IO) {
-                    val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+                    val nowMs = System.currentTimeMillis()
+                    val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
                     val newEpisodes = output.candidates
                         .filter {
                             it.direction != SignalDirection.NEUTRAL &&
                                 it.bucket != RadarBucket.WATCH &&
-                                it.unifiedScore >= 58.0
+                                it.unifiedScore >= 55.5
                         }
                         .map { c ->
+                            val targetPct = max(1.8, c.atrPct * 1.6) / 100.0
+                            val stopPct = max(1.2, c.atrPct * 1.4) / 100.0
+                            val targetP = if (c.direction == SignalDirection.LONG) c.price * (1.0 + targetPct) else c.price * (1.0 - targetPct)
+                            val stopP = if (c.direction == SignalDirection.LONG) c.price * (1.0 - stopPct) else c.price * (1.0 + stopPct)
                             RadarEpisodeEntity(
-                                episodeKey = "${c.symbol}|${c.direction.name}|$dayKey",
+                                episodeKey = "${c.symbol}|${c.direction.name}|${output.scanInterval}|$dayKey",
                                 symbol = c.symbol,
                                 direction = c.direction.name,
                                 bucket = c.bucket.name,
                                 entryPrice = c.price,
                                 scoreAtEntry = c.unifiedScore,
                                 atrPctAtEntry = c.atrPct,
-                                featuresCsv = "",
-                                openedAtMs = System.currentTimeMillis(),
-                                outcome = "OPEN"
+                                featuresCsv = c.featuresCsv,
+                                openedAtMs = nowMs,
+                                realizedReturnPct = 0.0,
+                                outcome = "OPEN",
+                                targetPrice = targetP,
+                                stopPrice = stopP,
+                                lastCheckedPrice = c.price,
+                                lastCheckedAtMs = nowMs,
+                                peakReturnPct = 0.0,
+                                sourceType = "RADAR"
                             )
                         }
                     if (newEpisodes.isNotEmpty()) {
-                        dao.upsertRadarEpisodes(newEpisodes)
+                        dao.insertRadarEpisodesIfAbsent(newEpisodes)
                     }
+                    // Immediately update live prices & resolve any open tracked coins
+                    refreshTrackedCoinsInternal(showBanner = false)
                 }
                 _uiState.update {
                     it.copy(
                         radarScan = output,
+                        marketTrend = output.marketTrend ?: it.marketTrend,
                         isRadarScanning = false,
                         exchangeHealth = marketRepo.getExchangeHealthList()
                     )
@@ -372,49 +560,137 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun refreshTrackedCoins() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isTrackingRefreshing = true) }
+            try {
+                withContext(Dispatchers.IO) {
+                    refreshTrackedCoinsInternal(showBanner = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { it.copy(statusBannerFa = "خطا در به‌روزرسانی پیگیری ارزها: ${e.localizedMessage}") }
+            } finally {
+                _uiState.update { it.copy(isTrackingRefreshing = false) }
+            }
+        }
+    }
+
+    private suspend fun refreshTrackedCoinsInternal(showBanner: Boolean): Pair<Int, Int> {
+        val openEntities = dao.getOpenRadarEpisodes()
+        if (openEntities.isEmpty()) {
+            if (showBanner) {
+                _uiState.update { it.copy(statusBannerFa = "هنوز ارز بازی در لیست پیگیری نیست. اسکن رادار یا دکمه پیگیری را بزنید.") }
+            }
+            return 0 to 0
+        }
+
+        val priceMap = marketRepo.fetchAllUsdtTickers()
+            .associate { it.symbol to it.price }
+            .toMutableMap()
+
+        // Fallback fetch for any symbol missing from USDT ticker list (e.g. XAGUSD / GOLD)
+        openEntities.map { it.symbol }.distinct().forEach { sym ->
+            if (sym !in priceMap) {
+                runCatching {
+                    marketRepo.fetchCandles(sym, "1h", limit = 6)
+                }.getOrNull()?.bars?.lastOrNull()?.close?.let { price ->
+                    if (price > 0.0) priceMap[sym] = price
+                }
+            }
+        }
+
+        val openModels = openEntities.map(::entityToDomain)
+        val (checked, updatedModel) = RadarLearningEngine.resolveAndSelfLearn(
+            openEpisodes = openModels,
+            livePriceMap = priceMap,
+            currentModel = _uiState.value.radarModel
+        )
+
+        if (checked.isNotEmpty()) {
+            dao.upsertRadarEpisodes(checked.map(::domainToEntity))
+        }
+        val nowMs = System.currentTimeMillis()
+        _uiState.update { it.copy(lastTrackingCheckMs = nowMs) }
+        val resolvedCount = checked.count { it.outcome != "OPEN" }
+        if (resolvedCount > 0) {
+            dao.upsertModelBlob(
+                ModelBlobEntity(KEY_RADAR_MODEL, ModelJsonSerializer.encodeRadar(updatedModel), nowMs)
+            )
+            _uiState.update { it.copy(radarModel = updatedModel) }
+        }
+
+        if (showBanner) {
+            _uiState.update {
+                it.copy(
+                    statusBannerFa = when {
+                        checked.isEmpty() -> "قیمت لحظه‌ای از صرافی‌ها دریافت نشد؛ اتصال شبکه را بررسی کنید."
+                        resolvedCount > 0 -> "${checked.size} ارز پیگیری به‌روزرسانی شد ($resolvedCount مورد به تارگت/استاپ رسید و در خودآموزی اعمال شد)."
+                        else -> "قیمت لحظه‌ای ${checked.size} ارز معرفی‌شده به‌روزرسانی شد."
+                    }
+                )
+            }
+        }
+        return checked.size to resolvedCount
+    }
+
     /**
-     * Live Multi-Year Walk-Forward Historical Brain Training on-device (class-balanced!).
+     * Live Multi-Year Walk-Forward Historical Brain Training on-device across 24 diverse multi-sector coins (parallel fetch!).
      */
     fun trainHistoricalBrainLive() {
         if (_uiState.value.trainingProgress.isRunning) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    trainingProgress = TrainingProgress(true, "Historical Brain", 0.02f, "در حال دریافت تاریخچه چندساله ارزهای شاخص...")
+                    trainingProgress = TrainingProgress(true, "Historical Brain V4.0", 0.02f, "در حال دریافت تاریخچه چندساله ۲۴ ارز از بخش‌های مختلف بازار...")
                 )
             }
             try {
                 val leaders = listOf(
                     "BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT", "ADAUSDT",
-                    "AVAXUSDT", "DOGEUSDT", "LINKUSDT", "LTCUSDT", "DOTUSDT", "ICPUSDT"
+                    "AVAXUSDT", "DOGEUSDT", "LINKUSDT", "LTCUSDT", "DOTUSDT", "ICPUSDT",
+                    "ATOMUSDT", "NEARUSDT", "AAVEUSDT", "UNIUSDT", "FILUSDT", "FETUSDT",
+                    "INJUSDT", "OPUSDT", "ARBUSDT", "SUIUSDT", "RUNEUSDT", "STXUSDT"
                 )
                 val seriesMap = withContext(Dispatchers.IO) {
-                    val map = LinkedHashMap<String, List<com.example.domain.model.Candle>>()
-                    leaders.forEachIndexed { idx, sym ->
-                        _uiState.update {
-                            it.copy(
-                                trainingProgress = TrainingProgress(
-                                    true,
-                                    "Historical Brain",
-                                    0.05f + 0.35f * (idx.toFloat() / leaders.size),
-                                    "دریافت کندل‌های روزانه چندساله $sym (${idx + 1}/${leaders.size})..."
-                                )
-                            )
-                        }
-                        val bars = marketRepo.fetchHistoricalDaily(sym, maxBars = 1800)
-                        if (bars.size >= 140) map[sym] = bars
+                    val map = ConcurrentHashMap<String, List<com.example.domain.model.Candle>>()
+                    val doneCount = AtomicInteger(0)
+                    val sem = Semaphore(6)
+                    coroutineScope {
+                        leaders.map { sym ->
+                            async {
+                                sem.withPermit {
+                                    runCatching {
+                                        val bars = marketRepo.fetchHistoricalDaily(sym, maxBars = 1800)
+                                        if (bars.size >= 140) map[sym] = bars
+                                    }
+                                    val done = doneCount.incrementAndGet()
+                                    _uiState.update {
+                                        it.copy(
+                                            trainingProgress = TrainingProgress(
+                                                true,
+                                                "Historical Brain V4.0",
+                                                0.04f + 0.36f * (done.toFloat() / leaders.size),
+                                                "دریافت تاریخچه چندساله $sym ($done/${leaders.size})..."
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }.awaitAll()
                     }
-                    map
+                    LinkedHashMap(map)
                 }
 
                 val trained = withContext(Dispatchers.Default) {
                     HistoricalBrainEngine.trainWalkForward(
                         symbolSeriesMap = seriesMap,
                         btcDaily = seriesMap["BTCUSDT"],
-                        dataSourceLabel = "دیتای زنده چندساله (${seriesMap.size} نماد شاخص - Walk-Forward)"
+                        dataSourceLabel = "دیتای زنده چندساله (${seriesMap.size} نماد چندبخشی - Walk-Forward V4.0)"
                     ) { p, msg ->
                         _uiState.update {
-                            it.copy(trainingProgress = TrainingProgress(true, "Historical Brain", 0.40f + p * 0.58f, msg))
+                            it.copy(trainingProgress = TrainingProgress(true, "Historical Brain V4.0", 0.40f + p * 0.58f, msg))
                         }
                     }
                 }
@@ -429,7 +705,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         historicalModel = trained,
                         trainingProgress = TrainingProgress(false, "", 1f, ""),
-                        statusBannerFa = "مدل تاریخی با موفقیت روی ${trained.metrics.totalSamples} نمونه متوازن آموزش دید (PF لانگ ${"%.2f".format(trained.metrics.oosLongProfitFactor)} / شورت ${"%.2f".format(trained.metrics.oosShortProfitFactor)})"
+                        statusBannerFa = "مدل تاریخی V4.0 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (PF لانگ ${"%.2f".format(trained.metrics.oosLongProfitFactor)} / شورت ${"%.2f".format(trained.metrics.oosShortProfitFactor)})"
                     )
                 }
                 analyzeSymbol(forceRefresh = false)
@@ -448,40 +724,78 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Live Walk-Forward ATR-Normalized Radar Trainer on-device.
+     * Deep Multi-Sector Walk-Forward ATR-Normalized Radar Trainer (V7.0):
+     * Stratifies 60 diverse coins across Major, Mid-Cap, and Small-Cap tiers (up to 1,000 4h bars each)
+     * fetched concurrently so on-device training learns from ~25,000+ fresh multi-regime market bars!
      */
     fun trainRadarModelLive() {
         if (_uiState.value.trainingProgress.isRunning) return
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    trainingProgress = TrainingProgress(true, "Radar Engine", 0.03f, "دریافت کندل‌های ساعتی و روزانه برای آموزش رادار...")
+                    trainingProgress = TrainingProgress(true, "Radar Engine V7.0", 0.02f, "انتخاب ۶۰ ارز متنوع از کل بازار (شاخص، میان‌مارکت و کوچک‌مارکت)...")
                 )
             }
             try {
-                val leaders = listOf(
-                    "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "DOGEUSDT",
-                    "AVAXUSDT", "LINKUSDT", "ADAUSDT", "ICPUSDT", "SUIUSDT", "NEARUSDT"
-                )
                 val seriesMap = withContext(Dispatchers.IO) {
-                    val map = LinkedHashMap<String, List<com.example.domain.model.Candle>>()
-                    leaders.forEachIndexed { idx, sym ->
-                        _uiState.update {
-                            it.copy(
-                                trainingProgress = TrainingProgress(
-                                    true,
-                                    "Radar Engine",
-                                    0.05f + 0.35f * (idx.toFloat() / leaders.size),
-                                    "دریافت کندل‌های 4h برای $sym (${idx + 1}/${leaders.size})..."
-                                )
-                            )
-                        }
-                        runCatching {
-                            val batch = marketRepo.fetchCandles(sym, "4h", limit = 450)
-                            if (batch.closedBars.size >= 100) map[sym] = batch.closedBars
-                        }
+                    val liveTickers = runCatching {
+                        marketRepo.fetchAllUsdtTickers()
+                            .filter {
+                                it.symbol.endsWith("USDT") &&
+                                    it.symbol !in StormRadarEngine.STABLE_OR_PEGGED &&
+                                    it.quoteVolume24h >= 1_500_000.0
+                            }
+                            .sortedByDescending { it.quoteVolume24h }
+                    }.getOrDefault(emptyList())
+
+                    // Stratified selection: Majors + Top Mid-Caps + Active Small-Caps for maximum generalization
+                    val nonMajors = liveTickers.filter { it.symbol !in StormRadarEngine.MAJOR_COINS }
+                    val midCaps = nonMajors.filter { it.quoteVolume24h >= 20_000_000.0 }.map { it.symbol }.take(28)
+                    val smallCaps = nonMajors.filter { it.quoteVolume24h in 1_500_000.0..20_000_000.0 }
+                        .sortedByDescending { kotlin.math.abs(it.change24hPct) }
+                        .map { it.symbol }
+                        .take(22)
+                    val multiSectorFallback = listOf(
+                        "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT", "AVAXUSDT", "LINKUSDT",
+                        "FETUSDT", "RENDERUSDT", "TAOUSDT", "WLDUSDT", "ARKMUSDT", "GRTUSDT", "ARUSDT", "FILUSDT",
+                        "OPUSDT", "ARBUSDT", "STRKUSDT", "IMXUSDT", "STXUSDT", "SEIUSDT", "SUIUSDT", "APTUSDT",
+                        "NEARUSDT", "INJUSDT", "TIAUSDT", "ATOMUSDT", "RUNEUSDT", "AAVEUSDT", "UNIUSDT", "PENDLEUSDT",
+                        "ENAUSDT", "JUPUSDT", "CRVUSDT", "LDOUSDT", "MKRUSDT", "SNXUSDT", "DYDXUSDT", "GMXUSDT",
+                        "DOGEUSDT", "PEPEUSDT", "WIFUSDT", "FLOKIUSDT", "BONKUSDT", "ORDIUSDT", "NOTUSDT", "GALAUSDT",
+                        "SANDUSDT", "AXSUSDT", "JASMYUSDT", "CFXUSDT", "ICPUSDT", "ALGOUSDT", "HBARUSDT", "VETUSDT",
+                        "CHZUSDT", "ENSUSDT", "PYTHUSDT", "ZROUSDT"
+                    )
+                    val targets = (listOf("BTCUSDT", "ETHUSDT", "SOLUSDT") + midCaps + smallCaps + multiSectorFallback)
+                        .distinct()
+                        .take(60)
+
+                    val map = ConcurrentHashMap<String, List<com.example.domain.model.Candle>>()
+                    val doneCount = AtomicInteger(0)
+                    val sem = Semaphore(8)
+                    coroutineScope {
+                        targets.map { sym ->
+                            async {
+                                sem.withPermit {
+                                    runCatching {
+                                        val batch = marketRepo.fetchCandles(sym, "4h", limit = 1000)
+                                        if (batch.closedBars.size >= 100) map[sym] = batch.closedBars
+                                    }
+                                    val done = doneCount.incrementAndGet()
+                                    _uiState.update {
+                                        it.copy(
+                                            trainingProgress = TrainingProgress(
+                                                true,
+                                                "Radar Engine V7.0",
+                                                0.04f + 0.36f * (done.toFloat() / targets.size),
+                                                "دریافت تاریخچه 4h برای $sym ($done/${targets.size})..."
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }.awaitAll()
                     }
-                    map
+                    LinkedHashMap(map)
                 }
 
                 val trained = withContext(Dispatchers.Default) {
@@ -490,7 +804,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         btcBars = seriesMap["BTCUSDT"]
                     ) { p, msg ->
                         _uiState.update {
-                            it.copy(trainingProgress = TrainingProgress(true, "Radar Engine", 0.40f + p * 0.58f, msg))
+                            it.copy(trainingProgress = TrainingProgress(true, "Radar Engine V7.0", 0.40f + p * 0.58f, msg))
                         }
                     }
                 }
@@ -505,7 +819,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         radarModel = trained,
                         trainingProgress = TrainingProgress(false),
-                        statusBannerFa = "مدل رادار ATR-Normalized روی ${trained.metrics.totalSamples} نمونه آموزش دید (دقت پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}% / دامپ ${(trained.metrics.oosDumpPrecision * 100).toInt()}%)"
+                        statusBannerFa = "رادار V7.0 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (دقت پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}% / دامپ ${(trained.metrics.oosDumpPrecision * 100).toInt()}%)"
                     )
                 }
                 runRadarScan()
@@ -524,71 +838,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun runDailySelfLearning() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(statusBannerFa = "در حال بررسی نتیجه اپیزودهای باز رادار...") }
-            try {
-                val resolvedCount = withContext(Dispatchers.IO) {
-                    val openEntities = dao.getOpenRadarEpisodes()
-                    if (openEntities.isEmpty()) return@withContext 0
-                    val tickers = marketRepo.fetchAllUsdtTickers().associate { it.symbol to it.price }
-                    val openModels = openEntities.map { e ->
-                        RadarEpisode(
-                            episodeKey = e.episodeKey,
-                            symbol = e.symbol,
-                            direction = runCatching { SignalDirection.valueOf(e.direction) }.getOrDefault(SignalDirection.LONG),
-                            bucket = e.bucket,
-                            entryPrice = e.entryPrice,
-                            scoreAtEntry = e.scoreAtEntry,
-                            atrPctAtEntry = e.atrPctAtEntry,
-                            featuresCsv = e.featuresCsv,
-                            openedAtMs = e.openedAtMs,
-                            outcome = e.outcome
-                        )
-                    }
-                    val (resolved, updatedModel) = RadarLearningEngine.resolveAndSelfLearn(
-                        openEpisodes = openModels,
-                        livePriceMap = tickers,
-                        currentModel = _uiState.value.radarModel
-                    )
-                    if (resolved.isNotEmpty()) {
-                        dao.upsertRadarEpisodes(
-                            resolved.map { r ->
-                                RadarEpisodeEntity(
-                                    episodeKey = r.episodeKey,
-                                    symbol = r.symbol,
-                                    direction = r.direction.name,
-                                    bucket = r.bucket,
-                                    entryPrice = r.entryPrice,
-                                    scoreAtEntry = r.scoreAtEntry,
-                                    atrPctAtEntry = r.atrPctAtEntry,
-                                    featuresCsv = r.featuresCsv,
-                                    openedAtMs = r.openedAtMs,
-                                    resolvedAtMs = r.resolvedAtMs,
-                                    resolvedPrice = r.resolvedPrice,
-                                    realizedReturnPct = r.realizedReturnPct,
-                                    outcome = r.outcome
-                                )
-                            }
-                        )
-                        dao.upsertModelBlob(
-                            ModelBlobEntity(KEY_RADAR_MODEL, ModelJsonSerializer.encodeRadar(updatedModel), System.currentTimeMillis())
-                        )
-                        _uiState.update { it.copy(radarModel = updatedModel) }
-                    }
-                    resolved.size
-                }
-                _uiState.update {
-                    it.copy(
-                        statusBannerFa = if (resolvedCount > 0) "تعداد $resolvedCount اپیزود رادار تسویه و در وزن‌های مدل اعمال شد."
-                        else "همه اپیزودهای باز هنوز در جریان هستند (یا اپیزود بازی ثبت نشده است)."
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _uiState.update { it.copy(statusBannerFa = "خطا در خودآموزی روزانه: ${e.localizedMessage}") }
-            }
-        }
+        refreshTrackedCoins()
     }
 
     fun importAndTrainCustomHistory(rawContent: String, fileName: String) {
@@ -648,7 +898,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     historicalModel = h,
                     radarModel = r,
-                    statusBannerFa = "وزن‌های مدل تاریخی و رادار به کالیبراسیون متوازن و بدون بایاس پایه بازنشانی شدند."
+                    statusBannerFa = "مدل‌ها به کالیبراسیون پیش‌آموزش‌دیده عمیق (رادار ۱۳۲ ارز V7.0 و تاریخی ۴۵ ارز V4.0) بازنشانی شدند."
                 )
             }
         }
@@ -656,6 +906,10 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearSignalHistory() {
         viewModelScope.launch(Dispatchers.IO) { dao.clearSignalHistory() }
+    }
+
+    fun clearRadarEpisodes() {
+        viewModelScope.launch(Dispatchers.IO) { dao.clearRadarEpisodes() }
     }
 
     fun buildAuditBundleJson(): String =

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,24 +20,33 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ModelTraining
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -48,6 +58,7 @@ import com.example.domain.engine.TechnicalBrainEngine
 import com.example.domain.model.MarketTicker
 import com.example.domain.model.RadarBucket
 import com.example.domain.model.RadarCandidate
+import com.example.domain.model.RadarEpisode
 import com.example.domain.model.SignalDirection
 import com.example.ui.StormUiState
 import com.example.ui.components.DirectionPill
@@ -55,6 +66,7 @@ import com.example.ui.components.MetricBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StormCard
 import com.example.ui.components.StormRadarCanvas
+import com.example.ui.components.directionColor
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentCyanSoft
 import com.example.ui.theme.BearCrimson
@@ -63,28 +75,49 @@ import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.BullEmeraldGlow
 import com.example.ui.theme.MonoNumberStyle
 import com.example.ui.theme.StormBorder
+import com.example.ui.theme.StormSurfaceElevated
 import com.example.ui.theme.StormTextMuted
 import com.example.ui.theme.StormTextPrimary
 import com.example.ui.theme.StormTextSecondary
 import com.example.ui.theme.WarnAmber
+import com.example.ui.theme.WarnAmberGlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun RadarScreen(
     state: StormUiState,
+    episodes: List<RadarEpisode>,
+    initialFilter: String = "ALL",
     onRunScan: () -> Unit,
+    onTrainRadarLive: () -> Unit,
+    onSelectRadarInterval: (String) -> Unit,
+    onToggleExcludeMajors: () -> Unit,
+    onRefreshTracking: () -> Unit,
+    onEnsureTrackingFresh: () -> Unit,
+    onClearTracking: () -> Unit,
     onSelectSymbol: (String) -> Unit
 ) {
-    var selectedFilter by remember { mutableStateOf("ALL") }
-    val filters = remember {
-        listOf(
-            "ALL" to "همه سیگنال‌ها",
-            "PUMP" to "جرقه و پیش‌پامپ",
-            "DUMP" to "پیش‌دامپ و دامپ",
-            "GAINERS" to "بیشترین رشد ۲۴h",
-            "LOSERS" to "بیشترین افت ۲۴h",
-            "NEW" to "ارزهای نوظهور و فعال"
-        )
+    var selectedFilter by remember(initialFilter) { mutableStateOf(initialFilter) }
+    var trackingSubFilter by remember { mutableStateOf("ALL") }
+    var sortMode by remember { mutableStateOf("BEST") }
+
+    LaunchedEffect(selectedFilter) {
+        if (selectedFilter == "TRACKING") {
+            onEnsureTrackingFresh()
+        }
     }
+
+    val filters = listOf(
+        "ALL" to "همه شکارها",
+        "PUMP" to "جرقه و پیش‌پامپ",
+        "DUMP" to "پیش‌دامپ و دامپ",
+        "TRACKING" to "پیگیری معرفی‌شده‌ها (${episodes.size})",
+        "GAINERS" to "بیشترین رشد ۲۴h",
+        "LOSERS" to "بیشترین افت ۲۴h",
+        "NEW" to "نوظهور و کوچک‌مارکت"
+    )
 
     val scan = state.radarScan
     val candidates = scan?.candidates.orEmpty()
@@ -96,8 +129,8 @@ fun RadarScreen(
     ) {
         item {
             SectionHeader(
-                title = "رادار طوفان و دیده‌بان فرصت‌ها",
-                subtitle = "فیلتر هم‌راستایی جهت رادار با تکنیکال و تاریخی (بدون تناقض پامپ/شورت)",
+                title = "رادار شکار حرکت اول (کل بازار)",
+                subtitle = if (state.excludeMajorCoins) "اسکن چرخشی کل بازار بدون کوین‌های مشهور و بزرگ" else "اسکن کل بازار شامل ارزهای شاخص و کوچک‌مارکت",
                 trailing = {
                     Button(
                         onClick = onRunScan,
@@ -117,17 +150,147 @@ fun RadarScreen(
             )
         }
 
+        // Live Global Market Trend Strip
+        state.marketTrend?.let { mt ->
+            if (mt.totalCoinsEvaluated > 0) {
+                item {
+                    val mtCol = directionColor(mt.direction)
+                    StormCard(borderColor = mtCol.copy(alpha = 0.45f)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "روند کل بازار: ${mt.regimeLabelFa}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = mtCol,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "سبز ${mt.advancingPct.toInt()}% · میانه ${"%+.1f".format(mt.medianChange24hPct)}% · برتری آلت ${mt.altOutperformPct.toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StormTextSecondary
+                                )
+                            }
+                            DirectionPill(mt.direction, "${"%.0f".format(mt.score0To100)}/100")
+                        }
+                    }
+                }
+            }
+        }
+
         // Animated Radar Scope Canvas
         item {
             StormRadarCanvas(candidates = candidates)
         }
 
-        // Summary counters
+        // Radar AI Model V7.0 Status & On-Device Deep Trainer Card
         item {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricBadge("اسکن کل بازار", "${scan?.totalTickersScanned ?: 0}", AccentCyan, Modifier.weight(1f))
-                MetricBadge("جرقه/پامپ", "${candidates.count { it.direction == SignalDirection.LONG }}", BullEmeraldGlow, Modifier.weight(1f))
-                MetricBadge("هشدار دامپ", "${candidates.count { it.direction == SignalDirection.SHORT }}", BearCrimsonGlow, Modifier.weight(1f))
+            val rm = state.radarModel
+            val samplesLabel = if (rm.metrics.totalSamples >= 1000) {
+                "${"%.1f".format(rm.metrics.totalSamples / 1000.0)}K"
+            } else "${rm.metrics.totalSamples}"
+            StormCard(borderColor = AccentCyan.copy(alpha = 0.35f)) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "مغز یادگیرنده رادار (${rm.version.substringBeforeLast("-").ifBlank { rm.version }})",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AccentCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${rm.metrics.symbolsTrained} ارز متنوع · $samplesLabel نمونه 4h · دقت پامپ ${(rm.metrics.oosPumpPrecision * 100).toInt()}% / دامپ ${(rm.metrics.oosDumpPrecision * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StormTextSecondary
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onTrainRadarLive,
+                            enabled = !state.trainingProgress.isRunning,
+                            modifier = Modifier.testTag("radar_quick_train_button"),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                        ) {
+                            Icon(Icons.Rounded.ModelTraining, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("آموزش ۶۰ ارز", color = AccentCyan, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    if (state.trainingProgress.isRunning) {
+                        LinearProgressIndicator(
+                            progress = { state.trainingProgress.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AccentCyan
+                        )
+                        Text(state.trainingProgress.statusTextFa, style = MaterialTheme.typography.labelSmall, color = StormTextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Whole-Market Mode Switch + Summary counters
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = state.excludeMajorCoins,
+                    onClick = onToggleExcludeMajors,
+                    leadingIcon = {
+                        Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp))
+                    },
+                    label = {
+                        Text(
+                            text = if (state.excludeMajorCoins) {
+                                "حالت کل بازار فعال (حذف کوین‌های مشهور مثل BTC/ETH/SOL)"
+                            } else {
+                                "نمایش همه ارزها (شامل کوین‌های مشهور)"
+                            },
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("toggle_exclude_majors"),
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = AccentCyanSoft,
+                        selectedLabelColor = AccentCyan
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("تایم اسکن:", style = MaterialTheme.typography.labelSmall, color = StormTextSecondary)
+                    listOf("4h" to "4h (بهینه)", "1h" to "1h", "15m" to "15m").forEach { (tf, label) ->
+                        FilterChip(
+                            selected = state.radarInterval == tf,
+                            onClick = { onSelectRadarInterval(tf) },
+                            label = { Text(label, style = MonoNumberStyle.copy(fontSize = 11.sp)) },
+                            modifier = Modifier.testTag("radar_tf_$tf"),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentCyanSoft,
+                                selectedLabelColor = AccentCyan
+                            )
+                        )
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MetricBadge("کل بازار اسکن‌شده", "${scan?.totalTickersScanned ?: 0}", AccentCyan, Modifier.weight(1f))
+                    MetricBadge("جرقه/پامپ", "${candidates.count { it.direction == SignalDirection.LONG }}", BullEmeraldGlow, Modifier.weight(1f))
+                    MetricBadge("هشدار دامپ", "${candidates.count { it.direction == SignalDirection.SHORT }}", BearCrimsonGlow, Modifier.weight(1f))
+                }
             }
         }
 
@@ -158,6 +321,111 @@ fun RadarScreen(
         }
 
         when (selectedFilter) {
+            "TRACKING" -> {
+                val closedEps = episodes.filter { it.outcome == "HIT" || it.outcome == "MISS" }
+                val hitCount = closedEps.count { it.outcome == "HIT" }
+                val missCount = closedEps.count { it.outcome == "MISS" }
+                val winRate = if (closedEps.isNotEmpty()) (hitCount.toDouble() / closedEps.size) * 100.0 else 0.0
+                val avgPnl = episodes.mapNotNull { it.realizedReturnPct }.let {
+                    if (it.isEmpty()) 0.0 else it.average()
+                }
+                val openCount = episodes.count { it.outcome == "OPEN" }
+
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricBadge("کل معرفی‌ها", "${episodes.size} ($openCount باز)", AccentCyan, Modifier.weight(1f))
+                            MetricBadge("وین‌ریت نهایی", "${"%.0f".format(winRate)}%", if (winRate >= 50) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
+                            MetricBadge("میانگین سود/زیان", "${"%+.2f".format(avgPnl)}%", if (avgPnl >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onRefreshTracking,
+                                enabled = !state.isTrackingRefreshing,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("refresh_tracking_button"),
+                                border = BorderStroke(1.dp, BullEmerald.copy(alpha = 0.6f))
+                            ) {
+                                if (state.isTrackingRefreshing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = BullEmeraldGlow)
+                                } else {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null, tint = BullEmeraldGlow, modifier = Modifier.size(16.dp))
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Text("به‌روزرسانی زنده و بررسی TP/SL", color = BullEmeraldGlow, style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (episodes.isNotEmpty()) {
+                                IconButton(
+                                    onClick = onClearTracking,
+                                    modifier = Modifier.testTag("clear_tracking_button")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "پاک‌کردن لیست پیگیری",
+                                        tint = BearCrimsonGlow
+                                    )
+                                }
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val subFilters = listOf(
+                                "ALL" to "همه (${episodes.size})",
+                                "OPEN" to "باز ($openCount)",
+                                "HIT" to "موفق ($hitCount)",
+                                "MISS" to "ناموفق ($missCount)"
+                            )
+                            items(subFilters) { (k, lbl) ->
+                                FilterChip(
+                                    selected = trackingSubFilter == k,
+                                    onClick = { trackingSubFilter = k },
+                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("tracking_subfilter_$k"),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentCyanSoft,
+                                        selectedLabelColor = AccentCyan
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+
+                val filteredEpisodes = when (trackingSubFilter) {
+                    "OPEN" -> episodes.filter { it.outcome == "OPEN" }
+                    "HIT" -> episodes.filter { it.outcome == "HIT" }
+                    "MISS" -> episodes.filter { it.outcome == "MISS" }
+                    else -> episodes
+                }
+
+                if (filteredEpisodes.isEmpty()) {
+                    item {
+                        StormCard {
+                            Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    if (episodes.isEmpty()) {
+                                        "هنوز ارزی برای پیگیری ثبت نشده است. با اسکن رادار یا دکمه «ثبت در پیگیری زنده» در صفحه تحلیل، ارزها اینجا ردیابی می‌شوند."
+                                    } else {
+                                        "موردی با وضعیت انتخاب‌شده در لیست پیگیری وجود ندارد."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StormTextSecondary
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    items(filteredEpisodes, key = { it.episodeKey }) { ep ->
+                        RadarTrackingCard(episode = ep, onClick = { onSelectSymbol(ep.symbol) })
+                    }
+                }
+            }
             "GAINERS" -> {
                 val list = scan?.topGainers.orEmpty()
                 items(list, key = { "g_${it.symbol}" }) { t ->
@@ -173,14 +441,52 @@ fun RadarScreen(
             "NEW" -> {
                 val list = scan?.newListings.orEmpty()
                 items(list, key = { "n_${it.symbol}" }) { t ->
-                    TickerRowCard(ticker = t, badgeText = "نوظهور / پرنوسان", onClick = { onSelectSymbol(t.symbol) })
+                    TickerRowCard(ticker = t, badgeText = "نوظهور / کوچک‌مارکت", onClick = { onSelectSymbol(t.symbol) })
                 }
             }
             else -> {
-                val filtered = when (selectedFilter) {
+                val baseFiltered = when (selectedFilter) {
                     "PUMP" -> candidates.filter { it.direction == SignalDirection.LONG }
                     "DUMP" -> candidates.filter { it.direction == SignalDirection.SHORT }
                     else -> candidates
+                }
+                val filtered = when (sortMode) {
+                    "SCORE" -> baseFiltered.sortedByDescending { it.unifiedScore }
+                    "PUMP" -> baseFiltered.sortedByDescending { it.pumpScore }
+                    "DUMP" -> baseFiltered.sortedByDescending { it.dumpScore }
+                    "RVOL" -> baseFiltered.sortedByDescending { it.rvol }
+                    "RS" -> baseFiltered.sortedByDescending { it.rsVsBtcPct }
+                    else -> baseFiltered
+                }
+                if (baseFiltered.isNotEmpty()) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            item {
+                                Text("مرتب‌سازی:", style = MaterialTheme.typography.labelSmall, color = StormTextMuted)
+                            }
+                            items(
+                                listOf(
+                                    "BEST" to "بهترین شکار",
+                                    "SCORE" to "بالاترین نمره",
+                                    "PUMP" to "بیشترین پامپ",
+                                    "DUMP" to "بیشترین دامپ",
+                                    "RVOL" to "انفجار حجم",
+                                    "RS" to "قدرت RS"
+                                )
+                            ) { (key, lbl) ->
+                                FilterChip(
+                                    selected = sortMode == key,
+                                    onClick = { sortMode = key },
+                                    label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("radar_sort_$key"),
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = AccentCyanSoft,
+                                        selectedLabelColor = AccentCyan
+                                    )
+                                )
+                            }
+                        }
+                    }
                 }
                 if (filtered.isEmpty() && !state.isRadarScanning) {
                     item {
@@ -206,6 +512,113 @@ fun RadarScreen(
 }
 
 @Composable
+private fun RadarTrackingCard(
+    episode: RadarEpisode,
+    onClick: () -> Unit
+) {
+    val pFmt = { p: Double -> TechnicalBrainEngine.formatSmartPrice(p) }
+    val statusColor = when (episode.outcome) {
+        "HIT" -> BullEmeraldGlow
+        "MISS" -> BearCrimsonGlow
+        else -> WarnAmberGlow
+    }
+    val statusLabel = when (episode.outcome) {
+        "HIT" -> "تارگت خورد (HIT)"
+        "MISS" -> "استاپ/ابطال (MISS)"
+        else -> "در جریان (OPEN)"
+    }
+    val curPrice = episode.lastCheckedPrice ?: episode.resolvedPrice ?: episode.entryPrice
+    val pnl = episode.realizedReturnPct ?: 0.0
+    val pnlColor = if (pnl >= 0.0) BullEmeraldGlow else BearCrimsonGlow
+    val dateStr = remember(episode.openedAtMs) {
+        SimpleDateFormat("MM/dd HH:mm", Locale.US).format(Date(episode.openedAtMs))
+    }
+
+    StormCard(
+        borderColor = statusColor.copy(alpha = 0.55f),
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .testTag("tracked_item_${episode.symbol}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(episode.symbol, style = MaterialTheme.typography.titleMedium, color = StormTextPrimary, fontWeight = FontWeight.Bold)
+                    DirectionPill(episode.direction)
+                    Surface(shape = RoundedCornerShape(6.dp), color = AccentCyanSoft) {
+                        Text(
+                            text = if (episode.sourceType == "SIGNAL") "سیگنال" else "رادار",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AccentCyan,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    Text("${"%+.2f".format(pnl)}%", style = MonoNumberStyle.copy(fontSize = 15.sp), color = pnlColor)
+                    Text(statusLabel, style = MaterialTheme.typography.labelSmall, color = statusColor)
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                MetricBadge("قیمت ورود", pFmt(episode.entryPrice), StormTextPrimary, Modifier.weight(1f))
+                MetricBadge("قیمت فعلی", pFmt(curPrice), pnlColor, Modifier.weight(1f))
+                MetricBadge(
+                    "سقف سود",
+                    episode.peakReturnPct?.let { "${"%+.2f".format(it)}%" } ?: "—",
+                    BullEmeraldGlow,
+                    Modifier.weight(1f)
+                )
+            }
+
+            // Visual SL -> Entry -> TP progress bar
+            if (episode.targetPrice > 0.0 && episode.stopPrice > 0.0 && episode.targetPrice != episode.stopPrice) {
+                val span = kotlin.math.abs(episode.targetPrice - episode.stopPrice).coerceAtLeast(1e-9)
+                val progress = if (episode.direction == SignalDirection.LONG) {
+                    ((curPrice - episode.stopPrice) / span).coerceIn(0.03, 1.0).toFloat()
+                } else {
+                    ((episode.stopPrice - curPrice) / span).coerceIn(0.03, 1.0).toFloat()
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(99.dp))
+                        .background(StormSurfaceElevated)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progress)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(99.dp))
+                            .background(statusColor)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val tpText = if (episode.targetPrice > 0.0) "TP ${pFmt(episode.targetPrice)}" else ""
+                val slText = if (episode.stopPrice > 0.0) "SL ${pFmt(episode.stopPrice)}" else ""
+                Text(
+                    text = listOf(tpText, slText).filter { it.isNotEmpty() }.joinToString(" · ").ifBlank { episode.bucket },
+                    style = MonoNumberStyle.copy(fontSize = 11.sp),
+                    color = StormTextSecondary
+                )
+                Text("ثبت: $dateStr", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
+            }
+        }
+    }
+}
+
+@Composable
 private fun RadarCandidateCard(
     candidate: RadarCandidate,
     onClick: () -> Unit
@@ -215,6 +628,24 @@ private fun RadarCandidateCard(
         RadarBucket.PRE_PUMP -> BullEmerald.copy(alpha = 0.4f)
         RadarBucket.ACTIVE_DUMP, RadarBucket.PRE_DUMP -> BearCrimson.copy(alpha = 0.55f)
         else -> StormBorder
+    }
+    val tierText = when (candidate.marketTier) {
+        "SMALL" -> "کوچک"
+        "MID" -> "میانه"
+        else -> "بزرگ"
+    }
+
+    val gradeColor = when (candidate.huntGrade) {
+        "S" -> BullEmeraldGlow
+        "A" -> AccentCyan
+        "B" -> WarnAmberGlow
+        else -> StormTextMuted
+    }
+    val scoreColor = when {
+        candidate.direction == SignalDirection.LONG && candidate.unifiedScore >= 65.0 -> BullEmeraldGlow
+        candidate.direction == SignalDirection.SHORT && candidate.unifiedScore >= 65.0 -> BearCrimsonGlow
+        candidate.unifiedScore >= 58.0 -> AccentCyan
+        else -> StormTextSecondary
     }
 
     StormCard(
@@ -229,9 +660,24 @@ private fun RadarCandidateCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(candidate.symbol, style = MaterialTheme.typography.titleMedium, color = StormTextPrimary, fontWeight = FontWeight.Bold)
-                    DirectionPill(candidate.direction, candidate.bucket.labelFa)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = gradeColor.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, gradeColor.copy(alpha = 0.5f))
+                    ) {
+                        Text(
+                            text = "رتبه ${candidate.huntGrade}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = gradeColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(shape = RoundedCornerShape(6.dp), color = AccentCyanSoft) {
+                        Text(tierText, style = MaterialTheme.typography.labelSmall, color = AccentCyan, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
+                    }
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text("$${TechnicalBrainEngine.formatSmartPrice(candidate.price)}", style = MonoNumberStyle, color = StormTextPrimary)
@@ -243,13 +689,45 @@ private fun RadarCandidateCard(
                 }
             }
 
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                DirectionPill(candidate.direction, candidate.bucket.labelFa)
+                Text(
+                    text = "نمره رادار: ${"%.0f".format(candidate.unifiedScore)}/100",
+                    style = MonoNumberStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    color = scoreColor
+                )
+            }
+
             Text(candidate.reasonFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MetricBadge("شانس پامپ", "${"%.0f".format(candidate.pumpScore)}%", BullEmeraldGlow, Modifier.weight(1f))
-                MetricBadge("شانس دامپ", "${"%.0f".format(candidate.dumpScore)}%", BearCrimsonGlow, Modifier.weight(1f))
-                MetricBadge("RVOL", "${"%.1f".format(candidate.rvol)}x", AccentCyan, Modifier.weight(1f))
-                MetricBadge("RSI", "${"%.0f".format(candidate.rsi14)}", if (candidate.squeezeOn) WarnAmber else StormTextPrimary, Modifier.weight(1f))
+                MetricBadge("پامپ", "${"%.0f".format(candidate.pumpScore)}%", BullEmeraldGlow, Modifier.weight(1f))
+                MetricBadge("دامپ", "${"%.0f".format(candidate.dumpScore)}%", BearCrimsonGlow, Modifier.weight(1f))
+                MetricBadge("تکنیکال", "${"%.1f".format(candidate.techScore10)}/10", if (candidate.techScore10 >= 5.5) BullEmeraldGlow else if (candidate.techScore10 <= 4.5) BearCrimsonGlow else StormTextPrimary, Modifier.weight(1f))
+                MetricBadge("تاریخی", "${"%.1f".format(candidate.histScore10)}/10", if (candidate.histScore10 >= 5.5) BullEmeraldGlow else if (candidate.histScore10 <= 4.5) BearCrimsonGlow else StormTextPrimary, Modifier.weight(1f))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "RVOL ${"%.1f".format(candidate.rvol)}x · RSI ${"%.0f".format(candidate.rsi14)} · RS ${"%+.1f".format(candidate.rsVsBtcPct)}%",
+                    style = MonoNumberStyle.copy(fontSize = 10.5.sp),
+                    color = if (candidate.rsVsBtcPct >= 1.0) BullEmeraldGlow else if (candidate.rsVsBtcPct <= -1.0) BearCrimsonGlow else StormTextSecondary
+                )
+                if (candidate.targetPct > 0.0 && candidate.stopPct > 0.0) {
+                    Text(
+                        text = "TP ~${"%.1f".format(candidate.targetPct)}% · SL ~${"%.1f".format(candidate.stopPct)}%",
+                        style = MonoNumberStyle.copy(fontSize = 10.5.sp),
+                        color = StormTextMuted
+                    )
+                }
             }
         }
     }

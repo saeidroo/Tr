@@ -64,6 +64,24 @@ object TriBrainConsensusEngine {
         val strictHtfConflict = candidateDir != SignalDirection.NEUTRAL &&
             (htf4h?.direction != SignalDirection.NEUTRAL && htf4h?.direction != candidateDir) &&
             (htf1d?.direction != SignalDirection.NEUTRAL && htf1d?.direction != candidateDir)
+        val htfFullConfluence = candidateDir != SignalDirection.NEUTRAL &&
+            htf4h?.direction == candidateDir &&
+            htf1d?.direction == candidateDir
+
+        val deadChop = candidateDir != SignalDirection.NEUTRAL &&
+            tech.adx14 < 13.5 &&
+            !tech.squeezeRelease &&
+            abs(rawScore100 - 50.0) < 16.0
+
+        val marketRegimeFa = when {
+            tech.squeezeRelease -> "رهاسازی فشردگی (Breakout)"
+            tech.squeezeOn -> "فشردگی و انباشت (Squeeze)"
+            tech.adx14 >= 26.0 && tech.plusDi > tech.minusDi -> "روند پرقدرت صعودی"
+            tech.adx14 >= 26.0 && tech.minusDi > tech.plusDi -> "روند پرقدرت نزولی"
+            tech.atrPct >= 4.2 -> "نوسان بالا (High Volatility)"
+            tech.adx14 < 15.0 -> "رنج و نوسان کم (Chop)"
+            else -> "روند متعادل"
+        }
 
         // Collect honest vetoes
         val vetoes = mutableListOf<String>()
@@ -75,6 +93,9 @@ object TriBrainConsensusEngine {
             } else {
                 vetoes.add("امتیاز اجماع سه‌مغز در ناحیه خنثی است (${"%.1f".format(rawScore100)}/100)")
             }
+        }
+        if (deadChop) {
+            vetoes.add("بازار در وضعیت رنج مُرده و بدون روند است (ADX=${"%.1f".format(tech.adx14)})؛ ریسک فیک‌اوت بالا")
         }
         if (strictHtfConflict) {
             vetoes.add("تضاد مستقیم با روند واقعی تایم‌فریم‌های بالاتر (4h و 1d)")
@@ -88,7 +109,7 @@ object TriBrainConsensusEngine {
             vetoes.add("ریسک خبر پرنوسان؛ برای ورود نیاز به اجماع قوی‌تر است")
         }
 
-        // Estimate realistic win probability from calibrated inputs (bounded 0.35..0.72)
+        // Estimate realistic win probability from calibrated inputs (bounded 0.32..0.74)
         val histProbForSide = when (candidateDir) {
             SignalDirection.LONG -> historical.longProb
             SignalDirection.SHORT -> historical.shortProb
@@ -96,9 +117,10 @@ object TriBrainConsensusEngine {
         }
         val edgeMag = abs(rawScore100 - 50.0) / 50.0
         val winProbEst = IndicatorMath.clamp(
-            0.40 + edgeMag * 0.24 + (histProbForSide - 0.50) * 0.35 + (mtfAgreementRatio - 0.5) * 0.08,
+            0.40 + edgeMag * 0.24 + (histProbForSide - 0.50) * 0.35 +
+                (mtfAgreementRatio - 0.5) * 0.08 + (if (htfFullConfluence) 0.03 else 0.0),
             0.32,
-            0.72
+            0.74
         )
 
         // Build provisional TradePlan for the candidate side to verify Expected Value (EV > 0)
@@ -108,6 +130,7 @@ object TriBrainConsensusEngine {
         }
 
         val hasHardVeto = strictHtfConflict ||
+            deadChop ||
             genesis.qualityGateScore0To10 < 4.8 ||
             (candidateDir != SignalDirection.NEUTRAL && provisionalPlan.evNetPct <= 0.05) ||
             (mtfOppositeCount >= 2 && mtfAlignedCount < 2) ||
@@ -120,7 +143,7 @@ object TriBrainConsensusEngine {
         // Calibrated Confidence (no fake inflation!)
         val avgBrainConf = (tech.confidence * W_TECH) + (genesis.confidence * W_GENESIS) + (historical.confidence * W_HIST)
         val confidence = IndicatorMath.clamp(
-            avgBrainConf * (0.72 + 0.28 * mtfAgreementRatio) - vetoes.size * 6.0,
+            avgBrainConf * (0.72 + 0.28 * mtfAgreementRatio) + (if (htfFullConfluence) 4.5 else 0.0) - vetoes.size * 6.0,
             15.0,
             94.0
         )
@@ -163,7 +186,8 @@ object TriBrainConsensusEngine {
             historicalWeight = W_HIST,
             mtfAgreementRatio = mtfAgreementRatio,
             vetoReasonsFa = vetoes,
-            summaryFa = summaryFa
+            summaryFa = summaryFa,
+            marketRegimeFa = marketRegimeFa
         )
         return consensus to finalPlan
     }

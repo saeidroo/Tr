@@ -51,12 +51,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.engine.TechnicalBrainEngine
 import com.example.domain.model.GlanceAsset
+import com.example.domain.model.RadarEpisode
 import com.example.domain.model.SignalDirection
 import com.example.ui.StormUiState
 import com.example.ui.components.DirectionPill
 import com.example.ui.components.MetricBadge
+import com.example.ui.components.ScoreProgressBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StormCard
+import com.example.ui.components.directionColor
 import com.example.ui.components.verdictColor
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentCyanSoft
@@ -78,9 +81,11 @@ import com.example.ui.theme.WarnAmber
 @Composable
 fun DashboardScreen(
     state: StormUiState,
+    episodes: List<RadarEpisode>,
     onRefreshAll: () -> Unit,
     onOpenSymbol: (String) -> Unit,
     onGoToRadar: () -> Unit,
+    onGoToTracking: () -> Unit,
     onGoToLab: () -> Unit
 ) {
     LazyColumn(
@@ -207,6 +212,50 @@ fun DashboardScreen(
             }
         }
 
+        // Global Market Trend & Breadth Pulse Card
+        state.marketTrend?.let { mt ->
+            if (mt.totalCoinsEvaluated > 0) {
+                item {
+                    val mtCol = directionColor(mt.direction)
+                    SectionHeader(
+                        title = "نبض و روند کل بازار کریپتو",
+                        subtitle = "ارزیابی زنده ${mt.totalCoinsEvaluated} ارز فعال بازار + چرخش نقدینگی آلت‌کوین‌ها"
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    StormCard(
+                        borderColor = mtCol.copy(alpha = 0.5f),
+                        modifier = Modifier.testTag("dashboard_market_trend_card")
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(mt.regimeLabelFa, style = MaterialTheme.typography.titleMedium, color = mtCol, fontWeight = FontWeight.Bold)
+                                    Text(mt.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                                }
+                                DirectionPill(mt.direction, "${"%.0f".format(mt.score0To100)}/100")
+                            }
+                            ScoreProgressBar(
+                                label = "قدرت روند کل بازار (سبز ${mt.advancingPct.toInt()}% · قرمز ${mt.decliningPct.toInt()}%)",
+                                score0To100 = mt.score0To100,
+                                color = mtCol,
+                                trailingText = "${"%.0f".format(mt.score0To100)}%"
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricBadge("سبز بازار", "${mt.advancingPct.toInt()}%", if (mt.advancingPct >= 50) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                                MetricBadge("میانه ۲۴h", "${"%+.1f".format(mt.medianChange24hPct)}%", if (mt.medianChange24hPct >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                                MetricBadge("برتری آلت", "${mt.altOutperformPct.toInt()}%", AccentCyan, Modifier.weight(1f))
+                                MetricBadge("جهش ±۵٪", "${mt.strongMoversUp}/${mt.strongMoversDown}", if (mt.strongMoversUp >= mt.strongMoversDown) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Active Symbol Snapshot Card
         state.analysis?.let { a ->
             item {
@@ -309,6 +358,17 @@ fun DashboardScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Text(c.symbol, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary, fontWeight = FontWeight.Bold)
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = if (c.huntGrade == "S") BullEmeraldSoft else AccentCyanSoft
+                                        ) {
+                                            Text(
+                                                text = "رتبه ${c.huntGrade}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (c.huntGrade == "S") BullEmeraldGlow else AccentCyan,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
                                         DirectionPill(c.direction, c.bucket.labelFa)
                                     }
                                     Spacer(Modifier.height(3.dp))
@@ -324,6 +384,38 @@ fun DashboardScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        // Live Introduced-Coins Tracking Summary
+        item {
+            val openCount = episodes.count { it.outcome == "OPEN" }
+            val hitCount = episodes.count { it.outcome == "HIT" }
+            val avgRet = episodes.mapNotNull { it.realizedReturnPct }.let {
+                if (it.isEmpty()) 0.0 else it.average()
+            }
+            StormCard(
+                borderColor = AccentCyan.copy(alpha = 0.4f),
+                modifier = Modifier
+                    .clickable { onGoToTracking() }
+                    .testTag("dashboard_tracking_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("پیگیری زنده ارزهای معرفی‌شده", style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
+                        Text("مشاهده جزئیات ←", style = MaterialTheme.typography.labelMedium, color = AccentCyan)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricBadge("کل ثبت‌شده", "${episodes.size}", AccentCyan, Modifier.weight(1f))
+                        MetricBadge("در جریان", "$openCount", WarnAmber, Modifier.weight(1f))
+                        MetricBadge("تارگت (HIT)", "$hitCount", BullEmeraldGlow, Modifier.weight(1f))
+                        MetricBadge("میانگین سود", "${"%+.1f".format(avgRet)}%", if (avgRet >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
                     }
                 }
             }

@@ -64,6 +64,17 @@ data class MarketTicker(
     val source: String
 )
 
+data class MarketSearchResult(
+    val symbol: String,
+    val baseAsset: String,
+    val displayName: String,
+    val price: Double? = null,
+    val change24hPct: Double? = null,
+    val quoteVolume24h: Double = 0.0,
+    val sources: List<String> = emptyList(),
+    val marketCapRank: Int? = null
+)
+
 data class GlanceAsset(
     val key: String,
     val labelFa: String,
@@ -183,6 +194,7 @@ data class TechnicalBrainResult(
     val atrPct: Double,
     val macdHist: Double,
     val supertrendDir: Int,
+    val supertrendLine: Double = 0.0,
     val tsi: Double,
     val ultimateOsc: Double,
     val squeezeOn: Boolean,
@@ -203,7 +215,8 @@ data class TechnicalBrainResult(
     val bullCount: Int,
     val bearCount: Int,
     val neutralCount: Int,
-    val contradictionPenalty: Double
+    val contradictionPenalty: Double,
+    val pillarScores: Map<String, Double> = emptyMap()
 ) {
     fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
 }
@@ -320,6 +333,13 @@ data class RadarModelState(
     val metrics: RadarMetrics
 )
 
+data class FutureProjectionPoint(
+    val stepIndex: Int,
+    val price: Double,
+    val upperBand: Double,
+    val lowerBand: Double
+)
+
 enum class RadarBucket(val labelFa: String) {
     EARLY_IGNITION("جرقه اولیه (Early Ignition)"),
     PRE_PUMP_BUILDING("تجمع پیش‌پامپ"),
@@ -345,12 +365,37 @@ data class RadarCandidate(
     val atrPct: Double,
     val rsi14: Double,
     val reasonFa: String,
-    val source: String
+    val source: String,
+    val featuresCsv: String = "",
+    val marketTier: String = "MID", // MAJOR, MID, SMALL
+    val rsVsBtcPct: Double = 0.0,
+    val targetPct: Double = 0.0,
+    val stopPct: Double = 0.0,
+    val techScore10: Double = 5.0,
+    val histScore10: Double = 5.0,
+    val huntGrade: String = "B", // S, A, B, C
+    val isBaseBreakout: Boolean = false
+)
+
+data class MarketTrendPulse(
+    val score0To100: Double,
+    val regimeLabelFa: String,
+    val direction: SignalDirection,
+    val advancingPct: Double,
+    val decliningPct: Double,
+    val medianChange24hPct: Double,
+    val altOutperformPct: Double,
+    val btcChange24hPct: Double,
+    val btcTrendPct: Double,
+    val strongMoversUp: Int,
+    val strongMoversDown: Int,
+    val totalCoinsEvaluated: Int,
+    val summaryFa: String
 )
 
 data class RadarEpisode(
     val id: Long = 0L,
-    val episodeKey: String, // e.g. BTCUSDT|LONG|2026-12-14
+    val episodeKey: String, // e.g. FETUSDT|LONG|2026-12-14
     val symbol: String,
     val direction: SignalDirection,
     val bucket: String,
@@ -362,7 +407,13 @@ data class RadarEpisode(
     val resolvedAtMs: Long? = null,
     val resolvedPrice: Double? = null,
     val realizedReturnPct: Double? = null,
-    val outcome: String = "OPEN" // OPEN, HIT, MISS
+    val outcome: String = "OPEN", // OPEN, HIT, MISS
+    val targetPrice: Double = 0.0,
+    val stopPrice: Double = 0.0,
+    val lastCheckedPrice: Double? = null,
+    val lastCheckedAtMs: Long? = null,
+    val peakReturnPct: Double? = null,
+    val sourceType: String = "RADAR" // RADAR or SIGNAL
 )
 
 data class BacktestTrade(
@@ -398,7 +449,8 @@ data class UnifiedConsensus(
     val historicalWeight: Double,
     val mtfAgreementRatio: Double,
     val vetoReasonsFa: List<String>,
-    val summaryFa: String
+    val summaryFa: String,
+    val marketRegimeFa: String = ""
 )
 
 data class UnifiedAnalysisResult(

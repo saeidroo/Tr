@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Card
@@ -35,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,7 +48,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -246,7 +247,8 @@ fun ScoreProgressBar(
 }
 
 /**
- * Interactive Institutional Candlestick Chart with EMA20/50, VWAP, Order Blocks, FVGs, POC, and TradePlan SL/TP.
+ * Interactive Institutional Candlestick Chart with EMA20/50, VWAP, Order Blocks, FVGs, POC, SL/TP,
+ * and a 12-step Dashed Future Price Projection curve derived from the 3-Brain consensus.
  */
 @Composable
 fun StormCandlestickChart(
@@ -257,10 +259,21 @@ fun StormCandlestickChart(
     var showEma by remember { mutableStateOf(true) }
     var showSmc by remember { mutableStateOf(true) }
     var showPlan by remember { mutableStateOf(true) }
+    var showProjection by remember { mutableStateOf(true) }
 
     val bars = analysis.bars
     val tech = analysis.technical
     val plan = analysis.tradePlan
+
+    val projectionPoints = remember(analysis.canonicalSymbol, analysis.interval, analysis.analyzedAtMs, showProjection) {
+        if (showProjection) TechnicalBrainEngine.buildFutureProjection(tech, analysis.consensus, plan, 12)
+        else emptyList()
+    }
+    val projColor = when (analysis.consensus.direction) {
+        SignalDirection.LONG -> BullEmeraldGlow
+        SignalDirection.SHORT -> BearCrimsonGlow
+        SignalDirection.NEUTRAL -> WarnAmberGlow
+    }
 
     StormCard(modifier = modifier) {
         Column(modifier = Modifier.padding(12.dp)) {
@@ -290,28 +303,84 @@ fun StormCandlestickChart(
                 }
             }
 
-            Row(
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                FilterChip(
-                    selected = showEma,
-                    onClick = { showEma = !showEma },
-                    label = { Text("EMA / VWAP", style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.testTag("toggle_ema_overlay")
-                )
-                FilterChip(
-                    selected = showSmc,
-                    onClick = { showSmc = !showSmc },
-                    label = { Text("SMC OB/FVG", style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.testTag("toggle_smc_overlay")
-                )
-                FilterChip(
-                    selected = showPlan,
-                    onClick = { showPlan = !showPlan },
-                    label = { Text("SL / TP", style = MaterialTheme.typography.labelSmall) },
-                    modifier = Modifier.testTag("toggle_plan_overlay")
-                )
+                item {
+                    FilterChip(
+                        selected = showProjection,
+                        onClick = { showProjection = !showProjection },
+                        label = { Text("مسیر آینده (خط‌چین)", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("toggle_projection_overlay"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentCyanSoft,
+                            selectedLabelColor = AccentCyan
+                        )
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = showEma,
+                        onClick = { showEma = !showEma },
+                        label = { Text("EMA / VWAP", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("toggle_ema_overlay")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = showSmc,
+                        onClick = { showSmc = !showSmc },
+                        label = { Text("SMC OB/FVG", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("toggle_smc_overlay")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = showPlan,
+                        onClick = { showPlan = !showPlan },
+                        label = { Text("SL / TP", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("toggle_plan_overlay")
+                    )
+                }
+            }
+
+            // Compact non-overlapping Forecast Summary Strip above Canvas
+            if (showProjection && projectionPoints.size >= 2) {
+                val endPt = projectionPoints.last()
+                val startPrice = projectionPoints.first().price.coerceAtLeast(1e-9)
+                val deltaPct = ((endPt.price - startPrice) / startPrice) * 100.0
+                val lowPct = ((endPt.lowerBand - startPrice) / startPrice) * 100.0
+                val highPct = ((endPt.upperBand - startPrice) / startPrice) * 100.0
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = StormSurfaceElevated,
+                    border = BorderStroke(1.dp, projColor.copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "مسیر خط‌چین ۱۲ کندل آینده:",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StormTextSecondary
+                        )
+                        Text(
+                            text = "${TechnicalBrainEngine.formatSmartPrice(endPt.price)} (${"%+.1f".format(deltaPct)}%) · بازه ${"%+.1f".format(lowPct)}..${"%+.1f".format(highPct)}%",
+                            style = MonoNumberStyle.copy(fontSize = 11.sp),
+                            color = projColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
             }
 
             Spacer(Modifier.height(6.dp))
@@ -324,7 +393,7 @@ fun StormCandlestickChart(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(250.dp)
+                    .height(265.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(StormBgDeep)
                     .padding(horizontal = 6.dp, vertical = 10.dp)
@@ -335,6 +404,10 @@ fun StormCandlestickChart(
                     if (showPlan && plan.side != SignalDirection.NEUTRAL) {
                         minP = min(minP, min(plan.sl, plan.tp1))
                         maxP = max(maxP, max(plan.sl, plan.tp1))
+                    }
+                    if (showProjection && projectionPoints.isNotEmpty()) {
+                        minP = min(minP, projectionPoints.minOf { it.lowerBand })
+                        maxP = max(maxP, projectionPoints.maxOf { it.upperBand })
                     }
                     val pad = (maxP - minP).coerceAtLeast(1e-6) * 0.08
                     val loP = minP - pad
@@ -348,6 +421,9 @@ fun StormCandlestickChart(
                         val volTop = h * 0.84f
                         val volH = h * 0.15f
 
+                        val hasProj = showProjection && projectionPoints.size >= 2
+                        val histW = if (hasProj) w * 0.78f else w
+
                         fun yOf(price: Double): Float {
                             return (chartH * (1.0 - ((price - loP) / span))).toFloat().coerceIn(0f, chartH)
                         }
@@ -358,7 +434,23 @@ fun StormCandlestickChart(
                             drawLine(ChartGrid, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
                         }
 
-                        // SMC Order Blocks & FVGs
+                        // Subtle shaded future forecast zone + NOW dashed divider
+                        if (hasProj) {
+                            drawRect(
+                                color = projColor.copy(alpha = 0.05f),
+                                topLeft = Offset(histW, 0f),
+                                size = Size(w - histW, chartH)
+                            )
+                            drawLine(
+                                color = StormTextMuted.copy(alpha = 0.45f),
+                                start = Offset(histW, 0f),
+                                end = Offset(histW, chartH),
+                                strokeWidth = 1.4f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
+                            )
+                        }
+
+                        // SMC Order Blocks & FVGs across full width (including future zone!)
                         if (showSmc) {
                             tech.orderBlocks.filter { !it.mitigated }.forEach { ob ->
                                 val yTop = yOf(ob.high)
@@ -372,7 +464,6 @@ fun StormCandlestickChart(
                                 val col = if (fvg.isBullish) AccentCyan.copy(alpha = 0.10f) else WarnAmber.copy(alpha = 0.10f)
                                 drawRect(col, Offset(0f, min(yTop, yBot)), Size(w, max(3f, kotlin.math.abs(yBot - yTop))))
                             }
-                            // POC Line
                             val yPoc = yOf(tech.poc)
                             drawLine(
                                 color = WarnAmber.copy(alpha = 0.55f),
@@ -394,25 +485,22 @@ fun StormCandlestickChart(
                             }
                         }
 
-                        // Candlesticks & Volume bars
-                        val stepX = w / slice.size.toFloat()
-                        val bodyW = (stepX * 0.64f).coerceIn(2f, 12f)
+                        // Candlesticks & Volume bars inside histW
+                        val stepX = histW / slice.size.toFloat()
+                        val bodyW = (stepX * 0.64f).coerceIn(2f, 11f)
                         val maxVol = slice.maxOf { it.volume }.coerceAtLeast(1e-9)
 
                         slice.forEachIndexed { i, bar ->
                             val cx = i * stepX + stepX * 0.5f
                             val col = if (bar.isBull) BullEmerald else BearCrimson
 
-                            // Wick
                             drawLine(col, Offset(cx, yOf(bar.high)), Offset(cx, yOf(bar.low)), strokeWidth = 1.5f)
-                            // Body
                             val yOpen = yOf(bar.open)
                             val yClose = yOf(bar.close)
                             val top = min(yOpen, yClose)
                             val bh = max(2f, kotlin.math.abs(yClose - yOpen))
                             drawRect(col, Offset(cx - bodyW * 0.5f, top), Size(bodyW, bh))
 
-                            // Volume bar
                             val vh = ((bar.volume / maxVol) * volH).toFloat().coerceAtLeast(1.5f)
                             drawRect(
                                 col.copy(alpha = 0.35f),
@@ -421,7 +509,7 @@ fun StormCandlestickChart(
                             )
                         }
 
-                        // EMA20, EMA50, VWAP smooth paths
+                        // EMA20, EMA50, VWAP smooth paths inside histW
                         if (showEma) {
                             fun drawSeries(series: List<Double>, color: Color, width: Float) {
                                 if (series.isEmpty()) return
@@ -443,25 +531,103 @@ fun StormCandlestickChart(
                             drawSeries(tech.ema50Series, ChartEma50, 2.2f)
                             drawSeries(tech.vwapSeries, ChartVwap.copy(alpha = 0.8f), 1.6f)
                         }
+
+                        // Dashed Future Price Projection Curve + Confidence Envelope
+                        if (hasProj) {
+                            val startX = (slice.lastIndex * stepX) + stepX * 0.5f
+                            val futureSpanW = (w - startX - 8f).coerceAtLeast(16f)
+                            val totalSteps = (projectionPoints.size - 1).coerceAtLeast(1)
+
+                            fun xOfStep(idx: Int): Float =
+                                startX + (idx.toFloat() / totalSteps.toFloat()) * futureSpanW
+
+                            // Shaded ATR confidence band polygon
+                            val bandPath = Path().apply {
+                                moveTo(xOfStep(0), yOf(projectionPoints[0].upperBand))
+                                for (k in 1 until projectionPoints.size) {
+                                    lineTo(xOfStep(k), yOf(projectionPoints[k].upperBand))
+                                }
+                                for (k in projectionPoints.lastIndex downTo 0) {
+                                    lineTo(xOfStep(k), yOf(projectionPoints[k].lowerBand))
+                                }
+                                close()
+                            }
+                            drawPath(bandPath, color = projColor.copy(alpha = 0.13f))
+
+                            // Dashed upper & lower confidence cone envelope lines
+                            val upperEnvPath = Path().apply {
+                                moveTo(xOfStep(0), yOf(projectionPoints[0].upperBand))
+                                for (k in 1 until projectionPoints.size) {
+                                    lineTo(xOfStep(k), yOf(projectionPoints[k].upperBand))
+                                }
+                            }
+                            val lowerEnvPath = Path().apply {
+                                moveTo(xOfStep(0), yOf(projectionPoints[0].lowerBand))
+                                for (k in 1 until projectionPoints.size) {
+                                    lineTo(xOfStep(k), yOf(projectionPoints[k].lowerBand))
+                                }
+                            }
+                            val envDash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
+                            drawPath(upperEnvPath, color = projColor.copy(alpha = 0.45f), style = Stroke(width = 1.4f, pathEffect = envDash))
+                            drawPath(lowerEnvPath, color = projColor.copy(alpha = 0.45f), style = Stroke(width = 1.4f, pathEffect = envDash))
+
+                            // Bold Dashed Future Trajectory Line
+                            val projPath = Path().apply {
+                                moveTo(xOfStep(0), yOf(projectionPoints[0].price))
+                                for (k in 1 until projectionPoints.size) {
+                                    lineTo(xOfStep(k), yOf(projectionPoints[k].price))
+                                }
+                            }
+                            drawPath(
+                                path = projPath,
+                                color = projColor,
+                                style = Stroke(
+                                    width = 3.4f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(13f, 8f), 0f)
+                                )
+                            )
+
+                            // Horizontal dotted guide at final projected target
+                            val endPt = projectionPoints.last()
+                            val endOffset = Offset(xOfStep(projectionPoints.lastIndex), yOf(endPt.price))
+                            drawLine(
+                                color = projColor.copy(alpha = 0.40f),
+                                start = Offset(histW, endOffset.y),
+                                end = Offset(w, endOffset.y),
+                                strokeWidth = 1.2f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
+                            )
+
+                            // Waypoint dots at intermediate steps + glowing target node at final step
+                            for (k in 3 until projectionPoints.size step 3) {
+                                drawCircle(
+                                    color = projColor,
+                                    radius = 3.5f,
+                                    center = Offset(xOfStep(k), yOf(projectionPoints[k].price))
+                                )
+                            }
+                            drawCircle(projColor.copy(alpha = 0.28f), radius = 10f, center = endOffset)
+                            drawCircle(projColor, radius = 5.2f, center = endOffset)
+                        }
                     }
 
-                    // Price axis overlay labels
-                    Column(
+                    // Physical Left Price Axis Labels (collision-free regardless of RTL/LTR)
+                    Text(
+                        text = TechnicalBrainEngine.formatSmartPrice(hiP),
+                        style = MonoNumberStyle.copy(fontSize = 10.sp),
+                        color = StormTextMuted,
                         modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(2.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        Text(TechnicalBrainEngine.formatSmartPrice(hiP), style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
-                    }
-                    Column(
+                            .align(AbsoluteAlignment.TopLeft)
+                            .padding(2.dp)
+                    )
+                    Text(
+                        text = TechnicalBrainEngine.formatSmartPrice(loP),
+                        style = MonoNumberStyle.copy(fontSize = 10.sp),
+                        color = StormTextMuted,
                         modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(bottom = 36.dp, end = 2.dp),
-                        horizontalAlignment = Alignment.End
-                    ) {
-                        Text(TechnicalBrainEngine.formatSmartPrice(loP), style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
-                    }
+                            .align(AbsoluteAlignment.BottomLeft)
+                            .padding(bottom = 36.dp, start = 2.dp)
+                    )
                 }
             }
 
@@ -474,7 +640,11 @@ fun StormCandlestickChart(
                 LegendDot("EMA50", ChartEma50)
                 LegendDot("VWAP", ChartVwap)
                 LegendDot("POC", WarnAmber)
-                LegendDot("SL/TP", BullEmerald)
+                LegendDot("مسیر آینده", when (analysis.consensus.direction) {
+                    SignalDirection.LONG -> BullEmeraldGlow
+                    SignalDirection.SHORT -> BearCrimsonGlow
+                    SignalDirection.NEUTRAL -> WarnAmberGlow
+                })
             }
         }
     }
@@ -526,7 +696,6 @@ fun StormRadarCanvas(
             val rMax = min(size.width, size.height) * 0.46f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
 
-            // Concentric rings
             for (k in 1..4) {
                 drawCircle(
                     color = AccentCyan.copy(alpha = 0.16f),
@@ -535,11 +704,9 @@ fun StormRadarCanvas(
                     style = Stroke(width = 1.2f)
                 )
             }
-            // Crosshair
             drawLine(AccentCyan.copy(alpha = 0.14f), Offset(center.x - rMax, center.y), Offset(center.x + rMax, center.y), 1f)
             drawLine(AccentCyan.copy(alpha = 0.14f), Offset(center.x, center.y - rMax), Offset(center.x, center.y + rMax), 1f)
 
-            // Sweep beam
             val rad = sweepAngle * (PI / 180.0)
             val beamEnd = Offset(
                 center.x + (rMax * cos(rad)).toFloat(),
@@ -552,8 +719,7 @@ fun StormRadarCanvas(
                 strokeWidth = 2.6f
             )
 
-            // Plot candidates (higher score -> closer to center bullseye!)
-            candidates.take(18).forEachIndexed { idx, c ->
+            candidates.take(24).forEachIndexed { idx, c ->
                 val normDist = (1.0 - ((c.unifiedScore - 35.0) / 65.0).coerceIn(0.08, 0.94)).toFloat()
                 val baseDeg = when (c.direction) {
                     SignalDirection.LONG -> -70.0 + ((idx * 37) % 140)
