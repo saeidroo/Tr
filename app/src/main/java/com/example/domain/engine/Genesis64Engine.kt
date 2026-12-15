@@ -286,7 +286,7 @@ object Genesis64Engine {
             d8 to 0.95, // Governance & Alignment (5 lessons)
             d4 to 0.50  // Volatility directional subset (2 lessons)
         )
-        val directionalScore10 = if (activeDirDomains.isNotEmpty()) {
+        val rawDirectional10 = if (activeDirDomains.isNotEmpty()) {
             var wSum = 0.0
             var wTot = 0.0
             for (d in activeDirDomains) {
@@ -296,6 +296,54 @@ object Genesis64Engine {
             }
             if (wTot > 0.0) wSum / wTot else 5.0
         } else 5.0
+
+        // Institutional Structural Calibration on Genesis Directional Score (preserves strictly 64 lessons & 8 domains)
+        val rawEdge = rawDirectional10 - 5.0
+        val bosConfirmed = tech.priceAction.bosBodyConfirmed
+        val dirClosePos = if (rawEdge >= 0.0) closePos else 1.0 - closePos
+        val distToBoundaryAtr = if (rawEdge >= 0.0) (tech.resistance - price) / atr else (price - tech.support) / atr
+        val signedEma20DistAtr = ((price - tech.ema20) / atr) * (if (rawEdge >= 0.0) 1.0 else -1.0)
+        val signedKijunDistAtr = tech.ichimoku.kijunDistAtr * (if (rawEdge >= 0.0) 1.0 else -1.0)
+        val signedRet3Atr = if (rawEdge >= 0.0) tech.ret3Atr else -tech.ret3Atr
+        val dirRsi = if (rawEdge >= 0.0) tech.rsi14 else 100.0 - tech.rsi14
+        val ppoOpposes = (rawEdge > 0.0 && (tech.ppoLine <= 0.0 || tech.ppoHist < -0.18)) ||
+            (rawEdge < 0.0 && (tech.ppoLine >= 0.0 || tech.ppoHist > 0.18))
+        val futureKumoOpposes = (rawEdge > 0.0 && !tech.ichimoku.futureCloudBullish) ||
+            (rawEdge < 0.0 && tech.ichimoku.futureCloudBullish)
+        val analogOpposes = tech.analog.matchedCount >= 5 && (
+            (rawEdge > 0.0 && tech.analog.bullishWinRatePct < 35) ||
+                (rawEdge < 0.0 && tech.analog.bullishWinRatePct > 65)
+            )
+        val cmfOpposes = (rawEdge > 0.0 && tech.cmf20 < -0.05) || (rawEdge < 0.0 && tech.cmf20 > 0.05)
+        val stOpposes = (rawEdge > 0.0 && tech.supertrendDir < 0) || (rawEdge < 0.0 && tech.supertrendDir > 0)
+        val tkOpposes = (rawEdge > 0.0 && tech.ichimoku.tenkan <= tech.ichimoku.kijun) ||
+            (rawEdge < 0.0 && tech.ichimoku.tenkan >= tech.ichimoku.kijun)
+        val fakeoutOpposes = (rawEdge > 0.0 && tech.priceAction.fakeoutWarningFa.contains("صعودی")) ||
+            (rawEdge < 0.0 && tech.priceAction.fakeoutWarningFa.contains("نزولی"))
+        val adxExhausted = tech.adx14 > 36.0 && tech.priceAction.efficiencyRatio < 0.62
+        val climaxOverextended = signedEma20DistAtr > 2.45 && tech.priceAction.efficiencyRatio < 0.60
+        var genStructFactor = 1.0
+        if (tech.ichimoku.priceVsCloud == "INSIDE") genStructFactor *= 0.65
+        if (tech.priceAction.efficiencyRatio < 0.32) genStructFactor *= 0.66
+        if (tech.priceAction.choppinessIndex > 49.0) genStructFactor *= 0.66
+        if (tech.adx14 < 20.0) genStructFactor *= 0.72
+        if (adxExhausted) genStructFactor *= 0.70
+        if (!tech.ichimoku.chikouOpenSpace) genStructFactor *= 0.74
+        if (stOpposes) genStructFactor *= 0.74
+        if (tkOpposes) genStructFactor *= 0.84
+        if (futureKumoOpposes) genStructFactor *= 0.94
+        if (ppoOpposes) genStructFactor *= 0.72
+        if (analogOpposes) genStructFactor *= 0.74
+        if (dirRsi < 53.0) genStructFactor *= 0.76
+        if (signedRet3Atr < 0.25) genStructFactor *= 0.76
+        if (signedEma20DistAtr < 0.55) genStructFactor *= 0.80
+        if (signedKijunDistAtr < 0.40) genStructFactor *= 0.84
+        if (dirClosePos < 0.45) genStructFactor *= 0.74
+        if (distToBoundaryAtr > 0.70) genStructFactor *= 0.74
+        if (fakeoutOpposes) genStructFactor *= 0.76
+        if (climaxOverextended) genStructFactor *= 0.76
+
+        val directionalScore10 = clamp10(5.0 + rawEdge * genStructFactor)
         val qualityGateScore10 = qualityLessons.map { it.score0To10 }.average()
 
         val bullDomains = activeDirDomains.count { it.stance == SignalDirection.LONG }
@@ -304,14 +352,34 @@ object Genesis64Engine {
 
         val riskVetoes = mutableListOf<String>()
         if (contract.integrityScore < 0.65) riskVetoes.add("کیفیت داده OHLCV پایین است (${(contract.integrityScore * 100).toInt()}%)")
-        if (exhaustionQuality < 4.5) riskVetoes.add("قیمت دچار کشیدگی/فرسودگی شدید نسبت به EMA20 است")
+        if (exhaustionQuality < 4.5 && tech.priceAction.efficiencyRatio < 0.60 && distEma20Atr > 2.45) riskVetoes.add("قیمت دچار کشیدگی/فرسودگی شدید نسبت به EMA20 است")
         if (news.highImpactEventRisk) riskVetoes.add("ریسک رویداد خبری پرنوسان شناسایی شد")
         if (tech.contradictionPenalty >= 0.18) riskVetoes.add("تضاد شدید میان موتورهای تکنیکال")
         if (tech.atrPct > 8.5) riskVetoes.add("نوسان بیش‌ازحد خطرناک (ATR=${"%.1f".format(tech.atrPct)}%)")
 
+        val genCleanRegime = tech.priceAction.efficiencyRatio >= 0.32 &&
+            tech.priceAction.choppinessIndex <= 49.0 &&
+            tech.adx14 >= 20.0 &&
+            !adxExhausted &&
+            !climaxOverextended &&
+            tech.ichimoku.priceVsCloud != "INSIDE" &&
+            tech.ichimoku.chikouOpenSpace &&
+            !stOpposes &&
+            !tkOpposes &&
+            (!cmfOpposes || bosConfirmed) &&
+            !ppoOpposes &&
+            !analogOpposes &&
+            dirRsi >= 53.0 &&
+            signedRet3Atr >= 0.25 &&
+            signedEma20DistAtr >= 0.55 &&
+            signedKijunDistAtr >= 0.40 &&
+            distToBoundaryAtr <= 0.70 &&
+            dirClosePos >= 0.45 &&
+            !fakeoutOpposes
+
         val direction = when {
-            directionalScore10 >= 5.50 && bullDomains >= bearDomains + 2 -> SignalDirection.LONG
-            directionalScore10 <= 4.50 && bearDomains >= bullDomains + 2 -> SignalDirection.SHORT
+            genCleanRegime && directionalScore10 >= 5.55 && bullDomains >= bearDomains + 2 -> SignalDirection.LONG
+            genCleanRegime && directionalScore10 <= 4.45 && bearDomains >= bullDomains + 2 -> SignalDirection.SHORT
             else -> SignalDirection.NEUTRAL
         }
 

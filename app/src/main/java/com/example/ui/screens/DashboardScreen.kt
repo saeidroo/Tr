@@ -54,8 +54,15 @@ import com.example.domain.model.GlanceAsset
 import com.example.domain.model.RadarEpisode
 import com.example.domain.model.SignalDirection
 import com.example.ui.StormUiState
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.text.style.TextAlign
+import com.example.ui.components.CompactCarbonForecastStrip
 import com.example.ui.components.DirectionPill
 import com.example.ui.components.MetricBadge
+import com.example.ui.components.NeonColorPill
+import com.example.ui.components.NeonTableContainer
+import com.example.ui.components.NeonTableHeader
+import com.example.ui.components.NeonTableRow
 import com.example.ui.components.ScoreProgressBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StormCard
@@ -70,6 +77,11 @@ import com.example.ui.theme.BullEmeraldGlow
 import com.example.ui.theme.BullEmeraldSoft
 import com.example.ui.theme.MonoLargeStyle
 import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonGold
+import com.example.ui.theme.NeonMagenta
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.StormBorder
 import com.example.ui.theme.StormSurface
 import com.example.ui.theme.StormSurfaceElevated
@@ -77,6 +89,7 @@ import com.example.ui.theme.StormTextMuted
 import com.example.ui.theme.StormTextPrimary
 import com.example.ui.theme.StormTextSecondary
 import com.example.ui.theme.WarnAmber
+import com.example.ui.theme.withNeonGlow
 
 @Composable
 fun DashboardScreen(
@@ -93,25 +106,30 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Hero Header Banner (Explicitly pure analysis — NO AutoPilot!)
+        // Cyber-Carbon Neon Hero Banner (Explicitly pure analysis — NO AutoPilot!)
         item {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f)),
-                color = StormSurface
+                shape = RoundedCornerShape(22.dp),
+                border = BorderStroke(
+                    width = 1.3.dp,
+                    brush = Brush.linearGradient(
+                        listOf(NeonCyan.copy(alpha = 0.85f), NeonPurple.copy(alpha = 0.72f), NeonEmerald.copy(alpha = 0.75f))
+                    )
+                ),
+                color = Color.Transparent
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
-                            Brush.horizontalGradient(
-                                listOf(Color(0xFF0E2439), StormSurface, Color(0xFF0B2524))
+                            Brush.linearGradient(
+                                listOf(Color(0xFF0E294D), Color(0xFF18143A), Color(0xFF0A2B2C))
                             )
                         )
                         .padding(16.dp)
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(11.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -120,13 +138,13 @@ fun DashboardScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.headlineSmall,
+                                    style = MaterialTheme.typography.headlineSmall.withNeonGlow(NeonCyan, blurRadius = 20f, alpha = 0.72f),
                                     color = StormTextPrimary
                                 )
                                 Text(
                                     text = stringResource(R.string.app_subtitle),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = AccentCyan
+                                    style = MaterialTheme.typography.bodySmall.withNeonGlow(NeonCyan, blurRadius = 8f, alpha = 0.45f),
+                                    color = NeonCyan
                                 )
                             }
                             IconButton(
@@ -134,28 +152,28 @@ fun DashboardScreen(
                                 modifier = Modifier.testTag("dashboard_refresh_button")
                             ) {
                                 if (state.isGlanceLoading) {
-                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentCyan)
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = NeonCyan)
                                 } else {
-                                    Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.action_refresh), tint = AccentCyan)
+                                    Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.action_refresh), tint = NeonCyan)
                                 }
                             }
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = BullEmeraldSoft.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, BullEmerald.copy(alpha = 0.45f))
+                            shape = RoundedCornerShape(12.dp),
+                            color = BullEmeraldSoft.copy(alpha = 0.72f),
+                            border = BorderStroke(1.dp, NeonEmerald.copy(alpha = 0.60f))
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = BullEmeraldGlow, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = NeonEmerald, modifier = Modifier.size(16.dp))
                                 Text(
                                     text = stringResource(R.string.badge_no_autopilot),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = BullEmeraldGlow
+                                    style = MaterialTheme.typography.labelMedium.withNeonGlow(NeonEmerald, 8f, 0.45f),
+                                    color = NeonEmerald
                                 )
                             }
                         }
@@ -169,7 +187,7 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("dashboard_open_analyze"),
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
+                                colors = ButtonDefaults.buttonColors(containerColor = NeonCyan, contentColor = Color(0xFF040914))
                             ) {
                                 Icon(Icons.Rounded.AutoGraph, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
@@ -180,11 +198,11 @@ fun DashboardScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("dashboard_open_radar"),
-                                border = BorderStroke(1.dp, StormBorder)
+                                border = BorderStroke(1.2.dp, NeonEmerald.copy(alpha = 0.65f))
                             ) {
-                                Icon(Icons.Rounded.Radar, contentDescription = null, tint = BullEmerald, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Rounded.Radar, contentDescription = null, tint = NeonEmerald, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("رادار طوفان", color = StormTextPrimary, style = MaterialTheme.typography.labelLarge)
+                                Text("رادار طوفان", color = NeonEmerald, style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -233,7 +251,12 @@ fun DashboardScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(mt.regimeLabelFa, style = MaterialTheme.typography.titleMedium, color = mtCol, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        mt.regimeLabelFa,
+                                        style = MaterialTheme.typography.titleMedium.withNeonGlow(mtCol, 14f, 0.55f),
+                                        color = mtCol,
+                                        fontWeight = FontWeight.Bold
+                                    )
                                     Text(mt.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
                                 }
                                 DirectionPill(mt.direction, "${"%.0f".format(mt.score0To100)}/100")
@@ -278,10 +301,14 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text(a.consensus.verdict.labelFa, style = MaterialTheme.typography.titleMedium, color = vCol)
+                                Text(
+                                    a.consensus.verdict.labelFa,
+                                    style = MaterialTheme.typography.titleMedium.withNeonGlow(vCol, 14f, 0.60f),
+                                    color = vCol
+                                )
                                 Text(
                                     TechnicalBrainEngine.formatSmartPrice(a.price),
-                                    style = MonoLargeStyle,
+                                    style = MonoLargeStyle.withNeonGlow(NeonCyan, 10f, 0.40f),
                                     color = StormTextPrimary
                                 )
                             }
@@ -296,6 +323,9 @@ fun DashboardScreen(
                             MetricBadge("اطمینان", "${"%.0f".format(a.consensus.confidence0To100)}%", AccentCyan, Modifier.weight(1f))
                             MetricBadge("گیت کیفیت", "${"%.1f".format(a.genesis.qualityGateScore0To10)}/10", BullEmerald, Modifier.weight(1f))
                             MetricBadge("EV خالص", "${"%+.2f".format(a.tradePlan.evNetPct)}%", if (a.tradePlan.evNetPct > 0) BullEmerald else WarnAmber, Modifier.weight(1f))
+                        }
+                        a.forecast?.let { fc ->
+                            CompactCarbonForecastStrip(forecast = fc)
                         }
                     }
                 }
@@ -341,49 +371,58 @@ fun DashboardScreen(
                     )
                 }
             } else {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    picks.forEach { c ->
-                        StormCard(
+                NeonTableContainer(accentColor = NeonEmerald) {
+                    NeonTableHeader(
+                        columns = listOf("نماد و دلیل شکار" to 1.9f, "دسته و رتبه" to 1.0f, "امتیاز / ۲۴h" to 0.9f),
+                        accentColor = NeonEmerald
+                    )
+                    picks.forEachIndexed { idx, c ->
+                        val cCol = if (c.direction == SignalDirection.LONG) NeonEmerald else NeonMagenta
+                        NeonTableRow(
+                            index = idx,
+                            accentColor = cCol,
                             modifier = Modifier
                                 .clickable { onOpenSymbol(c.symbol) }
                                 .testTag("dashboard_pick_${c.symbol}")
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            Column(modifier = Modifier.weight(1.9f)) {
+                                Text(
+                                    c.symbol,
+                                    style = MaterialTheme.typography.titleSmall.withNeonGlow(cCol, 7f, 0.40f),
+                                    color = StormTextPrimary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    c.reasonFa,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StormTextSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Column(
+                                modifier = Modifier.weight(1.0f),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text(c.symbol, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary, fontWeight = FontWeight.Bold)
-                                        Surface(
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = if (c.huntGrade == "S") BullEmeraldSoft else AccentCyanSoft
-                                        ) {
-                                            Text(
-                                                text = "رتبه ${c.huntGrade}",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = if (c.huntGrade == "S") BullEmeraldGlow else AccentCyan,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                        DirectionPill(c.direction, c.bucket.labelFa)
-                                    }
-                                    Spacer(Modifier.height(3.dp))
-                                    Text(c.reasonFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("${"%.0f".format(c.unifiedScore)}%", style = MonoNumberStyle, color = if (c.direction == SignalDirection.LONG) BullEmerald else BearCrimson)
-                                    Text(
-                                        "${"%+.1f".format(c.change24hPct)}%",
-                                        style = MonoNumberStyle.copy(fontSize = 11.sp),
-                                        color = if (c.change24hPct >= 0) BullEmeraldGlow else BearCrimsonGlow
-                                    )
-                                }
+                                NeonColorPill(text = "رتبه ${c.huntGrade}", color = if (c.huntGrade == "S") NeonGold else NeonCyan)
+                                Text(c.bucket.labelFa, style = MaterialTheme.typography.labelSmall, color = cCol, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Column(modifier = Modifier.weight(0.9f), horizontalAlignment = Alignment.End) {
+                                Text(
+                                    "${"%.0f".format(c.unifiedScore)}%",
+                                    style = MonoNumberStyle.copy(fontSize = 13.sp).withNeonGlow(cCol, 8f, 0.50f),
+                                    color = cCol,
+                                    textAlign = TextAlign.End
+                                )
+                                Text(
+                                    "${"%+.1f".format(c.change24hPct)}%",
+                                    style = MonoNumberStyle.copy(fontSize = 10.5.sp),
+                                    color = if (c.change24hPct >= 0) NeonEmerald else BearCrimsonGlow
+                                )
                             }
                         }
+                        if (idx < picks.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
                     }
                 }
             }
@@ -510,34 +549,43 @@ private fun GlanceAssetCard(
     asset: GlanceAsset,
     onClick: () -> Unit
 ) {
-    val chgColor = if (asset.change24hPct >= 0.0) BullEmeraldGlow else BearCrimsonGlow
+    val chgColor = if (asset.change24hPct >= 0.0) NeonEmerald else NeonMagenta
     Surface(
         modifier = Modifier
-            .width(142.dp)
+            .width(146.dp)
             .clickable(onClick = onClick)
             .testTag("glance_card_${asset.key}"),
-        shape = RoundedCornerShape(14.dp),
-        color = StormSurface,
-        border = BorderStroke(1.dp, StormBorder)
+        shape = RoundedCornerShape(16.dp),
+        color = Color.Transparent,
+        border = BorderStroke(1.1.dp, chgColor.copy(alpha = 0.45f))
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(
+            modifier = Modifier
+                .background(
+                    Brush.verticalGradient(
+                        listOf(chgColor.copy(alpha = 0.12f), StormSurface.copy(alpha = 0.94f))
+                    )
+                )
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(asset.labelFa, style = MaterialTheme.typography.labelMedium, color = StormTextSecondary, maxLines = 1)
-                Text(asset.source, style = MaterialTheme.typography.labelSmall, color = AccentCyan, maxLines = 1)
+                Text(asset.source, style = MaterialTheme.typography.labelSmall, color = NeonCyan, maxLines = 1)
             }
             Text(
                 text = if (asset.isLive && asset.price > 0.0) "$${TechnicalBrainEngine.formatSmartPrice(asset.price)}" else "آفلاین",
-                style = MonoNumberStyle.copy(fontSize = 15.sp),
+                style = MonoNumberStyle.copy(fontSize = 15.sp).withNeonGlow(NeonCyan, 7f, 0.32f),
                 color = StormTextPrimary,
                 maxLines = 1
             )
             Text(
                 text = if (asset.isLive) "${"%+.2f".format(asset.change24hPct)}%" else "---",
-                style = MonoNumberStyle.copy(fontSize = 12.sp),
+                style = MonoNumberStyle.copy(fontSize = 12.sp).withNeonGlow(chgColor, 8f, 0.50f),
                 color = chgColor
             )
         }

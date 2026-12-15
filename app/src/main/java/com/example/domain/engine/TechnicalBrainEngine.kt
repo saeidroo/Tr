@@ -5,6 +5,7 @@ import com.example.domain.model.BacktestTrade
 import com.example.domain.model.Candle
 import com.example.domain.model.FairValueGap
 import com.example.domain.model.FutureProjectionPoint
+import com.example.domain.model.MasterMarketForecast
 import com.example.domain.model.OrderBlock
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.SubEngineResult
@@ -328,8 +329,63 @@ object TechnicalBrainEngine {
             else -> IndicatorMath.clamp((distToResAtr - distToSupAtr) * 0.09, -0.35, 0.35)
         }
 
-        // --- 14. Ichimoku Kinko Hyo ---
-        val ichiSigned = computeIchimokuSignal(closedBars)
+        // --- 14. Full 8-Factor Goichi Hosoda Ichimoku Kinko Hyo ---
+        val (ichiSigned, ichimokuSnap) = PriceActionIchimokuAnalyzer.analyzeIchimoku(closedBars, atr14)
+
+        // --- Institutional Pure Price Action (Patterns, S/R Flip, BOS vs Fakeout, EQH/EQL, ER/CHOP) ---
+        val priceActionSnap = PriceActionIchimokuAnalyzer.analyzePriceAction(
+            bars = closedBars,
+            pivots = pivots,
+            support = support,
+            resistance = resistance,
+            ema20 = ema20,
+            kijun = ichimokuSnap.kijun,
+            atr14 = atr14,
+            rvol = rvol,
+            dowSigned = dowSigned
+        )
+
+        // Blend Pure Price Action structure confirmation & fakeout damping into Engine #1 (Dow + Price Action Structure)
+        val fakeoutDamp = when {
+            priceActionSnap.fakeoutWarningFa.contains("صعودی") && dowSigned > 0.0 -> -0.24
+            priceActionSnap.fakeoutWarningFa.contains("نزولی") && dowSigned < 0.0 -> 0.24
+            else -> 0.0
+        }
+        val bodyBosBonus = when {
+            priceActionSnap.bosBodyConfirmed && dowSigned > 0.0 -> 0.12
+            priceActionSnap.bosBodyConfirmed && dowSigned < 0.0 -> -0.12
+            else -> 0.0
+        }
+        val dowPaSigned = IndicatorMath.clamp(
+            dowSigned * 0.72 + priceActionSnap.patternStrength * 0.24 + bodyBosBonus + fakeoutDamp,
+            -0.96,
+            0.96
+        )
+        val dowDetailFa = buildString {
+            append(bosChochFa)
+            if (priceActionSnap.patternDirection != SignalDirection.NEUTRAL) {
+                append(" · ${priceActionSnap.patternNameFa}")
+            }
+            if (priceActionSnap.bosBodyConfirmed) append(" · BOS با بدنه")
+            if (priceActionSnap.fakeoutWarningFa.isNotBlank()) append(" · هشدار فیک‌اوت")
+        }
+
+        // Enhance Engine #13 (Structural S/R Zones) with Multi-Touch & S/R Flip awareness
+        val flipBoost = when {
+            priceActionSnap.srFlipZoneFa.contains("Bullish S/R Flip") -> 0.24
+            priceActionSnap.srFlipZoneFa.contains("Bearish S/R Flip") -> -0.24
+            else -> 0.0
+        }
+        val touchBonus = when {
+            srSigned > 0.15 && priceActionSnap.supportTouches >= 2 -> 0.08
+            srSigned < -0.15 && priceActionSnap.resistanceTouches >= 2 -> -0.08
+            else -> 0.0
+        }
+        val srEnhancedSigned = IndicatorMath.clamp(srSigned * 0.85 + flipBoost + touchBonus, -0.95, 0.95)
+        val srDetailFa = buildString {
+            append("حمایت ${formatSmartPrice(support)} (${priceActionSnap.supportTouches} برخورد) | مقاومت ${formatSmartPrice(resistance)} (${priceActionSnap.resistanceTouches} برخورد)")
+            if (flipBoost != 0.0) append(" · S/R Flip")
+        }
 
         // --- 15. ADX / DMI Trend Regime ---
         val diDiff = (plusDi - minusDi) / max(plusDi + minusDi, 1.0)
@@ -352,7 +408,7 @@ object TechnicalBrainEngine {
 
         // STRICTLY 16 ENGINES (no 17th engine added!)
         val engines = listOf(
-            makeEngine("dow_structure_bos_choch", "ساختار داو (BOS / CHoCH)", "ساختار", dowSigned, 1.35, bosChochFa),
+            makeEngine("dow_structure_bos_choch", "ساختار داو و پرایس‌اکشن (BOS / PA)", "ساختار", dowPaSigned, 1.45, dowDetailFa),
             makeEngine("smc_order_blocks", "اردربلاک‌های اسمارت‌مانی", "SMC", obSigned, 1.05, "OB صعودی: ${orderBlocks.count { it.isBullish && !it.mitigated }} | نزولی: ${orderBlocks.count { !it.isBullish && !it.mitigated }}"),
             makeEngine("smc_fvg_imbalance", "گپ ارزش منصفانه (FVG)", "SMC", fvgSigned, 0.85, "FVG باز صعودی: $unmitBullFvgs | نزولی: $unmitBearFvgs"),
             makeEngine("smc_liquidity_sweeps", "جاروی نقدینگی (Liquidity Sweep)", "SMC", sweepSigned, 1.00, sweepDetail),
@@ -364,8 +420,8 @@ object TechnicalBrainEngine {
             makeEngine("macd_impulse_accel", "شتاب و ایمپالس MACD", "مومنتوم", macdSigned, 1.10, "Hist=${"%.4f".format(macdHist)}"),
             makeEngine("orderflow_delta_volume", "جریان سفارش، دلتا و CMF/MFI", "حجم", orderflowSigned, 1.25, "CMF=${"%.2f".format(cmf20)} | Delta=${"%+.2f".format(intrabarDelta)} | RVOL=${"%.2f".format(rvol)}x"),
             makeEngine("volatility_keltner_squeeze", "فشردگی و انفجار TTM Squeeze", "نوسان", squeezeSigned, 0.95, if (squeezeRelease) "رهاسازی اسکوئیز فعال!" else if (squeezeNow) "فشردگی ${squeezeDuration} کندلی فعال" else "نوسان عادی (BBW=${"%.1f".format(bbWidthPct)}%)"),
-            makeEngine("sr_structural_zones", "نواحی حمایت و مقاومت", "ساختار", srSigned, 1.05, "حمایت ${formatSmartPrice(support)} | مقاومت ${formatSmartPrice(resistance)}"),
-            makeEngine("ichimoku_kinko_hyo", "ابر ایچیموکو (Kinko Hyo)", "روند", ichiSigned, 1.15, if (ichiSigned > 0.25) "بالای ابر کومو صعودی" else if (ichiSigned < -0.25) "زیر ابر کومو نزولی" else "داخل ابر کومو (خنثی)"),
+            makeEngine("sr_structural_zones", "نواحی حمایت/مقاومت و S/R Flip", "ساختار", srEnhancedSigned, 1.15, srDetailFa),
+            makeEngine("ichimoku_kinko_hyo", "ایچیموکو کینکو هیو (۸ فاکتوره)", "روند", ichiSigned, 1.30, ichimokuSnap.summaryFa),
             makeEngine("adx_dmi_regime", "قدرت روند ADX / DMI", "روند", adxSigned, 1.15, "ADX=${"%.1f".format(adx14)} | +DI=${"%.1f".format(plusDi)} | -DI=${"%.1f".format(minusDi)}"),
             makeEngine("vwap_auction_confluence", "حراج نهادی VWAP", "حجم", vwapSigned, 1.10, "VWAP: ${formatSmartPrice(vwap)} (${"%+.2f".format(vwapDistAtr)} ATR)")
         )
@@ -440,6 +496,124 @@ object TechnicalBrainEngine {
             else -> 1.0
         }
 
+        // Trade-Grade Calibration Guards (Full San-Yaku Ichimoku + Al Brooks Candle Close + Donchian Frontier + Scale-Invariant PPO + Zero-Lookahead Analog)
+        var tradeGradeFactor = 1.0
+        val lastBarClosePos = ((last.close - last.low) / last.range).coerceIn(0.0, 1.0)
+        val ret3Atr = if (n >= 4) (price - closedBars[n - 4].close) / atr14 else 0.0
+        val ema12Series = IndicatorMath.ema(closes, 12)
+        val ema26Series = IndicatorMath.ema(closes, 26)
+        val ppoSeries = List(n) { i ->
+            val denom = ema26Series[i].coerceAtLeast(1e-9)
+            ((ema12Series[i] - denom) / denom) * 100.0
+        }
+        val ppoSignalSeries = IndicatorMath.ema(ppoSeries, 9)
+        val ppoLine = ppoSeries.last()
+        val ppoHist = ppoLine - ppoSignalSeries.last()
+        val analogSnap = MasterMarketForecastEngine.matchHistoricalAnalogs(closedBars, atr14)
+
+        val bosConfirmed = priceActionSnap.bosBodyConfirmed
+        val dirClosePos = if (avgSigned >= 0.0) lastBarClosePos else 1.0 - lastBarClosePos
+        val distToBoundaryAtr = if (avgSigned >= 0.0) (resistance - price) / atr14 else (price - support) / atr14
+        val signedEma20DistAtr = ((price - ema20) / atr14) * (if (avgSigned >= 0.0) 1.0 else -1.0)
+        val signedKijunDistAtr = ichimokuSnap.kijunDistAtr * (if (avgSigned >= 0.0) 1.0 else -1.0)
+        val signedRet3Atr = if (avgSigned >= 0.0) ret3Atr else -ret3Atr
+        val dirRsi = if (avgSigned >= 0.0) rsi14 else 100.0 - rsi14
+        val ppoOpposes = (avgSigned > 0.0 && (ppoLine <= 0.0 || ppoHist < -0.18)) ||
+            (avgSigned < 0.0 && (ppoLine >= 0.0 || ppoHist > 0.18))
+        val futureKumoOpposes = (avgSigned > 0.0 && !ichimokuSnap.futureCloudBullish) ||
+            (avgSigned < 0.0 && ichimokuSnap.futureCloudBullish)
+        val analogOpposes = analogSnap.matchedCount >= 5 && (
+            (avgSigned > 0.0 && analogSnap.bullishWinRatePct < 35) ||
+                (avgSigned < 0.0 && analogSnap.bullishWinRatePct > 65)
+            )
+        val cmfOpposes = (avgSigned > 0.0 && cmf20 < -0.05) || (avgSigned < 0.0 && cmf20 > 0.05)
+        val tkOpposes = (avgSigned > 0.0 && ichimokuSnap.tenkan <= ichimokuSnap.kijun) ||
+            (avgSigned < 0.0 && ichimokuSnap.tenkan >= ichimokuSnap.kijun)
+        // Wilder ADX Exhaustion & Keltner Climax Guards (blocks late-cycle snapback unless in smooth high-ER runaway trend)
+        val adxExhausted = adx14 > 36.0 && priceActionSnap.efficiencyRatio < 0.62
+        val climaxOverextended = (signedEma20DistAtr > 2.45 && priceActionSnap.efficiencyRatio < 0.60)
+
+        if (ichimokuSnap.priceVsCloud == "INSIDE") {
+            tradeGradeFactor *= 0.65 // Dead chop inside Kumo — prevent false trade conviction
+        }
+        if (priceActionSnap.efficiencyRatio < 0.32) {
+            tradeGradeFactor *= 0.64 // Low Kaufman trend efficiency (multi-cycle zig-zag noise regime)
+        }
+        if (priceActionSnap.choppinessIndex > 49.0) {
+            tradeGradeFactor *= 0.66 // Multi-week sideways chop regime where breakouts mean-revert
+        }
+        if (adx14 < 20.0) {
+            tradeGradeFactor *= 0.72 // Weak trend strength lacks multi-bar follow-through
+        }
+        if (adxExhausted) {
+            tradeGradeFactor *= 0.70 // Wilder ADX exhaustion zone (>36 without smooth ER) — high mean-reversion snapback risk
+        }
+        if (!ichimokuSnap.chikouOpenSpace) {
+            tradeGradeFactor *= 0.72 // Hosoda Chikou-blocked congestion penalty
+        }
+        val stOpposes = (avgSigned > 0.0 && supertrendDir < 0) || (avgSigned < 0.0 && supertrendDir > 0)
+        if (stOpposes) {
+            tradeGradeFactor *= 0.72 // Counter-SuperTrend volatility floor penalty
+        }
+        if (tkOpposes) {
+            tradeGradeFactor *= 0.80 // Hosoda San-Yaku #3 TK misalignment penalty
+        }
+        if (futureKumoOpposes) {
+            tradeGradeFactor *= 0.94 // Mild soft weight only (avoids 52-bar lagging Catch-22 on fresh breakouts)
+        }
+        if (ppoOpposes) {
+            tradeGradeFactor *= 0.72 // Scale-invariant PPO trend/histogram rolling over against direction
+        }
+        if (analogOpposes) {
+            tradeGradeFactor *= 0.74 // Strong statistical analog conflict (>=5 matches, <35% win rate)
+        }
+        if (dirRsi < 53.0) {
+            tradeGradeFactor *= 0.76 // Cardwell RSI regime: weak range momentum lacks follow-through
+        }
+        if (signedRet3Atr < 0.25) {
+            tradeGradeFactor *= 0.76 // Stalled/fading move without active 3-bar breakout expansion
+        }
+        if (signedEma20DistAtr < 0.55) {
+            tradeGradeFactor *= 0.80 // Price still hugging EMA20 mean-reversion magnet
+        }
+        if (signedKijunDistAtr < 0.40) {
+            tradeGradeFactor *= 0.84 // Price hovering on Kijun equilibrium magnet
+        }
+        if (dirClosePos < 0.45) {
+            tradeGradeFactor *= 0.74 // Al Brooks trigger-bar opposing close rejection guard
+        }
+        if (distToBoundaryAtr > 0.70) {
+            tradeGradeFactor *= 0.74 // Mid-range no-edge zone (far from active Donchian breakout/breakdown frontier)
+        }
+        val fakeoutOpposesSignal = (priceActionSnap.fakeoutWarningFa.contains("صعودی") && avgSigned > 0.0) ||
+            (priceActionSnap.fakeoutWarningFa.contains("نزولی") && avgSigned < 0.0)
+        if (fakeoutOpposesSignal) {
+            tradeGradeFactor *= 0.78 // Wick fakeout trap opposing raw signal
+        }
+        // True Blow-Off / Keltner Climax Guard: dampen overextended spikes (>2.45 ATR) unless smooth high-ER runaway trend
+        val opposingPaPattern = (avgSigned > 0.0 && priceActionSnap.patternDirection == SignalDirection.SHORT && priceActionSnap.patternStrength <= -0.45) ||
+            (avgSigned < 0.0 && priceActionSnap.patternDirection == SignalDirection.LONG && priceActionSnap.patternStrength >= 0.45)
+        if (climaxOverextended ||
+            ((signedEma20DistAtr > 2.20 || signedKijunDistAtr > 3.20) && (opposingPaPattern || ichimokuSnap.flatKijunMagnet))
+        ) {
+            tradeGradeFactor *= 0.76
+        } else if (ichimokuSnap.flatKijunMagnet && signedKijunDistAtr > 2.85) {
+            tradeGradeFactor *= 0.88
+        }
+        // Clean Institutional Alignment Boost (San-Yaku + Sweet-Spot Wilder Trend + Active Expansion + Donchian Frontier)
+        val paIchiConfluence = (ichiSigned >= 0.35 && priceActionSnap.score0To10 >= 6.5 && avgSigned > 0.0) ||
+            (ichiSigned <= -0.35 && priceActionSnap.score0To10 <= 3.5 && avgSigned < 0.0)
+        if (paIchiConfluence && ichimokuSnap.chikouOpenSpace && !stOpposes && !tkOpposes && !ppoOpposes && !analogOpposes &&
+            adx14 >= 20.0 && !adxExhausted && !climaxOverextended &&
+            priceActionSnap.efficiencyRatio >= 0.35 && priceActionSnap.choppinessIndex <= 47.0 &&
+            dirClosePos >= 0.50 && distToBoundaryAtr <= 0.60 && signedRet3Atr >= 0.40 && signedEma20DistAtr >= 0.65
+        ) {
+            tradeGradeFactor *= 1.10
+        }
+        if (bosConfirmed && ichimokuSnap.chikouOpenSpace && !stOpposes && !analogOpposes && !adxExhausted) {
+            tradeGradeFactor *= 1.06
+        }
+
         // Continuous magnitude-aware + count-based contradiction penalty
         val minOpp = min(bullCount, bearCount)
         val countConflict = if (minOpp >= 4) ((minOpp - 3) * 0.05).coerceAtMost(0.24) else 0.0
@@ -448,21 +622,46 @@ object TechnicalBrainEngine {
         val powerConflict = if (powerConflictRatio > 0.28) ((powerConflictRatio - 0.28) * 0.55).coerceAtMost(0.16) else 0.0
         val contradictionPenalty = (countConflict + powerConflict).coerceAtMost(0.32)
 
-        val adjustedSigned = IndicatorMath.clamp(avgSigned * pillarFactor * (1.0 - contradictionPenalty), -1.0, 1.0)
+        val adjustedSigned = IndicatorMath.clamp(
+            avgSigned * pillarFactor * tradeGradeFactor * (1.0 - contradictionPenalty),
+            -1.0,
+            1.0
+        )
 
         val score10 = IndicatorMath.clamp(5.0 + adjustedSigned * 4.8, 0.2, 9.8)
         val score100 = score10 * 10.0
 
+        val techCleanRegime = priceActionSnap.efficiencyRatio >= 0.32 &&
+            priceActionSnap.choppinessIndex <= 49.0 &&
+            adx14 >= 20.0 &&
+            !adxExhausted &&
+            !climaxOverextended &&
+            ichimokuSnap.priceVsCloud != "INSIDE" &&
+            ichimokuSnap.chikouOpenSpace &&
+            !stOpposes &&
+            !tkOpposes &&
+            (!cmfOpposes || bosConfirmed) &&
+            !ppoOpposes &&
+            !analogOpposes &&
+            dirRsi >= 53.0 &&
+            signedRet3Atr >= 0.25 &&
+            signedEma20DistAtr >= 0.55 &&
+            signedKijunDistAtr >= 0.40 &&
+            distToBoundaryAtr <= 0.70 &&
+            dirClosePos >= 0.45 &&
+            !fakeoutOpposesSignal
+
         val direction = when {
-            adjustedSigned >= 0.14 && bullCount >= bearCount + 2 -> SignalDirection.LONG
-            adjustedSigned <= -0.14 && bearCount >= bullCount + 2 -> SignalDirection.SHORT
+            techCleanRegime && adjustedSigned >= 0.14 && bullCount >= bearCount + 2 -> SignalDirection.LONG
+            techCleanRegime && adjustedSigned <= -0.14 && bearCount >= bullCount + 2 -> SignalDirection.SHORT
             else -> SignalDirection.NEUTRAL
         }
 
         val agreement = max(bullCount, bearCount).toDouble() / engines.size.toDouble()
         val powerDominance = abs(bullPower - bearPower) / totalPower
         val confidence = IndicatorMath.clamp(
-            (agreement * 0.45 + powerDominance * 0.25 + abs(adjustedSigned) * 0.30 - contradictionPenalty * 0.45) * 100.0,
+            (agreement * 0.45 + powerDominance * 0.25 + abs(adjustedSigned) * 0.30 - contradictionPenalty * 0.45) * 100.0 *
+                (if (ichimokuSnap.priceVsCloud == "INSIDE" && priceActionSnap.choppinessIndex > 60.0) 0.85 else 1.0),
             15.0,
             96.0
         )
@@ -512,19 +711,28 @@ object TechnicalBrainEngine {
             bearCount = bearCount,
             neutralCount = neutralCount,
             contradictionPenalty = contradictionPenalty,
-            pillarScores = pillarScores
+            pillarScores = pillarScores,
+            ichimoku = ichimokuSnap,
+            priceAction = priceActionSnap,
+            lastBarClosePos = lastBarClosePos,
+            ret3Atr = ret3Atr,
+            ppoLine = ppoLine,
+            ppoHist = ppoHist,
+            analog = analogSnap
         )
     }
 
     /**
      * Builds a 12-step dashed Future Price Trajectory aligned with the 3-Brain consensus,
-     * ATR volatility envelope, EMA20/S&R pullback retest dynamics, and TradePlan targets.
+     * Carbon Master Forecast (expectedPrice12 + liquidity magnets + bull/bear skew),
+     * ATR volatility envelope, EMA20/Kijun/S&R pullback retest dynamics, and TradePlan targets.
      */
     fun buildFutureProjection(
         tech: TechnicalBrainResult,
         consensus: UnifiedConsensus,
         plan: TradePlan,
-        steps: Int = 12
+        steps: Int = 12,
+        forecast: MasterMarketForecast? = null
     ): List<FutureProjectionPoint> {
         val lastPrice = tech.lastClose.coerceAtLeast(1e-9)
         val atr = tech.atr14.coerceAtLeast(lastPrice * 0.002)
@@ -534,45 +742,61 @@ object TechnicalBrainEngine {
         val edgeStrength = IndicatorMath.clamp(abs(consensus.unifiedScore0To100 - 50.0) / 35.0, 0.15, 1.0)
         val confScale = IndicatorMath.clamp(consensus.confidence0To100 / 85.0, 0.55, 1.10)
         val adxBoost = IndicatorMath.clamp(tech.adx14 / 35.0, 0.40, 1.15)
+        val probSkew = if (forecast != null) {
+            IndicatorMath.clamp((forecast.bullProbPct - forecast.bearProbPct) / 100.0, -0.80, 0.80)
+        } else 0.0
 
         for (step in 1..steps) {
             val t = step.toDouble() / steps.toDouble()
             val bandWidth = atr * (0.38 / confScale.coerceAtLeast(0.6)) * sqrt(step.toDouble())
-            val center = when (consensus.direction) {
+            val baseCenter = when (consensus.direction) {
                 SignalDirection.LONG -> {
-                    val target = if (plan.tp1 > lastPrice) {
+                    val planTarget = if (plan.tp1 > lastPrice) {
                         val reachFactor = IndicatorMath.clamp(0.60 + 0.40 * edgeStrength * confScale, 0.55, 1.08)
                         lastPrice + (plan.tp1 - lastPrice) * reachFactor
                     } else {
                         lastPrice + atr * (1.8 + 1.3 * edgeStrength)
                     }
-                    // Model realistic pullback toward EMA20/Support on steps 1..4 if currently extended
-                    val pullAnchor = max(tech.ema20, tech.support)
+                    val blendedTarget = if (forecast != null && forecast.expectedPrice12 > lastPrice) {
+                        val magnetTarget = if (forecast.upperMagnetPrice > lastPrice) forecast.upperMagnetPrice else planTarget
+                        planTarget * 0.50 + forecast.expectedPrice12 * 0.35 + magnetTarget * 0.15
+                    } else planTarget
+                    // Model realistic pullback toward EMA20/Kijun/Support on steps 1..4 if currently extended
+                    val pullAnchor = max(tech.ema20, max(tech.support, tech.ichimoku.kijun.takeIf { it > 0.0 && it < lastPrice } ?: tech.support))
                     val stretchAtr = ((lastPrice - pullAnchor) / atr).coerceIn(0.0, 2.2)
                     val retestDip = -atr * 0.28 * stretchAtr * sin(t * PI) * (1.0 - t)
                     val ease = t * (0.72 + 0.28 * t) * adxBoost.coerceIn(0.85, 1.10)
-                    (lastPrice + (target - lastPrice) * ease.coerceAtMost(1.12) + retestDip)
+                    (lastPrice + (blendedTarget - lastPrice) * ease.coerceAtMost(1.12) + retestDip)
                         .coerceAtLeast(lastPrice * 0.5)
                 }
                 SignalDirection.SHORT -> {
-                    val target = if (plan.tp1 < lastPrice && plan.tp1 > 0.0) {
+                    val planTarget = if (plan.tp1 < lastPrice && plan.tp1 > 0.0) {
                         val reachFactor = IndicatorMath.clamp(0.60 + 0.40 * edgeStrength * confScale, 0.55, 1.08)
                         lastPrice - (lastPrice - plan.tp1) * reachFactor
                     } else {
                         lastPrice - atr * (1.8 + 1.3 * edgeStrength)
                     }
-                    val bounceAnchor = min(tech.ema20, tech.resistance)
+                    val blendedTarget = if (forecast != null && forecast.expectedPrice12 < lastPrice && forecast.expectedPrice12 > 0.0) {
+                        val magnetTarget = if (forecast.lowerMagnetPrice in (lastPrice * 0.3)..lastPrice) forecast.lowerMagnetPrice else planTarget
+                        planTarget * 0.50 + forecast.expectedPrice12 * 0.35 + magnetTarget * 0.15
+                    } else planTarget
+                    val bounceAnchor = min(tech.ema20, min(tech.resistance, tech.ichimoku.kijun.takeIf { it > lastPrice } ?: tech.resistance))
                     val stretchAtr = ((bounceAnchor - lastPrice) / atr).coerceIn(0.0, 2.2)
                     val retestBounce = atr * 0.28 * stretchAtr * sin(t * PI) * (1.0 - t)
                     val ease = t * (0.72 + 0.28 * t) * adxBoost.coerceIn(0.85, 1.10)
-                    (lastPrice - (lastPrice - target) * ease.coerceAtMost(1.12) + retestBounce)
+                    (lastPrice - (lastPrice - blendedTarget) * ease.coerceAtMost(1.12) + retestBounce)
                         .coerceAtLeast(lastPrice * 0.1)
                 }
                 SignalDirection.NEUTRAL -> {
-                    val anchor = (tech.ema20 + tech.poc) * 0.5
-                    val amp = atr * 0.62
-                    val drift = (anchor - lastPrice) * (t * 0.55)
-                    val raw = lastPrice + drift + sin(t * 2.5 * PI) * amp * (1.0 - 0.25 * t)
+                    val kijunRef = tech.ichimoku.kijun.takeIf { it > 0.0 } ?: tech.ema20
+                    val anchor = (tech.ema20 + tech.poc + kijunRef) / 3.0
+                    val amp = atr * 0.56
+                    val forecastDrift = if (forecast != null && forecast.expectedPrice12 > 0.0) {
+                        (forecast.expectedPrice12 - lastPrice) * (t * 0.65)
+                    } else {
+                        (anchor - lastPrice) * (t * 0.55) + atr * probSkew * t * 0.85
+                    }
+                    val raw = lastPrice + forecastDrift + sin(t * 2.5 * PI) * amp * (1.0 - 0.28 * t)
                     raw.coerceIn(
                         min(lastPrice * 0.85, tech.support - atr * 0.35),
                         max(lastPrice * 1.15, tech.resistance + atr * 0.35)
@@ -582,9 +806,9 @@ object TechnicalBrainEngine {
             points.add(
                 FutureProjectionPoint(
                     stepIndex = step,
-                    price = center,
-                    upperBand = center + bandWidth,
-                    lowerBand = (center - bandWidth).coerceAtLeast(1e-9)
+                    price = baseCenter,
+                    upperBand = baseCenter + bandWidth,
+                    lowerBand = (baseCenter - bandWidth).coerceAtLeast(1e-9)
                 )
             )
         }
@@ -947,41 +1171,7 @@ object TechnicalBrainEngine {
         }
     }
 
-    private fun computeIchimokuSignal(bars: List<Candle>): Double {
-        if (bars.size < 55) return 0.0
-        fun midRange(len: Int, endExclusive: Int): Double {
-            val s = max(0, endExclusive - len)
-            var hi = Double.NEGATIVE_INFINITY
-            var lo = Double.POSITIVE_INFINITY
-            for (i in s until endExclusive) {
-                if (bars[i].high > hi) hi = bars[i].high
-                if (bars[i].low < lo) lo = bars[i].low
-            }
-            return (hi + lo) * 0.5
-        }
-        val n = bars.size
-        val price = bars.last().close
-        val tenkan = midRange(9, n)
-        val kijun = midRange(26, n)
-        val cloudIdx = max(26, n - 26)
-        val spanA = (midRange(9, cloudIdx) + midRange(26, cloudIdx)) * 0.5
-        val spanB = midRange(52, cloudIdx)
-        val cloudTop = max(spanA, spanB)
-        val cloudBot = min(spanA, spanB)
-
-        var score = 0.0
-        score += when {
-            price > cloudTop -> 0.45
-            price < cloudBot -> -0.45
-            else -> 0.0
-        }
-        score += if (tenkan > kijun) 0.25 else -0.25
-        score += if (spanA > spanB) 0.15 else -0.15
-        if (n > 27) {
-            score += if (price > bars[n - 27].close) 0.15 else -0.15
-        }
-        return IndicatorMath.clamp(score, -1.0, 1.0)
-    }
+    // Ichimoku Kinko Hyo calculation delegated to PriceActionIchimokuAnalyzer.analyzeIchimoku()
 
     fun formatSmartPrice(p: Double): String {
         val a = abs(p)

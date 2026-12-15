@@ -5,6 +5,7 @@ import com.example.domain.engine.Genesis64Engine
 import com.example.domain.engine.HistoricalBrainEngine
 import com.example.domain.engine.IndicatorMath
 import com.example.domain.engine.MarketTrendEngine
+import com.example.domain.engine.MasterMarketForecastEngine
 import com.example.domain.engine.RadarLearningEngine
 import com.example.domain.engine.StormRadarEngine
 import com.example.domain.engine.TechnicalBrainEngine
@@ -373,5 +374,61 @@ class StormSignalEnginesTest {
         val l46Outperform = genesisOutperform.lessons.first { it.id == 46 }.score0To10
         val l46Same = genesisSameAsBtc.lessons.first { it.id == 46 }.score0To10
         assertTrue("Lesson 46 should score higher when alt outperforms BTC ($l46Outperform vs $l46Same)", l46Outperform > l46Same + 0.5)
+    }
+
+    @Test
+    fun carbonForecastAndPriceActionAndIchimokuAreAccurateAndTradeGrade() {
+        val bullBars = generateTrendBars(180, 100.0, +0.0065)
+        val bearBars = generateTrendBars(180, 100.0, -0.0065)
+
+        val bullTech = TechnicalBrainEngine.analyze(bullBars)
+        val bearTech = TechnicalBrainEngine.analyze(bearBars)
+
+        // Strictly 16 engines preserved!
+        assertEquals(16, bullTech.engines.size)
+        assertEquals(16, bearTech.engines.size)
+
+        // Full 8-Factor Ichimoku Kinko Hyo validation
+        assertEquals("ABOVE", bullTech.ichimoku.priceVsCloud)
+        assertEquals("BELOW", bearTech.ichimoku.priceVsCloud)
+        assertTrue("Bull Ichimoku score > 6.5 (got ${bullTech.ichimoku.score0To10})", bullTech.ichimoku.score0To10 > 6.5)
+        assertTrue("Bear Ichimoku score < 3.5 (got ${bearTech.ichimoku.score0To10})", bearTech.ichimoku.score0To10 < 3.5)
+        assertEquals(bullBars.size, bullTech.ichimoku.spanASeries.size)
+        assertEquals(bullBars.size, bullTech.ichimoku.kijunSeries.size)
+
+        // Pure Price Action + ER + CHOP bounds
+        assertTrue("Efficiency ratio must be in [0..1]", bullTech.priceAction.efficiencyRatio in 0.0..1.0)
+        assertTrue("Choppiness index must be in [0..100]", bullTech.priceAction.choppinessIndex in 0.0..100.0)
+        assertTrue("Bull Price Action score > Bear Price Action score", bullTech.priceAction.score0To10 > bearTech.priceAction.score0To10)
+
+        // Carbon Master Market Forecast validation on Bull & Bear markets
+        val histModel = HistoricalBrainEngine.defaultModelState()
+        val bullMtf = listOf("15m", "1h", "4h", "1d").map { TimeframeAlignment(it, SignalDirection.LONG, 0.85, "صعودی", 64.0, 29.0, true) }
+        val bearMtf = listOf("15m", "1h", "4h", "1d").map { TimeframeAlignment(it, SignalDirection.SHORT, 0.85, "نزولی", 36.0, 29.0, true) }
+
+        val bullGenesis = Genesis64Engine.evaluate(bullBars, bullTech, healthyContract(bullBars.size), bullMtf, neutralNews(), bullBars)
+        val bullHist = HistoricalBrainEngine.evaluate(bullBars, histModel, bullBars)
+        val (bullCons, bullPlan) = TriBrainConsensusEngine.buildConsensusAndPlan(bullTech, bullGenesis, bullHist, bullMtf, neutralNews())
+        val bullForecast = MasterMarketForecastEngine.forecast(bullBars, bullTech, bullGenesis, bullHist, bullCons, bullPlan, bullMtf)
+
+        val bearGenesis = Genesis64Engine.evaluate(bearBars, bearTech, healthyContract(bearBars.size), bearMtf, neutralNews(), bearBars)
+        val bearHist = HistoricalBrainEngine.evaluate(bearBars, histModel, bearBars)
+        val (bearCons, bearPlan) = TriBrainConsensusEngine.buildConsensusAndPlan(bearTech, bearGenesis, bearHist, bearMtf, neutralNews())
+        val bearForecast = MasterMarketForecastEngine.forecast(bearBars, bearTech, bearGenesis, bearHist, bearCons, bearPlan, bearMtf)
+
+        assertEquals(100, bullForecast.bullProbPct + bullForecast.sidewaysProbPct + bullForecast.bearProbPct)
+        assertEquals(100, bearForecast.bullProbPct + bearForecast.sidewaysProbPct + bearForecast.bearProbPct)
+        assertEquals(3, bullForecast.scenarios.size)
+        assertEquals(listOf("BULL", "BASE", "BEAR"), bullForecast.scenarios.map { it.id })
+        assertTrue("Bull forecast must favor LONG (${bullForecast.bullProbPct}% vs ${bullForecast.bearProbPct}%)", bullForecast.bullProbPct > bullForecast.bearProbPct + 20)
+        assertTrue("Bear forecast must favor SHORT (${bearForecast.bearProbPct}% vs ${bearForecast.bullProbPct}%)", bearForecast.bearProbPct > bearForecast.bullProbPct + 20)
+        assertTrue("k-NN analogs should match on 180 bars", bullForecast.analog.matchedCount >= 3)
+        assertTrue("Upper magnet must be above price", bullForecast.upperMagnetPrice > bullTech.lastClose)
+        assertTrue("Lower magnet must be below price", bullForecast.lowerMagnetPrice < bullTech.lastClose)
+
+        // Forecast-aware dashed future projection stays finite and aligned
+        val proj = TechnicalBrainEngine.buildFutureProjection(bullTech, bullCons, bullPlan, 12, bullForecast)
+        assertEquals(13, proj.size)
+        assertTrue("Bull future projection endpoint should be above last price", proj.last().price > bullTech.lastClose)
     }
 }

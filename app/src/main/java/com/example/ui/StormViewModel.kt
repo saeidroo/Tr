@@ -15,6 +15,7 @@ import com.example.data.network.MarketDataRepository
 import com.example.domain.engine.Genesis64Engine
 import com.example.domain.engine.HistoricalBrainEngine
 import com.example.domain.engine.MarketTrendEngine
+import com.example.domain.engine.MasterMarketForecastEngine
 import com.example.domain.engine.RadarLearningEngine
 import com.example.domain.engine.StormRadarEngine
 import com.example.domain.engine.TechnicalBrainEngine
@@ -339,12 +340,25 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             btcBars = btcBars
                         )
 
+                        val currentMarketTrend = _uiState.value.marketTrend
                         val (consensus, tradePlan) = TriBrainConsensusEngine.buildConsensusAndPlan(
                             tech = tech,
                             genesis = genesis,
                             historical = historical,
                             mtfAlignments = mtfAlignments,
-                            news = news
+                            news = news,
+                            marketTrend = currentMarketTrend
+                        )
+
+                        val forecast = MasterMarketForecastEngine.forecast(
+                            closedBars = closed,
+                            tech = tech,
+                            genesis = genesis,
+                            historical = historical,
+                            consensus = consensus,
+                            plan = tradePlan,
+                            mtfAlignments = mtfAlignments,
+                            marketTrend = currentMarketTrend
                         )
 
                         val backtest = TechnicalBrainEngine.runWalkForwardBacktest(closed)
@@ -374,7 +388,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             mtfAlignments = mtfAlignments,
                             backtest = backtest,
                             news = news,
-                            analyzedAtMs = System.currentTimeMillis()
+                            analyzedAtMs = System.currentTimeMillis(),
+                            forecast = forecast
                         )
 
                         dao.insertSignalHistory(

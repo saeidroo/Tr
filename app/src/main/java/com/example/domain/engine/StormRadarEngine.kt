@@ -109,6 +109,236 @@ class StormRadarEngine(
             quoteVolume24h >= 25_000_000.0 -> "MID"
             else -> "SMALL"
         }
+
+        /**
+         * Pure, deterministic Early-Move Radar candidate evaluator (V7.5 Institutional Precision).
+         * Shared by live scanning AND walk-forward historical benchmarking so zero divergence exists.
+         */
+        fun evaluateCandidate(
+            ticker: MarketTicker,
+            closed: List<com.example.domain.model.Candle>,
+            btcClosed: List<com.example.domain.model.Candle>?,
+            radarModel: RadarModelState,
+            histModel: HistoricalModelState,
+            interval: String,
+            source: String,
+            marketTrend: MarketTrendPulse? = null,
+            btcTrend: Double = 0.0,
+            btcRet6Pct: Double = 0.0,
+            precomputedTech: com.example.domain.model.TechnicalBrainResult? = null,
+            precomputedHist: com.example.domain.model.HistoricalBrainResult? = null
+        ): RadarCandidate? {
+            if (closed.size < 45) return null
+            val tech = precomputedTech ?: TechnicalBrainEngine.analyze(closed)
+            val hist = precomputedHist ?: HistoricalBrainEngine.evaluate(closed, histModel, btcClosed)
+            val rScore = RadarLearningEngine.scoreLatest(closed, radarModel, btcTrend)
+
+            val price = closed.last().close.coerceAtLeast(1e-9)
+            val atr = tech.atr14.coerceAtLeast(price * 0.002)
+
+            val coinRet6Pct = if (closed.size >= 7) {
+                val b6 = closed[closed.size - 7].close.coerceAtLeast(1e-9)
+                ((price - b6) / b6) * 100.0
+            } else 0.0
+            val rsVsBtcPct = coinRet6Pct - btcRet6Pct
+
+            val ret3AbsPct = if (closed.size >= 4) {
+                val b3 = closed[closed.size - 4].close.coerceAtLeast(1e-9)
+                abs(((price - b3) / b3) * 100.0)
+            } else 0.0
+            val parabolicChase = ret3AbsPct >= 14.0
+
+            // 12-Bar True Base Breakout / Breakdown detection (VCP / Wyckoff early move)
+            val prior12 = closed.subList(closed.size - 13, closed.size - 1)
+            val prior12High = prior12.maxOf { it.high }
+            val prior12Low = prior12.minOf { it.low }
+            val bullBreakout = !parabolicChase && price > prior12High && tech.rvol >= 1.15
+            val bearBreakdown = !parabolicChase && price < prior12Low && tech.rvol >= 1.15
+
+            // Determine primary direction from aligned Radar Learner + Technical/Historical structure
+            val pumpDominant = when {
+                tech.direction == SignalDirection.LONG && hist.direction == SignalDirection.LONG -> true
+                tech.direction == SignalDirection.SHORT && hist.direction == SignalDirection.SHORT -> false
+                else -> rScore.pumpScore0To100 >= rScore.dumpScore0To100
+            }
+            val rawDir = if (pumpDominant) SignalDirection.LONG else SignalDirection.SHORT
+            val isLong = rawDir == SignalDirection.LONG
+            val isBaseBreakout = (isLong && bullBreakout) || (!isLong && bearBreakdown)
+
+            // Volatility Contraction Ratio (VCR = ATR5 / ATR20) for true VCP early coiling
+            val atr5Last = IndicatorMath.atr(closed, 5).lastOrNull() ?: atr
+            val atr20Last = IndicatorMath.atr(closed, 20).lastOrNull()?.coerceAtLeast(1e-9) ?: atr
+            val vcr = atr5Last / atr20Last
+            val tightVcpCoil = vcr < 0.82
+
+            val kumoAlignedBreakout = (isLong && tech.ichimoku.kumoBreakoutFa.contains("بالا")) ||
+                (!isLong && tech.ichimoku.kumoBreakoutFa.contains("پایین"))
+            val bosConfirmed = tech.priceAction.bosBodyConfirmed
+            val isFreshIgnition = !parabolicChase && (
+                bosConfirmed || isBaseBreakout || kumoAlignedBreakout || tech.squeezeRelease ||
+                    (tightVcpCoil && tech.rvol >= 1.15)
+                )
+
+            // Institutional Anti-Trap Shield (eliminates choppy, Chikou-blocked, counter-SuperTrend, mid-range, & rejection-bar traps)
+            val signedEma20DistAtr = if (isLong) (price - tech.ema20) / atr else (tech.ema20 - price) / atr
+            val signedKijunDistAtr = if (isLong) tech.ichimoku.kijunDistAtr else -tech.ichimoku.kijunDistAtr
+            val signedRet3Atr = if (isLong) tech.ret3Atr else -tech.ret3Atr
+            val dirRsi = if (isLong) tech.rsi14 else 100.0 - tech.rsi14
+            val dirClosePos = if (isLong) tech.lastBarClosePos else 1.0 - tech.lastBarClosePos
+            val distToBoundaryAtr = if (isLong) (tech.resistance - price) / atr else (price - tech.support) / atr
+
+            val outsideKumoOk = tech.ichimoku.priceVsCloud != "INSIDE" || kumoAlignedBreakout
+            val chikouOk = tech.ichimoku.chikouOpenSpace
+            val tkAlignedOk = if (isLong) tech.ichimoku.tenkan > tech.ichimoku.kijun else tech.ichimoku.tenkan < tech.ichimoku.kijun
+            val cmfAlignedOk = (if (isLong) tech.cmf20 >= -0.05 else tech.cmf20 <= 0.05) || bosConfirmed || isBaseBreakout
+            val stAlignedOk = if (isLong) tech.supertrendDir > 0 else tech.supertrendDir < 0
+            val ppoAlignedOk = if (isLong) (tech.ppoLine > 0.0 && tech.ppoHist >= -0.18) else (tech.ppoLine < 0.0 && tech.ppoHist <= 0.18)
+            val analogOk = tech.analog.matchedCount < 5 ||
+                (if (isLong) tech.analog.bullishWinRatePct >= 35 else tech.analog.bullishWinRatePct <= 65)
+            val adxOk = tech.adx14 >= 20.0 && (tech.adx14 <= 36.0 || tech.priceAction.efficiencyRatio >= 0.62)
+            val erOk = tech.priceAction.efficiencyRatio >= 0.32
+            val chopOk = tech.priceAction.choppinessIndex <= 49.0
+            val momentumThrustOk = signedRet3Atr >= 0.25 && dirRsi >= 53.0 && signedEma20DistAtr >= 0.55
+            val kijunOk = signedKijunDistAtr >= 0.40
+            val triggerCandleOk = dirClosePos >= 0.45
+            val frontierEdgeOk = distToBoundaryAtr <= 0.70 || isBaseBreakout || kumoAlignedBreakout
+            val notClimaxOk = !parabolicChase && (signedEma20DistAtr <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60)
+            val opposingFakeout = (isLong && tech.priceAction.fakeoutWarningFa.contains("صعودی")) ||
+                (!isLong && tech.priceAction.fakeoutWarningFa.contains("نزولی"))
+
+            val eliteRadarShieldOk = outsideKumoOk && chikouOk && tkAlignedOk &&
+                cmfAlignedOk && stAlignedOk && ppoAlignedOk && analogOk && adxOk &&
+                erOk && chopOk && momentumThrustOk && kijunOk &&
+                triggerCandleOk && frontierEdgeOk && notClimaxOk && !opposingFakeout
+
+            val structureAgrees = eliteRadarShieldOk && if (isLong) {
+                tech.direction == SignalDirection.LONG && hist.direction == SignalDirection.LONG &&
+                    tech.score0To10 >= 5.65 && hist.netEdge >= 0.04
+            } else {
+                tech.direction == SignalDirection.SHORT && hist.direction == SignalDirection.SHORT &&
+                    tech.score0To10 <= 4.35 && hist.netEdge <= -0.04
+            }
+
+            val finalDir = if (structureAgrees) rawDir else SignalDirection.NEUTRAL
+            val bestProb = if (isLong) rScore.pumpScore0To100 else rScore.dumpScore0To100
+            val rsBonus = when {
+                isLong && rsVsBtcPct >= 1.8 && !parabolicChase -> 3.5
+                !isLong && rsVsBtcPct <= -1.8 && !parabolicChase -> 3.5
+                else -> 0.0
+            }
+            val breakoutBonus = if ((isBaseBreakout || bosConfirmed) && structureAgrees) 5.5 else 0.0
+            val vcpCoilBonus = if (tightVcpCoil && isFreshIgnition && structureAgrees) 3.0 else 0.0
+            val ichiPaBonus = (if (kumoAlignedBreakout && structureAgrees) 3.5 else 0.0) +
+                (if (tech.priceAction.patternDirection == rawDir && abs(tech.priceAction.patternStrength) >= 0.65 && structureAgrees) 3.0 else 0.0)
+            val marketWindBonus = if (finalDir != SignalDirection.NEUTRAL && marketTrend != null && finalDir == marketTrend.direction) 2.0 else 0.0
+            val chasePenalty = if (!notClimaxOk) 10.0 else 0.0
+
+            val rawUnified = IndicatorMath.clamp(
+                bestProb * 0.38 +
+                    (if (isLong) tech.score0To100 else 100.0 - tech.score0To100) * 0.38 +
+                    (if (isLong) hist.score0To100 else 100.0 - hist.score0To100) * 0.24 +
+                    rsBonus + breakoutBonus + vcpCoilBonus + ichiPaBonus + marketWindBonus - chasePenalty,
+                5.0, 98.0
+            )
+            // Honest conflict discount: unshielded or contradictory WATCH items never outscore aligned hunts
+            val unifiedScore = if (structureAgrees) rawUnified else minOf(52.0, rawUnified * 0.72)
+
+            val pThr = (radarModel.metrics.pumpThreshold * 100.0).coerceIn(55.0, 68.0)
+            val dThr = (radarModel.metrics.dumpThreshold * 100.0).coerceIn(54.0, 68.0)
+            val tier = classifyMarketTier(ticker.symbol, ticker.quoteVolume24h)
+            val riskOffGuardOk = (marketTrend == null) || marketTrend.score0To100 > 38.0 || rsVsBtcPct >= 1.5
+
+            val bucket = when {
+                finalDir == SignalDirection.LONG &&
+                    (isFreshIgnition || rScore.pumpScore0To100 >= pThr) &&
+                    riskOffGuardOk ->
+                    RadarBucket.EARLY_IGNITION
+                finalDir == SignalDirection.LONG && unifiedScore >= 64.0 ->
+                    RadarBucket.PRE_PUMP
+                finalDir == SignalDirection.LONG && (tech.squeezeOn || tightVcpCoil) ->
+                    RadarBucket.PRE_PUMP_BUILDING
+                finalDir == SignalDirection.SHORT &&
+                    (isFreshIgnition || rScore.dumpScore0To100 >= dThr) ->
+                    RadarBucket.ACTIVE_DUMP
+                finalDir == SignalDirection.SHORT && unifiedScore >= 64.0 ->
+                    RadarBucket.PRE_DUMP
+                else -> RadarBucket.WATCH
+            }
+
+            val huntGrade = when {
+                finalDir != SignalDirection.NEUTRAL &&
+                    (bucket == RadarBucket.EARLY_IGNITION || bucket == RadarBucket.ACTIVE_DUMP) &&
+                    dirClosePos >= 0.50 &&
+                    unifiedScore >= 68.0 -> "S"
+                finalDir != SignalDirection.NEUTRAL &&
+                    bucket != RadarBucket.WATCH &&
+                    unifiedScore >= 62.0 -> "A"
+                finalDir != SignalDirection.NEUTRAL && unifiedScore >= 55.0 -> "B"
+                else -> "C"
+            }
+
+            val targetPct = maxOf(1.8, tech.atrPct * 1.6)
+            val stopPct = maxOf(1.2, tech.atrPct * 1.4)
+
+            val tierLabel = when (tier) {
+                "SMALL" -> "کوچک‌مارکت"
+                "MID" -> "میان‌مارکت"
+                else -> "شاخص"
+            }
+            val reasonFa = buildString {
+                append("[$tierLabel · $interval] ")
+                if (!notClimaxOk) append("هشدار کشیدگی سریع | ")
+                else if (bosConfirmed) append("شکست ساختاری بدنه BOS | ")
+                else if (kumoAlignedBreakout) append("شکست ابر کومو | ")
+                else if (isBaseBreakout) append(if (isLong) "شکست سقف ۱۲ کندل | " else "شکست کف ۱۲ کندل | ")
+                else if (tech.squeezeRelease) append("رهاسازی اسکوئیز | ")
+                else if (tightVcpCoil) append("فشردگی VCP | ")
+                else if (tech.squeezeOn) append("فشردگی فعال | ")
+                if (tech.priceAction.patternDirection == rawDir && abs(tech.priceAction.patternStrength) >= 0.65) {
+                    append("${tech.priceAction.patternNameFa} | ")
+                }
+                if (abs(rsVsBtcPct) >= 1.5) append("RS=${"%+.1f".format(rsVsBtcPct)}% | ")
+                append("RVOL ${"%.1f".format(tech.rvol)}x | ")
+                append("تکنیکال ${"%.1f".format(tech.score0To10)}/10 | ")
+                when {
+                    !outsideKumoOk -> append("داخل ابر کومو")
+                    !chikouOk -> append("چیکو مسدود")
+                    !erOk -> append("ER پایین")
+                    !triggerCandleOk -> append("کندل ماشه ضعیف")
+                    !frontierEdgeOk -> append("میانه رنج")
+                    !structureAgrees -> append("عدم هم‌راستایی ساختار")
+                    else -> append(tech.bosChochFa)
+                }
+            }
+
+            return RadarCandidate(
+                symbol = ticker.symbol,
+                baseAsset = ticker.baseAsset,
+                price = ticker.price,
+                change24hPct = ticker.change24hPct,
+                quoteVolume24h = ticker.quoteVolume24h,
+                direction = finalDir,
+                bucket = bucket,
+                pumpScore = rScore.pumpScore0To100,
+                dumpScore = rScore.dumpScore0To100,
+                unifiedScore = unifiedScore,
+                rvol = tech.rvol,
+                squeezeOn = tech.squeezeOn || tech.squeezeRelease,
+                atrPct = tech.atrPct,
+                rsi14 = tech.rsi14,
+                reasonFa = reasonFa,
+                source = source,
+                featuresCsv = rScore.featuresCsv,
+                marketTier = tier,
+                rsVsBtcPct = rsVsBtcPct,
+                targetPct = targetPct,
+                stopPct = stopPct,
+                techScore10 = tech.score0To10,
+                histScore10 = hist.score0To10,
+                huntGrade = huntGrade,
+                isBaseBreakout = isBaseBreakout || bosConfirmed
+            )
+        }
     }
 
     private val scanCursor = AtomicInteger(0)
@@ -174,150 +404,17 @@ class StormRadarEngine(
                     runCatching {
                         val batch = if (ticker.symbol == "BTCUSDT" && btcBatch != null) btcBatch
                         else marketRepo.fetchCandles(ticker.symbol, interval, 120)
-                        val closed = batch.closedBars
-                        if (closed.size < 45) return@runCatching null
-
-                        val tech = TechnicalBrainEngine.analyze(closed)
-                        val hist = HistoricalBrainEngine.evaluate(closed, histModel, btcClosed)
-                        val rScore = RadarLearningEngine.scoreLatest(closed, radarModel, btcTrend)
-
-                        val coinRet6Pct = if (closed.size >= 7) {
-                            val b6 = closed[closed.size - 7].close.coerceAtLeast(1e-9)
-                            ((closed.last().close - b6) / b6) * 100.0
-                        } else 0.0
-                        val rsVsBtcPct = coinRet6Pct - btcRet6Pct
-
-                        val ret3AbsPct = if (closed.size >= 4) {
-                            val b3 = closed[closed.size - 4].close.coerceAtLeast(1e-9)
-                            abs(((closed.last().close - b3) / b3) * 100.0)
-                        } else 0.0
-                        val parabolicChase = ret3AbsPct >= 16.0
-
-                        // 12-Bar True Base Breakout / Breakdown detection (VCP / Wyckoff early move)
-                        val prior12 = closed.subList(closed.size - 13, closed.size - 1)
-                        val prior12High = prior12.maxOf { it.high }
-                        val prior12Low = prior12.minOf { it.low }
-                        val bullBreakout = !parabolicChase && closed.last().close > prior12High && tech.rvol >= 1.25
-                        val bearBreakdown = !parabolicChase && closed.last().close < prior12Low && tech.rvol >= 1.25
-
-                        val pumpDominant = rScore.pumpScore0To100 >= rScore.dumpScore0To100
-                        val rawDir = if (pumpDominant) SignalDirection.LONG else SignalDirection.SHORT
-                        val isBaseBreakout = (rawDir == SignalDirection.LONG && bullBreakout) ||
-                            (rawDir == SignalDirection.SHORT && bearBreakdown)
-
-                        val isFreshIgnition = !parabolicChase &&
-                            (tech.squeezeRelease || isBaseBreakout || (tech.rvol >= 1.35 && tech.rsi14 in 45.0..68.0))
-
-                        // Early-ignition-aware agreement: allow fresh squeeze/base ignitions when slower macro hasn't turned bearish,
-                        // while blocking true opposite-direction traps.
-                        val structureAgrees = if (rawDir == SignalDirection.LONG) {
-                            if (isFreshIgnition) tech.score0To10 >= 4.90 && hist.netEdge >= -0.14
-                            else tech.score0To10 >= 5.15 && hist.netEdge >= -0.05
-                        } else {
-                            if (tech.squeezeRelease || isBaseBreakout || tech.rvol >= 1.35) tech.score0To10 <= 5.10 && hist.netEdge <= 0.14
-                            else tech.score0To10 <= 4.85 && hist.netEdge <= 0.05
-                        }
-
-                        val finalDir = if (structureAgrees) rawDir else SignalDirection.NEUTRAL
-                        val bestProb = if (pumpDominant) rScore.pumpScore0To100 else rScore.dumpScore0To100
-                        val rsBonus = when {
-                            rawDir == SignalDirection.LONG && rsVsBtcPct >= 1.8 && !parabolicChase -> 3.5
-                            rawDir == SignalDirection.SHORT && rsVsBtcPct <= -1.8 && !parabolicChase -> 3.5
-                            else -> 0.0
-                        }
-                        val breakoutBonus = if (isBaseBreakout && structureAgrees) 4.5 else 0.0
-                        val marketWindBonus = if (finalDir != SignalDirection.NEUTRAL && finalDir == marketTrend.direction) 2.0 else 0.0
-                        val chasePenalty = if (parabolicChase) 8.0 else 0.0
-
-                        val rawUnified = IndicatorMath.clamp(
-                            bestProb * 0.45 +
-                                (if (rawDir == SignalDirection.LONG) tech.score0To100 else 100.0 - tech.score0To100) * 0.35 +
-                                (if (rawDir == SignalDirection.LONG) hist.score0To100 else 100.0 - hist.score0To100) * 0.20 +
-                                rsBonus + breakoutBonus + marketWindBonus - chasePenalty,
-                            5.0, 98.0
-                        )
-                        // Honest conflict discount: contradictory WATCH items must never outscore aligned hunts!
-                        val unifiedScore = if (structureAgrees) rawUnified else minOf(54.0, rawUnified * 0.78)
-
-                        val pThr = (radarModel.metrics.pumpThreshold * 100.0).coerceIn(55.0, 68.0)
-                        val dThr = (radarModel.metrics.dumpThreshold * 100.0).coerceIn(54.0, 68.0)
-                        val tier = classifyMarketTier(ticker.symbol, ticker.quoteVolume24h)
-                        val riskOffGuardOk = marketTrend.score0To100 > 38.0 || rsVsBtcPct >= 1.5
-
-                        val bucket = when {
-                            finalDir == SignalDirection.LONG &&
-                                (rScore.pumpScore0To100 >= pThr + 1.0 || isBaseBreakout) &&
-                                isFreshIgnition &&
-                                riskOffGuardOk ->
-                                RadarBucket.EARLY_IGNITION
-                            finalDir == SignalDirection.LONG && rScore.pumpScore0To100 >= pThr && !parabolicChase ->
-                                RadarBucket.PRE_PUMP
-                            finalDir == SignalDirection.LONG && (tech.squeezeOn || rScore.pumpScore0To100 >= 53.0) ->
-                                RadarBucket.PRE_PUMP_BUILDING
-                            finalDir == SignalDirection.SHORT && (rScore.dumpScore0To100 >= dThr + 2.0 || isBaseBreakout) && ticker.change24hPct <= -1.5 ->
-                                RadarBucket.ACTIVE_DUMP
-                            finalDir == SignalDirection.SHORT && rScore.dumpScore0To100 >= dThr ->
-                                RadarBucket.PRE_DUMP
-                            else -> RadarBucket.WATCH
-                        }
-
-                        val huntGrade = when {
-                            finalDir != SignalDirection.NEUTRAL &&
-                                (bucket == RadarBucket.EARLY_IGNITION || bucket == RadarBucket.ACTIVE_DUMP) &&
-                                unifiedScore >= 72.0 -> "S"
-                            finalDir != SignalDirection.NEUTRAL &&
-                                bucket != RadarBucket.WATCH &&
-                                unifiedScore >= 64.0 -> "A"
-                            finalDir != SignalDirection.NEUTRAL && unifiedScore >= 56.0 -> "B"
-                            else -> "C"
-                        }
-
-                        val targetPct = maxOf(1.8, tech.atrPct * 1.6)
-                        val stopPct = maxOf(1.2, tech.atrPct * 1.4)
-
-                        val tierLabel = when (tier) {
-                            "SMALL" -> "کوچک‌مارکت"
-                            "MID" -> "میان‌مارکت"
-                            else -> "شاخص"
-                        }
-                        val reasonFa = buildString {
-                            append("[$tierLabel · $interval] ")
-                            if (parabolicChase) append("هشدار کشیدگی سریع | ")
-                            else if (isBaseBreakout) append(if (rawDir == SignalDirection.LONG) "شکست سقف ۱۲ کندل | " else "شکست کف ۱۲ کندل | ")
-                            else if (tech.squeezeRelease) append("رهاسازی اسکوئیز | ")
-                            else if (tech.squeezeOn) append("فشردگی فعال | ")
-                            if (abs(rsVsBtcPct) >= 1.5) append("RS=${"%+.1f".format(rsVsBtcPct)}% | ")
-                            append("RVOL ${"%.1f".format(tech.rvol)}x | ")
-                            append("تکنیکال ${"%.1f".format(tech.score0To10)}/10 | ")
-                            if (!structureAgrees) append("عدم هم‌راستایی ساختار") else append(tech.bosChochFa)
-                        }
-
-                        RadarCandidate(
-                            symbol = ticker.symbol,
-                            baseAsset = ticker.baseAsset,
-                            price = ticker.price,
-                            change24hPct = ticker.change24hPct,
-                            quoteVolume24h = ticker.quoteVolume24h,
-                            direction = finalDir,
-                            bucket = bucket,
-                            pumpScore = rScore.pumpScore0To100,
-                            dumpScore = rScore.dumpScore0To100,
-                            unifiedScore = unifiedScore,
-                            rvol = tech.rvol,
-                            squeezeOn = tech.squeezeOn || tech.squeezeRelease,
-                            atrPct = tech.atrPct,
-                            rsi14 = tech.rsi14,
-                            reasonFa = reasonFa,
+                        evaluateCandidate(
+                            ticker = ticker,
+                            closed = batch.closedBars,
+                            btcClosed = btcClosed,
+                            radarModel = radarModel,
+                            histModel = histModel,
+                            interval = interval,
                             source = batch.source,
-                            featuresCsv = rScore.featuresCsv,
-                            marketTier = tier,
-                            rsVsBtcPct = rsVsBtcPct,
-                            targetPct = targetPct,
-                            stopPct = stopPct,
-                            techScore10 = tech.score0To10,
-                            histScore10 = hist.score0To10,
-                            huntGrade = huntGrade,
-                            isBaseBreakout = isBaseBreakout
+                            marketTrend = marketTrend,
+                            btcTrend = btcTrend,
+                            btcRet6Pct = btcRet6Pct
                         )
                     }.getOrNull()
                 }

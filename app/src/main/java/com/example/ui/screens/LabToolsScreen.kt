@@ -55,8 +55,16 @@ import com.example.domain.engine.TechnicalBrainEngine
 import com.example.domain.model.RadarEpisode
 import com.example.domain.model.SignalDirection
 import com.example.ui.StormUiState
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.ui.components.DirectionPill
 import com.example.ui.components.MetricBadge
+import com.example.ui.components.NeonColorPill
+import com.example.ui.components.NeonTableContainer
+import com.example.ui.components.NeonTableHeader
+import com.example.ui.components.NeonTableRow
 import com.example.ui.components.ScoreProgressBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StormCard
@@ -67,12 +75,18 @@ import com.example.ui.theme.BearCrimsonGlow
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.BullEmeraldGlow
 import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonGold
+import com.example.ui.theme.NeonMagenta
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.StormBorder
 import com.example.ui.theme.StormTextMuted
 import com.example.ui.theme.StormTextPrimary
 import com.example.ui.theme.StormTextSecondary
 import com.example.ui.theme.WarnAmber
 import com.example.ui.theme.WarnAmberGlow
+import com.example.ui.theme.withNeonGlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -235,29 +249,38 @@ fun LabToolsScreen(
                     }
                 }
 
-                // Top Regimes from 27-State Table
+                // Top Regimes from 27-State Table (Colorful Neon Table)
                 item {
-                    SectionHeader(title = "جدول ۲۷ رژیم بازار (نمونه‌های برتر)", subtitle = "هموارسازی لاپلاس برای جلوگیری از بایاس نمونه‌های کم")
+                    SectionHeader(
+                        title = "جدول رنگی ۲۷ رژیم بازار (نمونه‌های برتر)",
+                        subtitle = "هموارسازی لاپلاس برای جلوگیری از بایاس نمونه‌های کم",
+                        accentColor = NeonPurple
+                    )
                     Spacer(Modifier.height(4.dp))
-                    StormCard {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            h.regimes.values.sortedByDescending { it.sampleCount }.take(9).forEach { r ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(r.regimeKey, style = MonoNumberStyle.copy(fontSize = 11.5.sp), color = StormTextPrimary)
-                                        Text("${r.sampleCount} نمونه · میانگین بازده ${"%+.2f".format(r.avgForwardReturnPct)}%", style = MaterialTheme.typography.labelSmall, color = StormTextSecondary)
-                                    }
-                                    Text(
-                                        "L ${(r.longHitRate * 100).toInt()}% / S ${(r.shortHitRate * 100).toInt()}%",
-                                        style = MonoNumberStyle.copy(fontSize = 11.5.sp),
-                                        color = if (r.longHitRate >= r.shortHitRate) BullEmeraldGlow else BearCrimsonGlow
-                                    )
+                    val topRegimes = h.regimes.values.sortedByDescending { it.sampleCount }.take(9)
+                    NeonTableContainer(accentColor = NeonPurple) {
+                        NeonTableHeader(
+                            columns = listOf("رژیم و نمونه" to 1.8f, "بازده میانگین" to 0.9f, "نرخ برد L / S" to 1.1f),
+                            accentColor = NeonPurple
+                        )
+                        topRegimes.forEachIndexed { idx, r ->
+                            val rCol = if (r.longHitRate >= r.shortHitRate) NeonEmerald else NeonMagenta
+                            NeonTableRow(index = idx, accentColor = rCol) {
+                                Column(modifier = Modifier.weight(1.8f)) {
+                                    Text(r.regimeKey, style = MonoNumberStyle.copy(fontSize = 11.sp), color = StormTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("${r.sampleCount} نمونه آموزشی", style = MaterialTheme.typography.labelSmall, color = StormTextSecondary)
+                                }
+                                Text(
+                                    text = "${"%+.2f".format(r.avgForwardReturnPct)}%",
+                                    style = MonoNumberStyle.copy(fontSize = 11.sp).withNeonGlow(if (r.avgForwardReturnPct >= 0) NeonEmerald else NeonMagenta, 6f, 0.4f),
+                                    color = if (r.avgForwardReturnPct >= 0) NeonEmerald else BearCrimsonGlow,
+                                    modifier = Modifier.weight(0.9f)
+                                )
+                                Box(modifier = Modifier.weight(1.1f), contentAlignment = Alignment.CenterEnd) {
+                                    NeonColorPill(text = "L${(r.longHitRate * 100).toInt()}% / S${(r.shortHitRate * 100).toInt()}%", color = rCol)
                                 }
                             }
+                            if (idx < topRegimes.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
                         }
                     }
                 }
@@ -484,34 +507,55 @@ fun LabToolsScreen(
                     }
                 } else {
                     val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.US)
-                    items(signalHistory, key = { it.id }) { h ->
-                        val dir = runCatching { SignalDirection.valueOf(h.direction) }.getOrDefault(SignalDirection.NEUTRAL)
-                        StormCard {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Surface(
-                                            onClick = { onOpenSymbol(h.symbol) },
-                                            shape = RoundedCornerShape(6.dp),
-                                            color = AccentCyanSoft
-                                        ) {
-                                            Text("${h.symbol} · ${h.interval}", style = MonoNumberStyle.copy(fontSize = 11.5.sp), color = AccentCyan, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                                        }
-                                        DirectionPill(dir, h.verdict)
+                    item {
+                        NeonTableContainer(accentColor = NeonCyan) {
+                            NeonTableHeader(
+                                columns = listOf("نماد و خلاصه" to 2.0f, "حکم" to 0.9f, "امتیاز" to 0.8f),
+                                accentColor = NeonCyan
+                            )
+                            signalHistory.forEachIndexed { idx, h ->
+                                val dir = runCatching { SignalDirection.valueOf(h.direction) }.getOrDefault(SignalDirection.NEUTRAL)
+                                val dCol = when (dir) {
+                                    SignalDirection.LONG -> NeonEmerald
+                                    SignalDirection.SHORT -> NeonMagenta
+                                    SignalDirection.NEUTRAL -> NeonGold
+                                }
+                                NeonTableRow(
+                                    index = idx,
+                                    accentColor = dCol,
+                                    modifier = Modifier.clickable { onOpenSymbol(h.symbol) }
+                                ) {
+                                    Column(modifier = Modifier.weight(2.0f)) {
+                                        Text(
+                                            "${h.symbol} · ${h.interval}",
+                                            style = MonoNumberStyle.copy(fontSize = 11.5.sp).withNeonGlow(NeonCyan, 6f, 0.35f),
+                                            color = NeonCyan
+                                        )
+                                        Text(
+                                            h.summaryFa,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = StormTextSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(h.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 2)
+                                    Box(modifier = Modifier.weight(0.9f), contentAlignment = Alignment.Center) {
+                                        NeonColorPill(text = h.verdict, color = dCol)
+                                    }
+                                    Column(modifier = Modifier.weight(0.8f), horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            "${"%.1f".format(h.unifiedScore)}",
+                                            style = MonoNumberStyle.copy(fontSize = 12.sp).withNeonGlow(dCol, 6f, 0.45f),
+                                            color = dCol
+                                        )
+                                        Text(
+                                            fmt.format(Date(h.analyzedAtMs)),
+                                            style = MonoNumberStyle.copy(fontSize = 9.5.sp),
+                                            color = StormTextMuted
+                                        )
+                                    }
                                 }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text("${"%.1f".format(h.unifiedScore)}", style = MonoNumberStyle, color = StormTextPrimary)
-                                    Text(fmt.format(Date(h.analyzedAtMs)), style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
-                                }
+                                if (idx < signalHistory.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
                             }
                         }
                     }

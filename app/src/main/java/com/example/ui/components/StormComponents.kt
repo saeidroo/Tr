@@ -9,10 +9,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,14 +44,18 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -58,6 +66,7 @@ import com.example.domain.model.SignalVerdict
 import com.example.domain.model.UnifiedAnalysisResult
 import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentCyanSoft
+import com.example.ui.theme.AccentIndigo
 import com.example.ui.theme.BearCrimson
 import com.example.ui.theme.BearCrimsonGlow
 import com.example.ui.theme.BearCrimsonSoft
@@ -69,6 +78,15 @@ import com.example.ui.theme.ChartEma50
 import com.example.ui.theme.ChartGrid
 import com.example.ui.theme.ChartVwap
 import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.NeonCardGradEnd
+import com.example.ui.theme.NeonCardGradStart
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonGold
+import com.example.ui.theme.NeonMagenta
+import com.example.ui.theme.NeonPurple
+import com.example.ui.theme.StormBgAuroraMid
+import com.example.ui.theme.StormBgAuroraTop
 import com.example.ui.theme.StormBgDeep
 import com.example.ui.theme.StormBorder
 import com.example.ui.theme.StormSurface
@@ -76,9 +94,12 @@ import com.example.ui.theme.StormSurfaceElevated
 import com.example.ui.theme.StormTextMuted
 import com.example.ui.theme.StormTextPrimary
 import com.example.ui.theme.StormTextSecondary
+import com.example.ui.theme.TableHeaderBg
+import com.example.ui.theme.TableRowAltBg
 import com.example.ui.theme.WarnAmber
 import com.example.ui.theme.WarnAmberGlow
 import com.example.ui.theme.WarnAmberSoft
+import com.example.ui.theme.withNeonGlow
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -97,6 +118,90 @@ fun verdictColor(v: SignalVerdict): Color = when (v) {
     SignalVerdict.WAIT -> WarnAmber
 }
 
+/**
+ * Rich Cyber-Carbon Cosmic Neon Backdrop with layered aurora orbs & subtle perspective grid.
+ */
+@Composable
+fun StormNeonBackdrop(
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit
+) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(StormBgAuroraTop, StormBgAuroraMid, StormBgDeep)
+                )
+            )
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+
+            // Top-right Cyan aurora orb
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        NeonCyan.copy(alpha = 0.14f),
+                        AccentIndigo.copy(alpha = 0.05f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.86f, h * 0.08f),
+                    radius = w * 0.78f
+                ),
+                radius = w * 0.78f,
+                center = Offset(w * 0.86f, h * 0.08f)
+            )
+
+            // Mid-left Violet/Magenta aurora orb
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        NeonPurple.copy(alpha = 0.13f),
+                        NeonMagenta.copy(alpha = 0.04f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.10f, h * 0.42f),
+                    radius = w * 0.72f
+                ),
+                radius = w * 0.72f,
+                center = Offset(w * 0.10f, h * 0.42f)
+            )
+
+            // Bottom-right Emerald aurora orb
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(
+                        NeonEmerald.copy(alpha = 0.10f),
+                        NeonCyan.copy(alpha = 0.03f),
+                        Color.Transparent
+                    ),
+                    center = Offset(w * 0.82f, h * 0.88f),
+                    radius = w * 0.70f
+                ),
+                radius = w * 0.70f,
+                center = Offset(w * 0.82f, h * 0.88f)
+            )
+
+            // Ultra-subtle Cyber-Carbon coordinate grid
+            val step = 52.dp.toPx()
+            val gridColor = NeonCyan.copy(alpha = 0.032f)
+            var gx = step
+            while (gx < w) {
+                drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
+                gx += step
+            }
+            var gy = step
+            while (gy < h) {
+                drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
+                gy += step
+            }
+        }
+        content()
+    }
+}
+
 @Composable
 fun StormCard(
     modifier: Modifier = Modifier,
@@ -104,14 +209,42 @@ fun StormCard(
     containerColor: Color = StormSurface,
     content: @Composable () -> Unit
 ) {
+    val isDefaultSurface = containerColor == StormSurface
+    val cardShape = RoundedCornerShape(18.dp)
+    val borderBrush = Brush.linearGradient(
+        colors = listOf(
+            borderColor.copy(alpha = 0.90f),
+            if (borderColor == StormBorder) NeonCyan.copy(alpha = 0.28f) else borderColor.copy(alpha = 0.42f),
+            borderColor.copy(alpha = 0.65f)
+        )
+    )
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = containerColor),
-        border = BorderStroke(1.dp, borderColor),
+        shape = cardShape,
+        colors = CardDefaults.cardColors(
+            containerColor = if (isDefaultSurface) Color.Transparent else containerColor.copy(alpha = 0.94f)
+        ),
+        border = BorderStroke(1.1.dp, borderBrush),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        content()
+        if (isDefaultSurface) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                NeonCardGradStart.copy(alpha = 0.90f),
+                                NeonCardGradEnd.copy(alpha = 0.94f)
+                            )
+                        )
+                    )
+            ) {
+                content()
+            }
+        } else {
+            content()
+        }
     }
 }
 
@@ -119,6 +252,7 @@ fun StormCard(
 fun SectionHeader(
     title: String,
     subtitle: String? = null,
+    accentColor: Color = NeonCyan,
     trailing: (@Composable () -> Unit)? = null
 ) {
     Row(
@@ -128,22 +262,39 @@ fun SectionHeader(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleMedium,
-                color = StormTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(4.dp)
+                    .height(if (subtitle.isNullOrBlank()) 20.dp else 32.dp)
+                    .clip(RoundedCornerShape(99.dp))
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(accentColor, NeonPurple)
+                        )
+                    )
             )
-            if (!subtitle.isNullOrBlank()) {
+            Spacer(Modifier.width(9.dp))
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = StormTextSecondary,
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium.withNeonGlow(accentColor, blurRadius = 11f, alpha = 0.42f),
+                    color = StormTextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StormTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
         if (trailing != null) {
@@ -165,15 +316,38 @@ fun DirectionPill(
     }
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = bg,
-        border = BorderStroke(1.dp, fg.copy(alpha = 0.45f))
+        color = bg.copy(alpha = 0.85f),
+        border = BorderStroke(1.1.dp, fg.copy(alpha = 0.65f))
     ) {
         Text(
             text = textOverride ?: direction.labelFa,
             color = fg,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium.withNeonGlow(fg, blurRadius = 9f, alpha = 0.55f),
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 4.dp),
             maxLines = 1
+        )
+    }
+}
+
+@Composable
+fun NeonColorPill(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(999.dp),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.52f))
+    ) {
+        Text(
+            text = text,
+            color = color,
+            style = MaterialTheme.typography.labelSmall.withNeonGlow(color, blurRadius = 7f, alpha = 0.45f),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
@@ -185,10 +359,23 @@ fun MetricBadge(
     valueColor: Color = StormTextPrimary,
     modifier: Modifier = Modifier
 ) {
+    val glowCol = if (valueColor == StormTextPrimary) NeonCyan else valueColor
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(12.dp))
-            .background(StormSurfaceElevated)
+            .clip(RoundedCornerShape(13.dp))
+            .background(
+                Brush.verticalGradient(
+                    listOf(
+                        glowCol.copy(alpha = 0.10f),
+                        StormSurfaceElevated.copy(alpha = 0.92f)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                color = glowCol.copy(alpha = 0.28f),
+                shape = RoundedCornerShape(13.dp)
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
@@ -199,10 +386,10 @@ fun MetricBadge(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(Modifier.height(2.dp))
+        Spacer(Modifier.height(3.dp))
         Text(
             text = value,
-            style = MonoNumberStyle.copy(fontSize = 13.sp),
+            style = MonoNumberStyle.copy(fontSize = 13.sp).withNeonGlow(glowCol, blurRadius = 9f, alpha = 0.45f),
             color = valueColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -224,31 +411,144 @@ fun ScoreProgressBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(label, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
-            Text(trailingText, style = MonoNumberStyle.copy(fontSize = 12.sp), color = color)
+            Text(
+                trailingText,
+                style = MonoNumberStyle.copy(fontSize = 12.sp).withNeonGlow(color, blurRadius = 8f, alpha = 0.50f),
+                color = color
+            )
         }
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(5.dp))
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(7.dp)
+                .height(8.5.dp)
                 .clip(RoundedCornerShape(99.dp))
                 .background(StormSurfaceElevated)
+                .border(0.8.dp, color.copy(alpha = 0.24f), RoundedCornerShape(99.dp))
         ) {
             val frac = (score0To100 / 100.0).coerceIn(0.03, 1.0).toFloat()
             Box(
                 modifier = Modifier
                     .fillMaxWidth(frac)
-                    .height(7.dp)
+                    .height(8.5.dp)
                     .clip(RoundedCornerShape(99.dp))
-                    .background(color)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(
+                                color.copy(alpha = 0.65f),
+                                color,
+                                color.copy(alpha = 0.95f)
+                            )
+                        )
+                    )
             )
         }
     }
 }
 
 /**
- * Interactive Institutional Candlestick Chart with EMA20/50, VWAP, Order Blocks, FVGs, POC, SL/TP,
- * and a 12-step Dashed Future Price Projection curve derived from the 3-Brain consensus.
+ * Colorful Glassmorphic Neon Data Table Container with luminous border & header/row primitives.
+ */
+@Composable
+fun NeonTableContainer(
+    modifier: Modifier = Modifier,
+    accentColor: Color = NeonCyan,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(StormBgDeep.copy(alpha = 0.68f))
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(
+                    listOf(
+                        accentColor.copy(alpha = 0.55f),
+                        NeonPurple.copy(alpha = 0.35f),
+                        accentColor.copy(alpha = 0.28f)
+                    )
+                ),
+                shape = RoundedCornerShape(14.dp)
+            )
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun NeonTableHeader(
+    columns: List<Pair<String, Float>>,
+    accentColor: Color = NeonCyan
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(
+                Brush.horizontalGradient(
+                    listOf(
+                        TableHeaderBg,
+                        accentColor.copy(alpha = 0.16f),
+                        TableHeaderBg
+                    )
+                )
+            )
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        columns.forEachIndexed { idx, (label, weight) ->
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                    .withNeonGlow(accentColor, blurRadius = 6f, alpha = 0.38f),
+                color = accentColor,
+                textAlign = when {
+                    idx == 0 -> TextAlign.Start
+                    idx == columns.lastIndex -> TextAlign.End
+                    else -> TextAlign.Center
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(weight)
+            )
+        }
+    }
+}
+
+@Composable
+fun NeonTableRow(
+    index: Int,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+    content: @Composable RowScope.() -> Unit
+) {
+    val rowBg = if (index % 2 == 0) {
+        accentColor.copy(alpha = 0.055f)
+    } else {
+        TableRowAltBg.copy(alpha = 0.88f)
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(rowBg)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .height(22.dp)
+                .clip(RoundedCornerShape(99.dp))
+                .background(accentColor.copy(alpha = 0.88f))
+        )
+        Spacer(Modifier.width(7.dp))
+        content()
+    }
+}
+
+/**
+ * Interactive Institutional Neon Candlestick Chart with EMA20/50, VWAP, Ichimoku Kumo Cloud,
+ * Order Blocks, FVGs, POC, SL/TP, and a Glowing 12-Step Dashed Future Price Projection Curve.
  */
 @Composable
 fun StormCandlestickChart(
@@ -257,6 +557,7 @@ fun StormCandlestickChart(
 ) {
     var visibleCount by remember { mutableIntStateOf(65) }
     var showEma by remember { mutableStateOf(true) }
+    var showIchimoku by remember { mutableStateOf(true) }
     var showSmc by remember { mutableStateOf(true) }
     var showPlan by remember { mutableStateOf(true) }
     var showProjection by remember { mutableStateOf(true) }
@@ -266,27 +567,39 @@ fun StormCandlestickChart(
     val plan = analysis.tradePlan
 
     val projectionPoints = remember(analysis.canonicalSymbol, analysis.interval, analysis.analyzedAtMs, showProjection) {
-        if (showProjection) TechnicalBrainEngine.buildFutureProjection(tech, analysis.consensus, plan, 12)
+        if (showProjection) TechnicalBrainEngine.buildFutureProjection(tech, analysis.consensus, plan, 12, analysis.forecast)
         else emptyList()
     }
     val projColor = when (analysis.consensus.direction) {
-        SignalDirection.LONG -> BullEmeraldGlow
-        SignalDirection.SHORT -> BearCrimsonGlow
-        SignalDirection.NEUTRAL -> WarnAmberGlow
+        SignalDirection.LONG -> NeonEmerald
+        SignalDirection.SHORT -> NeonMagenta
+        SignalDirection.NEUTRAL -> NeonGold
     }
 
-    StormCard(modifier = modifier) {
+    StormCard(
+        modifier = modifier,
+        borderColor = NeonCyan.copy(alpha = 0.45f)
+    ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "${analysis.canonicalSymbol} · ${analysis.interval} (${analysis.source})",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = StormTextPrimary
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(projColor)
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = "${analysis.canonicalSymbol} · ${analysis.interval} (${analysis.source})",
+                        style = MaterialTheme.typography.titleSmall.withNeonGlow(NeonCyan, blurRadius = 8f, alpha = 0.40f),
+                        color = StormTextPrimary
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     listOf(40, 65, 110).forEach { cnt ->
                         FilterChip(
@@ -296,7 +609,7 @@ fun StormCandlestickChart(
                             modifier = Modifier.testTag("chart_zoom_$cnt"),
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = AccentCyanSoft,
-                                selectedLabelColor = AccentCyan
+                                selectedLabelColor = NeonCyan
                             )
                         )
                     }
@@ -311,11 +624,23 @@ fun StormCandlestickChart(
                     FilterChip(
                         selected = showProjection,
                         onClick = { showProjection = !showProjection },
-                        label = { Text("مسیر آینده (خط‌چین)", style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("مسیر آینده (نئون)", style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.testTag("toggle_projection_overlay"),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentCyanSoft,
-                            selectedLabelColor = AccentCyan
+                            selectedLabelColor = NeonCyan
+                        )
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = showIchimoku,
+                        onClick = { showIchimoku = !showIchimoku },
+                        label = { Text("ابر ایچیموکو", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("toggle_ichimoku_overlay"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BullEmeraldSoft.copy(alpha = 0.72f),
+                            selectedLabelColor = NeonEmerald
                         )
                     )
                 }
@@ -324,7 +649,11 @@ fun StormCandlestickChart(
                         selected = showEma,
                         onClick = { showEma = !showEma },
                         label = { Text("EMA / VWAP", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("toggle_ema_overlay")
+                        modifier = Modifier.testTag("toggle_ema_overlay"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = NeonPurple.copy(alpha = 0.24f),
+                            selectedLabelColor = NeonPurple
+                        )
                     )
                 }
                 item {
@@ -332,7 +661,11 @@ fun StormCandlestickChart(
                         selected = showSmc,
                         onClick = { showSmc = !showSmc },
                         label = { Text("SMC OB/FVG", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("toggle_smc_overlay")
+                        modifier = Modifier.testTag("toggle_smc_overlay"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = WarnAmberSoft.copy(alpha = 0.72f),
+                            selectedLabelColor = NeonGold
+                        )
                     )
                 }
                 item {
@@ -340,12 +673,16 @@ fun StormCandlestickChart(
                         selected = showPlan,
                         onClick = { showPlan = !showPlan },
                         label = { Text("SL / TP", style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.testTag("toggle_plan_overlay")
+                        modifier = Modifier.testTag("toggle_plan_overlay"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BearCrimsonSoft.copy(alpha = 0.72f),
+                            selectedLabelColor = BearCrimsonGlow
+                        )
                     )
                 }
             }
 
-            // Compact non-overlapping Forecast Summary Strip above Canvas
+            // Compact non-overlapping Neon Forecast Summary Strip above Canvas
             if (showProjection && projectionPoints.size >= 2) {
                 val endPt = projectionPoints.last()
                 val startPrice = projectionPoints.first().price.coerceAtLeast(1e-9)
@@ -356,9 +693,9 @@ fun StormCandlestickChart(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
-                    shape = RoundedCornerShape(10.dp),
-                    color = StormSurfaceElevated,
-                    border = BorderStroke(1.dp, projColor.copy(alpha = 0.45f))
+                    shape = RoundedCornerShape(11.dp),
+                    color = projColor.copy(alpha = 0.10f),
+                    border = BorderStroke(1.dp, projColor.copy(alpha = 0.55f))
                 ) {
                     Row(
                         modifier = Modifier
@@ -374,7 +711,7 @@ fun StormCandlestickChart(
                         )
                         Text(
                             text = "${TechnicalBrainEngine.formatSmartPrice(endPt.price)} (${"%+.1f".format(deltaPct)}%) · بازه ${"%+.1f".format(lowPct)}..${"%+.1f".format(highPct)}%",
-                            style = MonoNumberStyle.copy(fontSize = 11.sp),
+                            style = MonoNumberStyle.copy(fontSize = 11.sp).withNeonGlow(projColor, blurRadius = 8f, alpha = 0.55f),
                             color = projColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -383,7 +720,7 @@ fun StormCandlestickChart(
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(7.dp))
 
             val slice = remember(bars, visibleCount) {
                 bars.takeLast(min(visibleCount, bars.size))
@@ -393,9 +730,18 @@ fun StormCandlestickChart(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(265.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(StormBgDeep)
+                    .height(276.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFF0A1630), Color(0xFF050A18), Color(0xFF030610))
+                        )
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = NeonCyan.copy(alpha = 0.24f),
+                        shape = RoundedCornerShape(14.dp)
+                    )
                     .padding(horizontal = 6.dp, vertical = 10.dp)
             ) {
                 if (slice.size >= 5) {
@@ -428,21 +774,29 @@ fun StormCandlestickChart(
                             return (chartH * (1.0 - ((price - loP) / span))).toFloat().coerceIn(0f, chartH)
                         }
 
-                        // Horizontal grid lines
+                        // Horizontal & subtle vertical cyber-grid lines
                         for (g in 0..4) {
                             val y = chartH * (g / 4f)
-                            drawLine(ChartGrid, Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+                            drawLine(ChartGrid.copy(alpha = 0.65f), Offset(0f, y), Offset(w, y), strokeWidth = 1f)
+                        }
+                        for (vg in 1..4) {
+                            val x = histW * (vg / 5f)
+                            drawLine(ChartGrid.copy(alpha = 0.32f), Offset(x, 0f), Offset(x, chartH), strokeWidth = 0.9f)
                         }
 
-                        // Subtle shaded future forecast zone + NOW dashed divider
+                        // Subtle neon-tinted future forecast zone + NOW dashed divider
                         if (hasProj) {
                             drawRect(
-                                color = projColor.copy(alpha = 0.05f),
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(projColor.copy(alpha = 0.09f), projColor.copy(alpha = 0.02f)),
+                                    startX = histW,
+                                    endX = w
+                                ),
                                 topLeft = Offset(histW, 0f),
                                 size = Size(w - histW, chartH)
                             )
                             drawLine(
-                                color = StormTextMuted.copy(alpha = 0.45f),
+                                color = NeonCyan.copy(alpha = 0.45f),
                                 start = Offset(histW, 0f),
                                 end = Offset(histW, chartH),
                                 strokeWidth = 1.4f,
@@ -450,66 +804,139 @@ fun StormCandlestickChart(
                             )
                         }
 
-                        // SMC Order Blocks & FVGs across full width (including future zone!)
+                        // SMC Order Blocks & FVGs across full width (including future zone)
                         if (showSmc) {
                             tech.orderBlocks.filter { !it.mitigated }.forEach { ob ->
                                 val yTop = yOf(ob.high)
                                 val yBot = yOf(ob.low)
-                                val col = if (ob.isBullish) BullEmerald.copy(alpha = 0.14f) else BearCrimson.copy(alpha = 0.14f)
+                                val col = if (ob.isBullish) NeonEmerald.copy(alpha = 0.14f) else NeonMagenta.copy(alpha = 0.14f)
                                 drawRect(col, Offset(0f, min(yTop, yBot)), Size(w, max(4f, kotlin.math.abs(yBot - yTop))))
                             }
                             tech.fvgs.filter { !it.filled }.forEach { fvg ->
                                 val yTop = yOf(fvg.top)
                                 val yBot = yOf(fvg.bottom)
-                                val col = if (fvg.isBullish) AccentCyan.copy(alpha = 0.10f) else WarnAmber.copy(alpha = 0.10f)
+                                val col = if (fvg.isBullish) NeonCyan.copy(alpha = 0.11f) else NeonGold.copy(alpha = 0.11f)
                                 drawRect(col, Offset(0f, min(yTop, yBot)), Size(w, max(3f, kotlin.math.abs(yBot - yTop))))
                             }
                             val yPoc = yOf(tech.poc)
                             drawLine(
-                                color = WarnAmber.copy(alpha = 0.55f),
+                                color = NeonGold.copy(alpha = 0.65f),
                                 start = Offset(0f, yPoc),
                                 end = Offset(w, yPoc),
-                                strokeWidth = 1.5f,
+                                strokeWidth = 1.6f,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
                             )
                         }
 
-                        // Trade Plan SL / Entry / TP1 / TP2
+                        // Trade Plan SL / Entry / TP1 / TP2 with subtle glow
                         if (showPlan && plan.side != SignalDirection.NEUTRAL) {
                             val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 6f))
-                            drawLine(BearCrimson, Offset(0f, yOf(plan.sl)), Offset(w, yOf(plan.sl)), strokeWidth = 2f, pathEffect = dash)
-                            drawLine(AccentCyan, Offset(0f, yOf(plan.entry)), Offset(w, yOf(plan.entry)), strokeWidth = 1.6f)
-                            drawLine(BullEmerald, Offset(0f, yOf(plan.tp1)), Offset(w, yOf(plan.tp1)), strokeWidth = 2f, pathEffect = dash)
+                            val ySl = yOf(plan.sl)
+                            val yEn = yOf(plan.entry)
+                            val yTp1 = yOf(plan.tp1)
+                            drawLine(BearCrimson.copy(alpha = 0.25f), Offset(0f, ySl), Offset(w, ySl), strokeWidth = 5f)
+                            drawLine(BearCrimsonGlow, Offset(0f, ySl), Offset(w, ySl), strokeWidth = 2f, pathEffect = dash)
+                            drawLine(NeonCyan.copy(alpha = 0.22f), Offset(0f, yEn), Offset(w, yEn), strokeWidth = 4f)
+                            drawLine(NeonCyan, Offset(0f, yEn), Offset(w, yEn), strokeWidth = 1.6f)
+                            drawLine(NeonEmerald.copy(alpha = 0.24f), Offset(0f, yTp1), Offset(w, yTp1), strokeWidth = 5f)
+                            drawLine(NeonEmerald, Offset(0f, yTp1), Offset(w, yTp1), strokeWidth = 2f, pathEffect = dash)
                             if (plan.tp2 in loP..hiP) {
-                                drawLine(BullEmeraldGlow.copy(alpha = 0.7f), Offset(0f, yOf(plan.tp2)), Offset(w, yOf(plan.tp2)), strokeWidth = 1.5f, pathEffect = dash)
+                                drawLine(BullEmeraldGlow.copy(alpha = 0.72f), Offset(0f, yOf(plan.tp2)), Offset(w, yOf(plan.tp2)), strokeWidth = 1.5f, pathEffect = dash)
                             }
                         }
 
-                        // Candlesticks & Volume bars inside histW
+                        // Candlesticks & Neon Gradient Volume bars inside histW
                         val stepX = histW / slice.size.toFloat()
-                        val bodyW = (stepX * 0.64f).coerceIn(2f, 11f)
+                        val bodyW = (stepX * 0.66f).coerceIn(2.2f, 11.5f)
                         val maxVol = slice.maxOf { it.volume }.coerceAtLeast(1e-9)
 
                         slice.forEachIndexed { i, bar ->
                             val cx = i * stepX + stepX * 0.5f
                             val col = if (bar.isBull) BullEmerald else BearCrimson
+                            val glowCol = if (bar.isBull) NeonEmerald else NeonMagenta
 
-                            drawLine(col, Offset(cx, yOf(bar.high)), Offset(cx, yOf(bar.low)), strokeWidth = 1.5f)
                             val yOpen = yOf(bar.open)
                             val yClose = yOf(bar.close)
                             val top = min(yOpen, yClose)
-                            val bh = max(2f, kotlin.math.abs(yClose - yOpen))
-                            drawRect(col, Offset(cx - bodyW * 0.5f, top), Size(bodyW, bh))
+                            val bh = max(2.2f, kotlin.math.abs(yClose - yOpen))
 
-                            val vh = ((bar.volume / maxVol) * volH).toFloat().coerceAtLeast(1.5f)
+                            // Soft neon halo for strong volume impulse candles
+                            if (bar.volume > maxVol * 0.58) {
+                                drawRoundRect(
+                                    color = glowCol.copy(alpha = 0.22f),
+                                    topLeft = Offset(cx - bodyW * 0.85f, top - 2f),
+                                    size = Size(bodyW * 1.7f, bh + 4f),
+                                    cornerRadius = CornerRadius(4f, 4f)
+                                )
+                            }
+
+                            drawLine(glowCol.copy(alpha = 0.90f), Offset(cx, yOf(bar.high)), Offset(cx, yOf(bar.low)), strokeWidth = 1.55f)
+                            drawRoundRect(
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(glowCol, col),
+                                    startY = top,
+                                    endY = top + bh
+                                ),
+                                topLeft = Offset(cx - bodyW * 0.5f, top),
+                                size = Size(bodyW, bh),
+                                cornerRadius = CornerRadius(1.8f, 1.8f)
+                            )
+
+                            val vh = ((bar.volume / maxVol) * volH).toFloat().coerceAtLeast(1.8f)
+                            val vTop = volTop + volH - vh
                             drawRect(
-                                col.copy(alpha = 0.35f),
-                                Offset(cx - bodyW * 0.5f, volTop + volH - vh),
-                                Size(bodyW, vh)
+                                brush = Brush.verticalGradient(
+                                    colors = listOf(glowCol.copy(alpha = 0.58f), col.copy(alpha = 0.14f)),
+                                    startY = vTop,
+                                    endY = volTop + volH
+                                ),
+                                topLeft = Offset(cx - bodyW * 0.5f, vTop),
+                                size = Size(bodyW, vh)
                             )
                         }
 
-                        // EMA20, EMA50, VWAP smooth paths inside histW
+                        // Ichimoku Kumo Cloud (Luminous Span A / Span B shaded polygon) + Tenkan / Kijun lines
+                        if (showIchimoku && tech.ichimoku.spanASeries.isNotEmpty() && tech.ichimoku.spanBSeries.isNotEmpty()) {
+                            val sA = tech.ichimoku.spanASeries
+                            val sB = tech.ichimoku.spanBSeries
+                            for (i in 0 until slice.lastIndex) {
+                                val g0 = (startIdx + i).coerceAtMost(sA.lastIndex)
+                                val g1 = (startIdx + i + 1).coerceAtMost(sA.lastIndex)
+                                val x0 = i * stepX + stepX * 0.5f
+                                val x1 = (i + 1) * stepX + stepX * 0.5f
+                                val bullCloud = sA[g0] + sA[g1] >= sB[g0] + sB[g1]
+                                val cloudCol = if (bullCloud) NeonEmerald.copy(alpha = 0.15f) else NeonMagenta.copy(alpha = 0.15f)
+                                val quad = Path().apply {
+                                    moveTo(x0, yOf(sA[g0]))
+                                    lineTo(x1, yOf(sA[g1]))
+                                    lineTo(x1, yOf(sB[g1]))
+                                    lineTo(x0, yOf(sB[g0]))
+                                    close()
+                                }
+                                drawPath(quad, color = cloudCol)
+                            }
+
+                            fun drawIchiLine(series: List<Double>, color: Color, width: Float) {
+                                if (series.isEmpty()) return
+                                val path = Path()
+                                var started = false
+                                for (i in slice.indices) {
+                                    val gIdx = (startIdx + i).coerceAtMost(series.lastIndex)
+                                    val x = i * stepX + stepX * 0.5f
+                                    val y = yOf(series[gIdx])
+                                    if (!started) {
+                                        path.moveTo(x, y); started = true
+                                    } else {
+                                        path.lineTo(x, y)
+                                    }
+                                }
+                                drawPath(path, color = color, style = Stroke(width = width, cap = StrokeCap.Round))
+                            }
+                            drawIchiLine(tech.ichimoku.tenkanSeries, NeonCyan.copy(alpha = 0.80f), 1.6f)
+                            drawIchiLine(tech.ichimoku.kijunSeries, NeonGold.copy(alpha = 0.88f), 1.9f)
+                        }
+
+                        // EMA20, EMA50, VWAP luminous smooth paths inside histW
                         if (showEma) {
                             fun drawSeries(series: List<Double>, color: Color, width: Float) {
                                 if (series.isEmpty()) return
@@ -525,14 +952,15 @@ fun StormCandlestickChart(
                                         path.lineTo(x, y)
                                     }
                                 }
-                                drawPath(path, color = color, style = Stroke(width = width))
+                                drawPath(path, color = color.copy(alpha = 0.22f), style = Stroke(width = width + 3.2f, cap = StrokeCap.Round))
+                                drawPath(path, color = color, style = Stroke(width = width, cap = StrokeCap.Round))
                             }
                             drawSeries(tech.ema20Series, ChartEma20, 2.2f)
                             drawSeries(tech.ema50Series, ChartEma50, 2.2f)
-                            drawSeries(tech.vwapSeries, ChartVwap.copy(alpha = 0.8f), 1.6f)
+                            drawSeries(tech.vwapSeries, ChartVwap.copy(alpha = 0.85f), 1.6f)
                         }
 
-                        // Dashed Future Price Projection Curve + Confidence Envelope
+                        // Glowing Neon Dashed Future Price Projection Curve + Confidence Envelope
                         if (hasProj) {
                             val startX = (slice.lastIndex * stepX) + stepX * 0.5f
                             val futureSpanW = (w - startX - 8f).coerceAtLeast(16f)
@@ -541,7 +969,7 @@ fun StormCandlestickChart(
                             fun xOfStep(idx: Int): Float =
                                 startX + (idx.toFloat() / totalSteps.toFloat()) * futureSpanW
 
-                            // Shaded ATR confidence band polygon
+                            // Shaded neon ATR confidence band polygon
                             val bandPath = Path().apply {
                                 moveTo(xOfStep(0), yOf(projectionPoints[0].upperBand))
                                 for (k in 1 until projectionPoints.size) {
@@ -552,9 +980,15 @@ fun StormCandlestickChart(
                                 }
                                 close()
                             }
-                            drawPath(bandPath, color = projColor.copy(alpha = 0.13f))
+                            drawPath(
+                                path = bandPath,
+                                brush = Brush.horizontalGradient(
+                                    colors = listOf(projColor.copy(alpha = 0.22f), projColor.copy(alpha = 0.08f)),
+                                    startX = startX,
+                                    endX = w
+                                )
+                            )
 
-                            // Dashed upper & lower confidence cone envelope lines
                             val upperEnvPath = Path().apply {
                                 moveTo(xOfStep(0), yOf(projectionPoints[0].upperBand))
                                 for (k in 1 until projectionPoints.size) {
@@ -568,21 +1002,29 @@ fun StormCandlestickChart(
                                 }
                             }
                             val envDash = PathEffect.dashPathEffect(floatArrayOf(5f, 5f), 0f)
-                            drawPath(upperEnvPath, color = projColor.copy(alpha = 0.45f), style = Stroke(width = 1.4f, pathEffect = envDash))
-                            drawPath(lowerEnvPath, color = projColor.copy(alpha = 0.45f), style = Stroke(width = 1.4f, pathEffect = envDash))
+                            drawPath(upperEnvPath, color = projColor.copy(alpha = 0.50f), style = Stroke(width = 1.4f, pathEffect = envDash))
+                            drawPath(lowerEnvPath, color = projColor.copy(alpha = 0.50f), style = Stroke(width = 1.4f, pathEffect = envDash))
 
-                            // Bold Dashed Future Trajectory Line
+                            // Bold Glowing Neon Dashed Future Trajectory Line
                             val projPath = Path().apply {
                                 moveTo(xOfStep(0), yOf(projectionPoints[0].price))
                                 for (k in 1 until projectionPoints.size) {
                                     lineTo(xOfStep(k), yOf(projectionPoints[k].price))
                                 }
                             }
+                            // Soft wide neon aura underneath
+                            drawPath(
+                                path = projPath,
+                                color = projColor.copy(alpha = 0.26f),
+                                style = Stroke(width = 9.5f, cap = StrokeCap.Round)
+                            )
+                            // Crisp dashed neon core
                             drawPath(
                                 path = projPath,
                                 color = projColor,
                                 style = Stroke(
-                                    width = 3.4f,
+                                    width = 3.5f,
+                                    cap = StrokeCap.Round,
                                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(13f, 8f), 0f)
                                 )
                             )
@@ -591,47 +1033,60 @@ fun StormCandlestickChart(
                             val endPt = projectionPoints.last()
                             val endOffset = Offset(xOfStep(projectionPoints.lastIndex), yOf(endPt.price))
                             drawLine(
-                                color = projColor.copy(alpha = 0.40f),
+                                color = projColor.copy(alpha = 0.45f),
                                 start = Offset(histW, endOffset.y),
                                 end = Offset(w, endOffset.y),
                                 strokeWidth = 1.2f,
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
                             )
 
-                            // Waypoint dots at intermediate steps + glowing target node at final step
+                            // Glowing waypoints + target halo node
                             for (k in 3 until projectionPoints.size step 3) {
-                                drawCircle(
-                                    color = projColor,
-                                    radius = 3.5f,
-                                    center = Offset(xOfStep(k), yOf(projectionPoints[k].price))
-                                )
+                                val wp = Offset(xOfStep(k), yOf(projectionPoints[k].price))
+                                drawCircle(projColor.copy(alpha = 0.28f), radius = 6.5f, center = wp)
+                                drawCircle(projColor, radius = 3.2f, center = wp)
                             }
-                            drawCircle(projColor.copy(alpha = 0.28f), radius = 10f, center = endOffset)
-                            drawCircle(projColor, radius = 5.2f, center = endOffset)
+                            drawCircle(projColor.copy(alpha = 0.22f), radius = 14f, center = endOffset)
+                            drawCircle(projColor.copy(alpha = 0.45f), radius = 8.5f, center = endOffset)
+                            drawCircle(Color.White, radius = 4.2f, center = endOffset)
                         }
                     }
 
-                    // Physical Left Price Axis Labels (collision-free regardless of RTL/LTR)
-                    Text(
-                        text = TechnicalBrainEngine.formatSmartPrice(hiP),
-                        style = MonoNumberStyle.copy(fontSize = 10.sp),
-                        color = StormTextMuted,
+                    // Physical Left Price Axis Neon Pills (collision-free regardless of RTL/LTR)
+                    Surface(
                         modifier = Modifier
                             .align(AbsoluteAlignment.TopLeft)
-                            .padding(2.dp)
-                    )
-                    Text(
-                        text = TechnicalBrainEngine.formatSmartPrice(loP),
-                        style = MonoNumberStyle.copy(fontSize = 10.sp),
-                        color = StormTextMuted,
+                            .padding(2.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = StormBgDeep.copy(alpha = 0.80f),
+                        border = BorderStroke(0.8.dp, NeonCyan.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = TechnicalBrainEngine.formatSmartPrice(hiP),
+                            style = MonoNumberStyle.copy(fontSize = 9.5.sp),
+                            color = NeonCyan,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                    Surface(
                         modifier = Modifier
                             .align(AbsoluteAlignment.BottomLeft)
-                            .padding(bottom = 36.dp, start = 2.dp)
-                    )
+                            .padding(bottom = 36.dp, start = 2.dp),
+                        shape = RoundedCornerShape(6.dp),
+                        color = StormBgDeep.copy(alpha = 0.80f),
+                        border = BorderStroke(0.8.dp, StormBorder.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            text = TechnicalBrainEngine.formatSmartPrice(loP),
+                            style = MonoNumberStyle.copy(fontSize = 9.5.sp),
+                            color = StormTextSecondary,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
                 }
             }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(7.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly
@@ -639,12 +1094,8 @@ fun StormCandlestickChart(
                 LegendDot("EMA20", ChartEma20)
                 LegendDot("EMA50", ChartEma50)
                 LegendDot("VWAP", ChartVwap)
-                LegendDot("POC", WarnAmber)
-                LegendDot("مسیر آینده", when (analysis.consensus.direction) {
-                    SignalDirection.LONG -> BullEmeraldGlow
-                    SignalDirection.SHORT -> BearCrimsonGlow
-                    SignalDirection.NEUTRAL -> WarnAmberGlow
-                })
+                LegendDot("POC", NeonGold)
+                LegendDot("مسیر آینده", projColor)
             }
         }
     }
@@ -655,7 +1106,7 @@ private fun LegendDot(label: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(7.5.dp)
                 .clip(CircleShape)
                 .background(color)
         )
@@ -665,7 +1116,7 @@ private fun LegendDot(label: String, color: Color) {
 }
 
 /**
- * Animated Storm Radar Scope Canvas plotting live opportunities by score radius & direction hemisphere.
+ * Animated Cyber-Neon Storm Radar Scope Canvas plotting live opportunities by score radius & direction.
  */
 @Composable
 fun StormRadarCanvas(
@@ -683,29 +1134,48 @@ fun StormRadarCanvas(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(210.dp)
-            .clip(RoundedCornerShape(16.dp))
+            .height(216.dp)
+            .clip(RoundedCornerShape(18.dp))
             .background(
                 Brush.radialGradient(
-                    colors = listOf(Color(0xFF0E2336), StormBgDeep)
+                    colors = listOf(Color(0xFF0E2547), Color(0xFF071124), StormBgDeep)
                 )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.linearGradient(listOf(NeonCyan.copy(alpha = 0.50f), NeonPurple.copy(alpha = 0.35f))),
+                shape = RoundedCornerShape(18.dp)
             ),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize().padding(14.dp)) {
-            val rMax = min(size.width, size.height) * 0.46f
+            val rMax = min(size.width, size.height) * 0.45f
             val center = Offset(size.width * 0.5f, size.height * 0.5f)
 
             for (k in 1..4) {
                 drawCircle(
-                    color = AccentCyan.copy(alpha = 0.16f),
+                    color = if (k == 4) NeonCyan.copy(alpha = 0.32f) else NeonCyan.copy(alpha = 0.16f),
                     radius = rMax * (k / 4f),
                     center = center,
-                    style = Stroke(width = 1.2f)
+                    style = Stroke(width = if (k == 4) 1.5f else 1.1f)
                 )
             }
-            drawLine(AccentCyan.copy(alpha = 0.14f), Offset(center.x - rMax, center.y), Offset(center.x + rMax, center.y), 1f)
-            drawLine(AccentCyan.copy(alpha = 0.14f), Offset(center.x, center.y - rMax), Offset(center.x, center.y + rMax), 1f)
+            drawLine(NeonCyan.copy(alpha = 0.16f), Offset(center.x - rMax, center.y), Offset(center.x + rMax, center.y), 1f)
+            drawLine(NeonCyan.copy(alpha = 0.16f), Offset(center.x, center.y - rMax), Offset(center.x, center.y + rMax), 1f)
+
+            // Sweeping neon cone trail
+            drawArc(
+                brush = Brush.radialGradient(
+                    colors = listOf(NeonCyan.copy(alpha = 0.34f), NeonPurple.copy(alpha = 0.10f), Color.Transparent),
+                    center = center,
+                    radius = rMax
+                ),
+                startAngle = sweepAngle - 46f,
+                sweepAngle = 46f,
+                useCenter = true,
+                topLeft = Offset(center.x - rMax, center.y - rMax),
+                size = Size(rMax * 2f, rMax * 2f)
+            )
 
             val rad = sweepAngle * (PI / 180.0)
             val beamEnd = Offset(
@@ -713,11 +1183,14 @@ fun StormRadarCanvas(
                 center.y + (rMax * sin(rad)).toFloat()
             )
             drawLine(
-                brush = Brush.linearGradient(listOf(AccentCyan.copy(alpha = 0.05f), AccentCyan.copy(alpha = 0.85f)), center, beamEnd),
+                brush = Brush.linearGradient(listOf(NeonCyan.copy(alpha = 0.12f), NeonCyan), center, beamEnd),
                 start = center,
                 end = beamEnd,
-                strokeWidth = 2.6f
+                strokeWidth = 2.8f,
+                cap = StrokeCap.Round
             )
+            drawCircle(NeonCyan.copy(alpha = 0.35f), radius = 8f, center = center)
+            drawCircle(Color.White, radius = 3f, center = center)
 
             candidates.take(24).forEachIndexed { idx, c ->
                 val normDist = (1.0 - ((c.unifiedScore - 35.0) / 65.0).coerceIn(0.08, 0.94)).toFloat()
@@ -729,9 +1202,14 @@ fun StormRadarCanvas(
                 val aRad = baseDeg * (PI / 180.0)
                 val bx = center.x + (rMax * normDist * cos(aRad)).toFloat()
                 val by = center.y + (rMax * normDist * sin(aRad)).toFloat()
-                val col = directionColor(c.direction)
-                drawCircle(col.copy(alpha = 0.25f), radius = 11f, center = Offset(bx, by))
-                drawCircle(col, radius = 5f, center = Offset(bx, by))
+                val col = when (c.direction) {
+                    SignalDirection.LONG -> NeonEmerald
+                    SignalDirection.SHORT -> NeonMagenta
+                    SignalDirection.NEUTRAL -> NeonGold
+                }
+                drawCircle(col.copy(alpha = 0.24f), radius = 12f, center = Offset(bx, by))
+                drawCircle(col, radius = 4.8f, center = Offset(bx, by))
+                drawCircle(Color.White.copy(alpha = 0.85f), radius = 1.8f, center = Offset(bx, by))
             }
         }
 
@@ -741,9 +1219,9 @@ fun StormRadarCanvas(
                 .padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            LegendDot("پامپ / خرید (${candidates.count { it.direction == SignalDirection.LONG }})", BullEmerald)
-            LegendDot("دامپ / فروش (${candidates.count { it.direction == SignalDirection.SHORT }})", BearCrimson)
-            LegendDot("تحت نظر (${candidates.count { it.direction == SignalDirection.NEUTRAL }})", WarnAmber)
+            LegendDot("پامپ / خرید (${candidates.count { it.direction == SignalDirection.LONG }})", NeonEmerald)
+            LegendDot("دامپ / فروش (${candidates.count { it.direction == SignalDirection.SHORT }})", NeonMagenta)
+            LegendDot("تحت نظر (${candidates.count { it.direction == SignalDirection.NEUTRAL }})", NeonGold)
         }
     }
 }

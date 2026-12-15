@@ -2,6 +2,7 @@ package com.example.domain.engine
 
 import com.example.domain.model.Genesis64Result
 import com.example.domain.model.HistoricalBrainResult
+import com.example.domain.model.MarketTrendPulse
 import com.example.domain.model.NewsSnapshot
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.SignalVerdict
@@ -33,7 +34,8 @@ object TriBrainConsensusEngine {
         genesis: Genesis64Result,
         historical: HistoricalBrainResult,
         mtfAlignments: List<TimeframeAlignment>,
-        news: NewsSnapshot
+        news: NewsSnapshot,
+        marketTrend: MarketTrendPulse? = null
     ): Pair<UnifiedConsensus, TradePlan> {
 
         // Directional weighted score centered strictly at 50.0 (0..100)
@@ -44,10 +46,14 @@ object TriBrainConsensusEngine {
         val bullBrains = listOf(tech.direction, genesis.direction, historical.direction).count { it == SignalDirection.LONG }
         val bearBrains = listOf(tech.direction, genesis.direction, historical.direction).count { it == SignalDirection.SHORT }
 
-        // Candidate direction requires genuine directional majority & score edge
+        val hasBreakoutConfirmation = tech.priceAction.bosBodyConfirmed || tech.squeezeRelease
+
+        // Candidate direction requires unanimous 3-brain alignment (or 2-brain + strong institutional breakout)
         val candidateDir = when {
-            rawScore100 >= 57.0 && bullBrains >= 2 && bearBrains == 0 -> SignalDirection.LONG
-            rawScore100 <= 43.0 && bearBrains >= 2 && bullBrains == 0 -> SignalDirection.SHORT
+            rawScore100 >= 58.5 && bullBrains == 3 -> SignalDirection.LONG
+            rawScore100 <= 41.5 && bearBrains == 3 -> SignalDirection.SHORT
+            rawScore100 >= 64.0 && bullBrains == 2 && bearBrains == 0 && hasBreakoutConfirmation -> SignalDirection.LONG
+            rawScore100 <= 36.0 && bearBrains == 2 && bullBrains == 0 && hasBreakoutConfirmation -> SignalDirection.SHORT
             else -> SignalDirection.NEUTRAL
         }
 
@@ -61,21 +67,167 @@ object TriBrainConsensusEngine {
 
         val htf4h = validMtf.firstOrNull { it.timeframe == "4h" }
         val htf1d = validMtf.firstOrNull { it.timeframe == "1d" }
+        val htf1w = validMtf.firstOrNull { it.timeframe == "1w" }
+        val macroHtf = htf1w ?: htf1d ?: htf4h
         val strictHtfConflict = candidateDir != SignalDirection.NEUTRAL &&
-            (htf4h?.direction != SignalDirection.NEUTRAL && htf4h?.direction != candidateDir) &&
-            (htf1d?.direction != SignalDirection.NEUTRAL && htf1d?.direction != candidateDir)
-        val htfFullConfluence = candidateDir != SignalDirection.NEUTRAL &&
-            htf4h?.direction == candidateDir &&
-            htf1d?.direction == candidateDir
+            (
+                (htf4h?.direction != SignalDirection.NEUTRAL && htf4h?.direction != candidateDir &&
+                    htf1d?.direction != SignalDirection.NEUTRAL && htf1d?.direction != candidateDir) ||
+                    (htf1d != null && htf1d.direction != SignalDirection.NEUTRAL && htf1d.direction != candidateDir && htf1d.adx >= 18.0) ||
+                    (htf1w != null && htf1w.direction != SignalDirection.NEUTRAL && htf1w.direction != candidateDir)
+                )
+        // Alexander Elder Triple Screen: when higher-timeframe tide (1w/1d) is available, require active HTF tide confirmation (no neutral HTF chop)
+        val htfNoTideConfirmation = candidateDir != SignalDirection.NEUTRAL &&
+            macroHtf != null &&
+            macroHtf.direction != candidateDir
+        val htfFullConfluence = candidateDir != SignalDirection.NEUTRAL && (
+            (htf1w != null && htf1w.direction == candidateDir) ||
+                (htf4h?.direction == candidateDir && htf1d?.direction == candidateDir)
+            )
+
+        val atrSafe = tech.atr14.coerceAtLeast(tech.lastClose * 0.002)
+        val signedEma20DistAtr = when (candidateDir) {
+            SignalDirection.LONG -> (tech.lastClose - tech.ema20) / atrSafe
+            SignalDirection.SHORT -> (tech.ema20 - tech.lastClose) / atrSafe
+            SignalDirection.NEUTRAL -> 0.0
+        }
+        val signedKijunDistAtr = when (candidateDir) {
+            SignalDirection.LONG -> tech.ichimoku.kijunDistAtr
+            SignalDirection.SHORT -> -tech.ichimoku.kijunDistAtr
+            SignalDirection.NEUTRAL -> 0.0
+        }
+
+        val signedRet3Atr = when (candidateDir) {
+            SignalDirection.LONG -> tech.ret3Atr
+            SignalDirection.SHORT -> -tech.ret3Atr
+            SignalDirection.NEUTRAL -> 0.0
+        }
+        val dirRsi = when (candidateDir) {
+            SignalDirection.LONG -> tech.rsi14
+            SignalDirection.SHORT -> 100.0 - tech.rsi14
+            SignalDirection.NEUTRAL -> 50.0
+        }
+
+        // True Exhaustion / Wilder ADX & Keltner Climax Trap: blocks exhausted late-cycle chases (>2.45 ATR or ADX>34 unless smooth high-ER runaway)
+        val opposingRejection = (candidateDir == SignalDirection.LONG && tech.priceAction.patternDirection == SignalDirection.SHORT && tech.priceAction.patternStrength <= -0.45) ||
+            (candidateDir == SignalDirection.SHORT && tech.priceAction.patternDirection == SignalDirection.LONG && tech.priceAction.patternStrength >= 0.45)
+        val adxExhaustedTrap = candidateDir != SignalDirection.NEUTRAL &&
+            tech.adx14 > 36.0 &&
+            tech.priceAction.efficiencyRatio < 0.62
+        val climaxOverextended = candidateDir != SignalDirection.NEUTRAL && (
+            adxExhaustedTrap ||
+                (signedEma20DistAtr > 2.45 && tech.priceAction.efficiencyRatio < 0.60) ||
+                ((signedEma20DistAtr > 2.20 || signedKijunDistAtr > 3.20) && (opposingRejection || tech.ichimoku.flatKijunMagnet))
+            )
+
+        // Ultra-dry volume trap (blocks severely dead liquidity < 0.45x when extended)
+        val deadVolumeTrap = candidateDir != SignalDirection.NEUTRAL &&
+            tech.rvol < 0.45 &&
+            signedEma20DistAtr > 1.50 &&
+            !tech.squeezeRelease
 
         val deadChop = candidateDir != SignalDirection.NEUTRAL &&
-            tech.adx14 < 13.5 &&
-            !tech.squeezeRelease &&
-            abs(rawScore100 - 50.0) < 16.0
+            tech.adx14 < 20.0
+
+        // Institutional Kaufman Efficiency Ratio & Dreiss Choppiness Guard (blocks multi-week range chop)
+        val bosConfirmed = tech.priceAction.bosBodyConfirmed
+        val lowEfficiencyNoise = candidateDir != SignalDirection.NEUTRAL &&
+            tech.priceAction.efficiencyRatio < 0.32
+
+        val highChopTrap = candidateDir != SignalDirection.NEUTRAL &&
+            tech.priceAction.choppinessIndex > 49.0
+
+        // Scale-Invariant PPO Trend & Histogram Alignment (immune to bear-market dollar decay & flat-trend noise)
+        val macdOpposingTrap = candidateDir != SignalDirection.NEUTRAL && (
+            (candidateDir == SignalDirection.LONG && (tech.ppoLine <= 0.0 || tech.ppoHist < -0.18)) ||
+                (candidateDir == SignalDirection.SHORT && (tech.ppoLine >= 0.0 || tech.ppoHist > 0.18))
+            )
+
+        // Active Momentum Expansion & Cardwell RSI Regime Guard (blocks stalled EMA-hugging fakeouts)
+        val weakMomentumStallTrap = candidateDir != SignalDirection.NEUTRAL && (
+            dirRsi < 53.0 ||
+                signedRet3Atr < 0.25 ||
+                signedEma20DistAtr < 0.55
+            )
+
+        // Empirical Zero-Lookahead Historical Analog Conflict Guard (blocks only strong statistical conflicts >=5 matches)
+        val analogConflictTrap = candidateDir != SignalDirection.NEUTRAL && tech.analog.matchedCount >= 5 && (
+            (candidateDir == SignalDirection.LONG && tech.analog.bullishWinRatePct < 35) ||
+                (candidateDir == SignalDirection.SHORT && tech.analog.bullishWinRatePct > 65)
+            )
+
+        // Goichi Hosoda Ichimoku Golden Rules (San-Yaku Koten/Gyakuten): Chikou open, Kumo clear, TK aligned, Kijun escaped
+        val chikouBlockedTrap = candidateDir != SignalDirection.NEUTRAL &&
+            !tech.ichimoku.chikouOpenSpace
+
+        val kumoDeadChop = candidateDir != SignalDirection.NEUTRAL &&
+            tech.ichimoku.priceVsCloud == "INSIDE"
+
+        val tkMisalignedTrap = candidateDir != SignalDirection.NEUTRAL && (
+            (candidateDir == SignalDirection.LONG && tech.ichimoku.tenkan <= tech.ichimoku.kijun) ||
+                (candidateDir == SignalDirection.SHORT && tech.ichimoku.tenkan >= tech.ichimoku.kijun)
+            )
+
+        // Chaikin Money Flow (CMF20) Smart-Money Flow Alignment: block entries fighting opposing volume flow
+        val cmfConflictTrap = candidateDir != SignalDirection.NEUTRAL && !bosConfirmed && (
+            (candidateDir == SignalDirection.LONG && tech.cmf20 < -0.05) ||
+                (candidateDir == SignalDirection.SHORT && tech.cmf20 > 0.05)
+            )
+
+        val kijunHoverTrap = candidateDir != SignalDirection.NEUTRAL &&
+            signedKijunDistAtr < 0.40
+
+        // SuperTrend Volatility Floor Alignment (never trade against the active ATR trailing stop)
+        val superTrendConflict = candidateDir != SignalDirection.NEUTRAL && (
+            (candidateDir == SignalDirection.LONG && tech.supertrendDir < 0) ||
+                (candidateDir == SignalDirection.SHORT && tech.supertrendDir > 0)
+            )
+
+        // Al Brooks Trigger-Bar Close Conviction (never enter immediately after an opposing rejection bar)
+        val dirClosePos = when (candidateDir) {
+            SignalDirection.LONG -> tech.lastBarClosePos
+            SignalDirection.SHORT -> 1.0 - tech.lastBarClosePos
+            SignalDirection.NEUTRAL -> 0.5
+        }
+        val candleRejectionTrap = candidateDir != SignalDirection.NEUTRAL &&
+            dirClosePos < 0.45
+
+        // Richard Donchian Channel Boundary Edge (enter right at active breakout/breakdown frontier, never mid-range chop)
+        val distToBoundaryAtr = when (candidateDir) {
+            SignalDirection.LONG -> (tech.resistance - tech.lastClose) / atrSafe
+            SignalDirection.SHORT -> (tech.lastClose - tech.support) / atrSafe
+            SignalDirection.NEUTRAL -> 0.0
+        }
+        val midRangeNoEdgeTrap = candidateDir != SignalDirection.NEUTRAL &&
+            distToBoundaryAtr > 0.70
+
+        val opposingFakeout = (candidateDir == SignalDirection.LONG && tech.priceAction.fakeoutWarningFa.contains("صعودی")) ||
+            (candidateDir == SignalDirection.SHORT && tech.priceAction.fakeoutWarningFa.contains("نزولی"))
+
+        val severeMacroRiskOff = candidateDir == SignalDirection.LONG &&
+            marketTrend != null &&
+            marketTrend.totalCoinsEvaluated >= 20 &&
+            marketTrend.score0To100 <= 30.0 &&
+            rawScore100 < 68.0
 
         val marketRegimeFa = when {
+            tech.priceAction.bosBodyConfirmed -> "شکست ساختاری با بدنه (BOS تاییدشده)"
             tech.squeezeRelease -> "رهاسازی فشردگی (Breakout)"
             tech.squeezeOn -> "فشردگی و انباشت (Squeeze)"
+            kumoDeadChop -> "رنج مُرده داخل ابر کومو (تردید)"
+            lowEfficiencyNoise || highChopTrap -> "بازار پرنویز و زیگزاگی (ER پایین / CHOP بالا)"
+            deadChop -> "روند ضعیف و رنج فرسایشی (ADX پایین)"
+            analogConflictTrap -> "هشدار الگوی تاریخی مشابه (سابقه برگشت در این نماد)"
+            macdOpposingTrap -> "واگرایی/تضاد مومنتوم کوتاه‌مدت PPO"
+            weakMomentumStallTrap -> "شتاب ضعیف و عدم انبساط روند"
+            chikouBlockedTrap -> "چیکو-اسپن درگیر مقاومت/حمایت تاریخی"
+            tkMisalignedTrap -> "عدم هم‌سویی تنکان و کیجون (نقض سانیاکو)"
+            cmfConflictTrap -> "تضاد جریان پول هوشمند (CMF20 خلاف جهت)"
+            superTrendConflict -> "تضاد با روند نوسانی SuperTrend"
+            kijunHoverTrap -> "نوسان چسبیده به خط تعادل کیجون-سن"
+            candleRejectionTrap -> "کندل ماشه خلاف جهت / ریجکت شدو"
+            midRangeNoEdgeTrap -> "ناحیه میانی رنج (دور از لبه شکست)"
+            climaxOverextended -> "اشباع حرکتی / ریسک بازگشت به میانگین"
             tech.adx14 >= 26.0 && tech.plusDi > tech.minusDi -> "روند پرقدرت صعودی"
             tech.adx14 >= 26.0 && tech.minusDi > tech.plusDi -> "روند پرقدرت نزولی"
             tech.atrPct >= 4.2 -> "نوسان بالا (High Volatility)"
@@ -90,15 +242,70 @@ object TriBrainConsensusEngine {
         if (candidateDir == SignalDirection.NEUTRAL) {
             if (bullBrains > 0 && bearBrains > 0) {
                 vetoes.add("تضاد جهت بین سه مغز (خرید=$bullBrains | فروش=$bearBrains)")
+            } else if (bullBrains == 2 || bearBrains == 2) {
+                vetoes.add("عدم اجماع کامل هر سه مغز (برای ورود مطمئن هم‌سویی ۳ مغز لازم است)")
             } else {
                 vetoes.add("امتیاز اجماع سه‌مغز در ناحیه خنثی است (${"%.1f".format(rawScore100)}/100)")
             }
         }
+        if (lowEfficiencyNoise) {
+            vetoes.add("کارایی روند پایین است (ER=${"%.2f".format(tech.priceAction.efficiencyRatio)})؛ بازار در فاز نویز و زیگزاگ است")
+        }
+        if (highChopTrap) {
+            vetoes.add("شاخص آشفتگی بازار بالاست (CHOP=${"%.1f".format(tech.priceAction.choppinessIndex)})؛ ریسک رنج و استاپ‌هانت بالا")
+        }
+        if (analogConflictTrap) {
+            vetoes.add("الگوهای تاریخی مشابه این نماد (${tech.analog.matchedCount} مورد) سابقه برگشت در خلاف این جهت دارند")
+        }
+        if (macdOpposingTrap) {
+            vetoes.add("شتاب درصدی PPO خلاف جهت سیگنال است؛ مومنتوم کوتاه‌مدت در حال چرخش است")
+        }
+        if (weakMomentumStallTrap) {
+            vetoes.add("شتاب انبساط روند کافی نیست (RSI=${"%.1f".format(tech.rsi14)} / شتاب ۳کندلی ضعیف)؛ ریسک بازگشت به رنج")
+        }
+        if (chikouBlockedTrap) {
+            vetoes.add("چیکو-اسپن ایچیموکو فضای باز ندارد (درگیر قیمت یا ابر تاریخی)؛ ورود ممنوع")
+        }
+        if (tkMisalignedTrap) {
+            vetoes.add("چیدمان تنکان و کیجون هم‌جهت نیست (عدم تکمیل الگوی سه‌گانه ایچیموکو)")
+        }
+        if (cmfConflictTrap) {
+            vetoes.add("جریان پول هوشمند (CMF20=${"%+.2f".format(tech.cmf20)}) خلاف جهت معامله است؛ ریسک تله حجم")
+        }
+        if (superTrendConflict) {
+            vetoes.add("سیگنال در خلاف جهت روند SuperTrend است؛ ورود پرریسک مسدود شد")
+        }
+        if (kijunHoverTrap) {
+            vetoes.add("قیمت هنوز از خط تعادل کیجون-سن فاصله مطمئن نگرفته است؛ منتظر خروج بمانید")
+        }
+        if (candleRejectionTrap) {
+            vetoes.add("کندل بسته اخیر با ریجکت خلاف جهت بسته شد؛ منتظر تایید بدنه کندل بعدی بمانید")
+        }
+        if (midRangeNoEdgeTrap) {
+            vetoes.add("قیمت در میانه رنج و دور از لبه شکست ساختاری قرار دارد؛ ریسک برگشت بالا")
+        }
+        if (climaxOverextended) {
+            vetoes.add("اشباع شدید حرکتی (فاصله زیاد از EMA20/کیجون)؛ منتظر پولبک بمانید")
+        }
+        if (deadVolumeTrap) {
+            vetoes.add("حجم معاملات بسیار ضعیف است (RVOL=${"%.2f".format(tech.rvol)}x)؛ ریسک تله نقدینگی بالا")
+        }
         if (deadChop) {
-            vetoes.add("بازار در وضعیت رنج مُرده و بدون روند است (ADX=${"%.1f".format(tech.adx14)})؛ ریسک فیک‌اوت بالا")
+            vetoes.add("قدرت روند ضعیف است (ADX=${"%.1f".format(tech.adx14)} < 22)؛ ریسک فیک‌اوت و رنج بالا")
+        }
+        if (kumoDeadChop) {
+            vetoes.add("قیمت داخل ابر کومو (ناحیه تردید) است؛ تا خروج از ابر صبر کنید")
+        }
+        if (opposingFakeout) {
+            vetoes.add(tech.priceAction.fakeoutWarningFa)
+        }
+        if (severeMacroRiskOff) {
+            vetoes.add("نبض کل بازار در وضعیت ریسک‌گریز شدید است (${marketTrend?.score0To100?.toInt()}/100)؛ ریسک خرید بالا")
         }
         if (strictHtfConflict) {
-            vetoes.add("تضاد مستقیم با روند واقعی تایم‌فریم‌های بالاتر (4h و 1d)")
+            vetoes.add("تضاد مستقیم با روند واقعی تایم‌فریم‌های بالاتر (4h / 1d / 1w)")
+        } else if (htfNoTideConfirmation) {
+            vetoes.add("عدم تایید روند تایم‌فریم بالاتر (${macroHtf?.timeframe ?: "HTF"} خنثی/رنج است؛ ورود خلاف قانون سه‌صفحه‌ای)")
         } else if (candidateDir != SignalDirection.NEUTRAL && mtfOppositeCount >= 2 && mtfAlignedCount < 2) {
             vetoes.add("عدم تایید کافی در تایم‌فریم‌های چندگانه (MTF)")
         }
@@ -109,18 +316,25 @@ object TriBrainConsensusEngine {
             vetoes.add("ریسک خبر پرنوسان؛ برای ورود نیاز به اجماع قوی‌تر است")
         }
 
-        // Estimate realistic win probability from calibrated inputs (bounded 0.32..0.74)
+        // Estimate realistic win probability from calibrated inputs (bounded 0.32..0.82)
         val histProbForSide = when (candidateDir) {
             SignalDirection.LONG -> historical.longProb
             SignalDirection.SHORT -> historical.shortProb
             SignalDirection.NEUTRAL -> 0.50
         }
         val edgeMag = abs(rawScore100 - 50.0) / 50.0
+        val erBonus = if (tech.priceAction.efficiencyRatio >= 0.42 && tech.priceAction.choppinessIndex <= 44.0) 0.04 else 0.0
+        val bosBonus = if (tech.priceAction.bosBodyConfirmed) 0.05 else 0.0
+        val chikouBonus = if (tech.ichimoku.chikouOpenSpace) 0.02 else -0.04
+        val frontierBonus = if (dirClosePos >= 0.55 && distToBoundaryAtr <= 0.45 && signedRet3Atr >= 0.75) 0.04 else 0.0
+        val volImpulseBonus = if (tech.rvol >= 1.25 && signedEma20DistAtr <= 2.60) 0.02 else 0.0
         val winProbEst = IndicatorMath.clamp(
-            0.40 + edgeMag * 0.24 + (histProbForSide - 0.50) * 0.35 +
-                (mtfAgreementRatio - 0.5) * 0.08 + (if (htfFullConfluence) 0.03 else 0.0),
+            0.42 + edgeMag * 0.21 + (histProbForSide - 0.50) * 0.32 +
+                (mtfAgreementRatio - 0.5) * 0.08 + (if (htfFullConfluence) 0.03 else 0.0) +
+                erBonus + bosBonus + chikouBonus + frontierBonus + volImpulseBonus -
+                (if (opposingFakeout) 0.05 else 0.0),
             0.32,
-            0.74
+            0.82
         )
 
         // Build provisional TradePlan for the candidate side to verify Expected Value (EV > 0)
@@ -130,7 +344,24 @@ object TriBrainConsensusEngine {
         }
 
         val hasHardVeto = strictHtfConflict ||
+            htfNoTideConfirmation ||
+            lowEfficiencyNoise ||
+            highChopTrap ||
+            analogConflictTrap ||
+            macdOpposingTrap ||
+            weakMomentumStallTrap ||
+            chikouBlockedTrap ||
+            tkMisalignedTrap ||
+            cmfConflictTrap ||
+            superTrendConflict ||
+            kijunHoverTrap ||
+            candleRejectionTrap ||
+            midRangeNoEdgeTrap ||
+            climaxOverextended ||
+            deadVolumeTrap ||
             deadChop ||
+            kumoDeadChop ||
+            opposingFakeout ||
             genesis.qualityGateScore0To10 < 4.8 ||
             (candidateDir != SignalDirection.NEUTRAL && provisionalPlan.evNetPct <= 0.05) ||
             (mtfOppositeCount >= 2 && mtfAlignedCount < 2) ||
@@ -143,18 +374,25 @@ object TriBrainConsensusEngine {
         // Calibrated Confidence (no fake inflation!)
         val avgBrainConf = (tech.confidence * W_TECH) + (genesis.confidence * W_GENESIS) + (historical.confidence * W_HIST)
         val confidence = IndicatorMath.clamp(
-            avgBrainConf * (0.72 + 0.28 * mtfAgreementRatio) + (if (htfFullConfluence) 4.5 else 0.0) - vetoes.size * 6.0,
+            avgBrainConf * (0.72 + 0.28 * mtfAgreementRatio) +
+                (if (htfFullConfluence) 4.5 else 0.0) +
+                (if (tech.priceAction.bosBodyConfirmed) 4.0 else 0.0) +
+                (if (dirClosePos >= 0.55 && distToBoundaryAtr <= 0.45 && signedRet3Atr >= 0.65) 3.5 else 0.0) -
+                vetoes.size * 6.0,
             15.0,
-            94.0
+            95.0
         )
 
+        val notLateChase = !adxExhaustedTrap && (signedEma20DistAtr <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60)
         val verdict = when (finalDirection) {
             SignalDirection.LONG -> when {
-                rawScore100 >= 70.0 && bullBrains == 3 && mtfAgreementRatio >= 0.70 && confidence >= 68.0 -> SignalVerdict.STRONG_BUY
+                rawScore100 >= 70.0 && bullBrains == 3 && mtfAgreementRatio >= 0.70 && confidence >= 68.0 &&
+                    notLateChase && tech.priceAction.efficiencyRatio >= 0.38 -> SignalVerdict.STRONG_BUY
                 else -> SignalVerdict.BUY
             }
             SignalDirection.SHORT -> when {
-                rawScore100 <= 30.0 && bearBrains == 3 && mtfAgreementRatio >= 0.70 && confidence >= 68.0 -> SignalVerdict.STRONG_SELL
+                rawScore100 <= 30.0 && bearBrains == 3 && mtfAgreementRatio >= 0.70 && confidence >= 68.0 &&
+                    notLateChase && tech.priceAction.efficiencyRatio >= 0.38 -> SignalVerdict.STRONG_SELL
                 else -> SignalVerdict.SELL
             }
             SignalDirection.NEUTRAL -> SignalVerdict.WAIT

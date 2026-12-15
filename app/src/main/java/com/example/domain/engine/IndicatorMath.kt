@@ -467,6 +467,43 @@ object IndicatorMath {
         return if (avg > 1e-12) clamp(lastVol / avg, 0.05, 12.0) else 1.0
     }
 
+    /**
+     * Kaufman Efficiency Ratio (0.0 = pure chop/noise, 1.0 = clean directional trend).
+     */
+    fun efficiencyRatio(closes: List<Double>, period: Int = 14): Double {
+        val n = closes.size
+        if (n < period + 1) return 0.5
+        val netChange = abs(closes[n - 1] - closes[n - 1 - period])
+        var pathSum = 0.0
+        for (i in (n - period) until n) {
+            pathSum += abs(closes[i] - closes[i - 1])
+        }
+        return if (pathSum > 1e-12) clamp(netChange / pathSum, 0.0, 1.0) else 0.0
+    }
+
+    /**
+     * Choppiness Index (0..100): >61.8 indicates choppy sideways consolidation, <38.2 indicates strong directional trend.
+     */
+    fun choppinessIndex(bars: List<Candle>, period: Int = 14): Double {
+        val n = bars.size
+        if (n < period + 2) return 50.0
+        var sumTr = 0.0
+        var maxHi = Double.NEGATIVE_INFINITY
+        var minLo = Double.POSITIVE_INFINITY
+        for (i in (n - period) until n) {
+            val b = bars[i]
+            val prevClose = bars[i - 1].close
+            val tr = max(b.high - b.low, max(abs(b.high - prevClose), abs(b.low - prevClose)))
+            sumTr += tr
+            if (b.high > maxHi) maxHi = b.high
+            if (b.low < minLo) minLo = b.low
+        }
+        val span = (maxHi - minLo).coerceAtLeast(1e-12)
+        val ratio = (sumTr / span).coerceAtLeast(1.0)
+        val raw = 100.0 * kotlin.math.log10(ratio) / kotlin.math.log10(period.toDouble())
+        return clamp(raw, 0.0, 100.0)
+    }
+
     fun sigmoid(z: Double): Double {
         val cz = clamp(z, -30.0, 30.0)
         return 1.0 / (1.0 + kotlin.math.exp(-cz))

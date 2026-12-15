@@ -206,6 +206,11 @@ class GeminiDeepAuditService {
         val vetoes = if (a.consensus.vetoReasonsFa.isEmpty()) "بدون وتو"
         else a.consensus.vetoReasonsFa.joinToString(" ; ")
         val topNews = a.news.items.take(3).joinToString(" | ") { it.title }.ifBlank { "بدون خبر مهم" }
+        val ichi = a.technical.ichimoku
+        val pa = a.technical.priceAction
+        val forecastSummary = a.forecast?.let { f ->
+            "درجه ${f.forecastGrade} | صعود=${f.bullProbPct}% رنج=${f.sidewaysProbPct}% نزول=${f.bearProbPct}% | انرژی شکست=${f.breakoutEnergyPct}% | ریسک برگشت=${f.reversalRiskPct}% | مگنت بالا=${pFmt(f.upperMagnetPrice)} (${f.upperMagnetLabelFa}) | مگنت پایین=${pFmt(f.lowerMagnetPrice)} (${f.lowerMagnetLabelFa}) | آنالوگ k-NN: ${f.analog.summaryFa}"
+        } ?: "در دسترس نیست"
 
         return """
             گزارش کمی لحظه‌ای برای ممیزی عمیق:
@@ -213,8 +218,11 @@ class GeminiDeepAuditService {
             - نبض و روند کل بازار کریپتو: $marketTrendSummary
             - کیفیت داده OHLCV: سلامت ${(a.contract.integrityScore * 100).toInt()}% | کندل بسته: ${a.contract.closedBarsCount} | کندل گمشده: ${a.contract.missingBars}
             - اجماع نهایی سه‌مغز: ${a.consensus.verdict.labelFa} | امتیاز ${"%.1f".format(a.consensus.unifiedScore0To100)}/100 | اطمینان ${"%.1f".format(a.consensus.confidence0To100)}% | درجه ${a.consensus.signalGrade}
+            - پیش‌بینی استادانه کربن: $forecastSummary
             - وتوها و هشدارهای ریسک: $vetoes
             - مغز ۱ (تکنیکال ۱۶ موتوره): جهت ${a.technical.direction.name} | امتیاز ${"%.1f".format(a.technical.score0To10)}/10 | ۵ ستون ($pillarsSummary) | خرید=${a.technical.bullCount} فروش=${a.technical.bearCount} | ساختار=${a.technical.bosChochFa} | وایکوف=${a.technical.wyckoffPhaseFa} | RSI=${"%.1f".format(a.technical.rsi14)} | ADX=${"%.1f".format(a.technical.adx14)} | ATR%=${"%.2f".format(a.technical.atrPct)}% | RVOL=${"%.2f".format(a.technical.rvol)}x | Squeeze=${a.technical.squeezeOn || a.technical.squeezeRelease}
+            - ایچیموکو ۸ فاکتوره (${"%.1f".format(ichi.score0To10)}/10): ${ichi.summaryFa} | ${ichi.kumoTwistFa} | تنکان=${pFmt(ichi.tenkan)} کیجون=${pFmt(ichi.kijun)} (فاصله ${"%+.2f".format(ichi.kijunDistAtr)} ATR)
+            - پرایس‌اکشن خالص (${"%.1f".format(pa.score0To10)}/10): ${pa.summaryFa} | S/R Flip=${pa.srFlipZoneFa} | CHOP=${"%.1f".format(pa.choppinessIndex)} ER=${"%.2f".format(pa.efficiencyRatio)} ${if (pa.fakeoutWarningFa.isNotBlank()) "| ${pa.fakeoutWarningFa}" else ""}
             - مغز ۲ (جنسیس ۶۴ درس): جهت ${a.genesis.direction.name} | امتیاز جهت‌دار ${"%.1f".format(a.genesis.directionalScore0To10)}/10 | گیت کیفیت/ریسک ${"%.1f".format(a.genesis.qualityGateScore0To10)}/10 | دامنه‌های صعودی=${a.genesis.bullDomains} نزولی=${a.genesis.bearDomains}
             - مغز ۳ (حافظه تاریخی): جهت ${a.historical.direction.name} | شانس لانگ ${(a.historical.longProb * 100).toInt()}% | شانس شورت ${(a.historical.shortProb * 100).toInt()}% | ${a.historical.regimeSummaryFa} | محرک‌ها: ${a.historical.topDriversFa.joinToString(", ")}
             - تایم‌فریم‌های واقعی (MTF): $mtfSummary

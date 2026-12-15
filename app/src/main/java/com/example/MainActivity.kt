@@ -5,11 +5,15 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -39,6 +43,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -47,17 +53,20 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.ai.configureAppCheck
 import com.example.ui.StormViewModel
+import com.example.ui.components.StormNeonBackdrop
 import com.example.ui.screens.AnalyzeScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GenesisScreen
 import com.example.ui.screens.LabToolsScreen
 import com.example.ui.screens.RadarScreen
-import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentCyanSoft
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.StormBgDeep
 import com.example.ui.theme.StormSignalTheme
 import com.example.ui.theme.StormSurface
 import com.example.ui.theme.StormTextSecondary
+import com.example.ui.theme.withNeonGlow
 
 private enum class StormTab(val labelRes: Int, val icon: ImageVector, val testTag: String) {
     DASHBOARD(R.string.nav_dashboard, Icons.Rounded.Dashboard, "nav_dashboard"),
@@ -119,70 +128,101 @@ private fun StormSignalApp(
         viewModel.analyzeSymbol(sym, state.selectedInterval, state.selectedSource, forceRefresh = true)
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    StormNeonBackdrop(modifier = Modifier.fillMaxSize()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = StormBgDeep,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-            bottomBar = {
-                if (!useRail) {
-                    NavigationBar(containerColor = StormSurface) {
-                        StormTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
-                                label = {
-                                    Text(
-                                        text = stringResource(tab.labelRes),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = Color.Transparent,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = { SnackbarHost(snackbarHostState) },
+                bottomBar = {
+                    if (!useRail) {
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.2.dp)
+                                    .background(
+                                        Brush.horizontalGradient(
+                                            listOf(
+                                                Color.Transparent,
+                                                NeonCyan.copy(alpha = 0.65f),
+                                                NeonPurple.copy(alpha = 0.65f),
+                                                Color.Transparent
+                                            )
+                                        )
                                     )
-                                },
-                                modifier = Modifier.testTag(tab.testTag),
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = AccentCyan,
-                                    selectedTextColor = AccentCyan,
-                                    indicatorColor = AccentCyanSoft,
-                                    unselectedIconColor = StormTextSecondary,
-                                    unselectedTextColor = StormTextSecondary
-                                )
                             )
+                            NavigationBar(containerColor = StormSurface.copy(alpha = 0.94f)) {
+                                StormTab.entries.forEach { tab ->
+                                    val selected = currentTab == tab
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { currentTab = tab },
+                                        icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
+                                        label = {
+                                            Text(
+                                                text = stringResource(tab.labelRes),
+                                                style = if (selected) {
+                                                    MaterialTheme.typography.labelSmall.withNeonGlow(NeonCyan, 9f, 0.65f)
+                                                } else {
+                                                    MaterialTheme.typography.labelSmall
+                                                },
+                                                maxLines = 1
+                                            )
+                                        },
+                                        modifier = Modifier.testTag(tab.testTag),
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = NeonCyan,
+                                            selectedTextColor = NeonCyan,
+                                            indicatorColor = AccentCyanSoft.copy(alpha = 0.85f),
+                                            unselectedIconColor = StormTextSecondary,
+                                            unselectedTextColor = StormTextSecondary
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            }
-        ) { innerPadding ->
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(innerPadding)
-            ) {
-                if (useRail) {
-                    NavigationRail(containerColor = StormSurface) {
-                        StormTab.entries.forEach { tab ->
-                            val selected = currentTab == tab
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { currentTab = tab },
-                                icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
-                                label = { Text(stringResource(tab.labelRes), style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.testTag(tab.testTag),
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = AccentCyan,
-                                    selectedTextColor = AccentCyan,
-                                    indicatorColor = AccentCyanSoft,
-                                    unselectedIconColor = StormTextSecondary,
-                                    unselectedTextColor = StormTextSecondary
+            ) { innerPadding ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (useRail) {
+                        NavigationRail(containerColor = StormSurface.copy(alpha = 0.94f)) {
+                            StormTab.entries.forEach { tab ->
+                                val selected = currentTab == tab
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { currentTab = tab },
+                                    icon = { Icon(tab.icon, contentDescription = stringResource(tab.labelRes)) },
+                                    label = {
+                                        Text(
+                                            stringResource(tab.labelRes),
+                                            style = if (selected) {
+                                                MaterialTheme.typography.labelSmall.withNeonGlow(NeonCyan, 9f, 0.65f)
+                                            } else {
+                                                MaterialTheme.typography.labelSmall
+                                            }
+                                        )
+                                    },
+                                    modifier = Modifier.testTag(tab.testTag),
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = NeonCyan,
+                                        selectedTextColor = NeonCyan,
+                                        indicatorColor = AccentCyanSoft.copy(alpha = 0.85f),
+                                        unselectedIconColor = StormTextSecondary,
+                                        unselectedTextColor = StormTextSecondary
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
-                }
 
                 Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                     when (currentTab) {
@@ -249,5 +289,6 @@ private fun StormSignalApp(
                 }
             }
         }
+    }
     }
 }

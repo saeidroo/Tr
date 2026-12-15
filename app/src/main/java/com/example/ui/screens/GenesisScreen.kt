@@ -35,6 +35,7 @@ import com.example.domain.model.SignalDirection
 import com.example.ui.StormUiState
 import com.example.ui.components.DirectionPill
 import com.example.ui.components.MetricBadge
+import com.example.ui.components.NeonColorPill
 import com.example.ui.components.ScoreProgressBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StormCard
@@ -43,15 +44,20 @@ import com.example.ui.theme.AccentCyan
 import com.example.ui.theme.AccentCyanSoft
 import com.example.ui.theme.AccentIndigo
 import com.example.ui.theme.BearCrimsonGlow
-import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.BullEmeraldGlow
 import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonGold
+import com.example.ui.theme.NeonMagenta
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.StormBorder
 import com.example.ui.theme.StormSurfaceElevated
 import com.example.ui.theme.StormTextPrimary
 import com.example.ui.theme.StormTextSecondary
 import com.example.ui.theme.WarnAmber
 import com.example.ui.theme.WarnAmberGlow
+import com.example.ui.theme.withNeonGlow
 
 @Composable
 fun GenesisScreen(
@@ -92,10 +98,11 @@ fun GenesisScreen(
         item {
             SectionHeader(
                 title = "طوفان جنسیس ۶۴ درس (${analysis.canonicalSymbol})",
-                subtitle = "وزن‌دهی تخصصی ۷ دامنه کمی + جداسازی کامل گیت‌های کیفیت و ریسک"
+                subtitle = "وزن‌دهی تخصصی ۷ دامنه کمی + جداسازی کامل گیت‌های کیفیت و ریسک",
+                accentColor = NeonPurple
             )
             Spacer(Modifier.height(4.dp))
-            StormCard(borderColor = directionColor(g.direction).copy(alpha = 0.55f)) {
+            StormCard(borderColor = directionColor(g.direction).copy(alpha = 0.60f)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -103,7 +110,11 @@ fun GenesisScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("اجماع ۶۴ درس جنسیس", style = MaterialTheme.typography.titleMedium, color = StormTextPrimary)
+                            Text(
+                                "اجماع ۶۴ درس جنسیس",
+                                style = MaterialTheme.typography.titleMedium.withNeonGlow(directionColor(g.direction), 12f, 0.50f),
+                                color = StormTextPrimary
+                            )
                             Text(
                                 text = "اطمینان جنسیس: ${"%.0f".format(g.confidence)}% · دامنه‌های خنثی: ${g.neutralDomains}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -203,16 +214,16 @@ fun GenesisScreen(
 @Composable
 private fun GenesisLessonCard(lesson: GenesisLesson) {
     val col = if (!lesson.isDirectional) {
-        if (lesson.score0To10 >= 6.5) AccentCyan else WarnAmberGlow
+        if (lesson.score0To10 >= 6.5) NeonCyan else NeonGold
     } else {
         when (lesson.stance) {
-            SignalDirection.LONG -> BullEmeraldGlow
-            SignalDirection.SHORT -> BearCrimsonGlow
-            SignalDirection.NEUTRAL -> WarnAmberGlow
+            SignalDirection.LONG -> NeonEmerald
+            SignalDirection.SHORT -> NeonMagenta
+            SignalDirection.NEUTRAL -> NeonGold
         }
     }
 
-    StormCard {
+    StormCard(borderColor = col.copy(alpha = 0.35f)) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -220,24 +231,10 @@ private fun GenesisLessonCard(lesson: GenesisLesson) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Surface(shape = RoundedCornerShape(6.dp), color = StormSurfaceElevated) {
-                        Text(
-                            "#${lesson.id}",
-                            style = MonoNumberStyle.copy(fontSize = 11.sp),
-                            color = AccentCyan,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                    NeonColorPill(text = "#${lesson.id}", color = NeonCyan)
                     Text(lesson.titleFa, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
                 }
-                Surface(shape = RoundedCornerShape(8.dp), color = col.copy(alpha = 0.16f)) {
-                    Text(
-                        text = "${"%.1f".format(lesson.score0To10)}/10",
-                        style = MonoNumberStyle.copy(fontSize = 12.sp),
-                        color = col,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
+                NeonColorPill(text = "${"%.1f".format(lesson.score0To10)}/10", color = col)
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -246,7 +243,7 @@ private fun GenesisLessonCard(lesson: GenesisLesson) {
                 Text(
                     text = if (lesson.isDirectional) "جهت‌دار · ${lesson.domainNameFa}" else "گیت کیفیت/ریسک (غیرجهت‌دار)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (lesson.isDirectional) StormTextSecondary else AccentIndigo
+                    color = if (lesson.isDirectional) StormTextSecondary else NeonPurple
                 )
                 Text(lesson.metricText, style = MonoNumberStyle.copy(fontSize = 11.sp), color = StormTextPrimary)
             }

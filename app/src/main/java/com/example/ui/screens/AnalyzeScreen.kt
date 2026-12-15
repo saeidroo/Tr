@@ -57,10 +57,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -69,8 +71,14 @@ import com.example.data.network.MarketDataRepository
 import com.example.domain.engine.TechnicalBrainEngine
 import com.example.domain.model.SignalDirection
 import com.example.ui.StormUiState
+import com.example.ui.components.CarbonMasterForecastCard
 import com.example.ui.components.DirectionPill
 import com.example.ui.components.MetricBadge
+import com.example.ui.components.NeonColorPill
+import com.example.ui.components.NeonTableContainer
+import com.example.ui.components.NeonTableHeader
+import com.example.ui.components.NeonTableRow
+import com.example.ui.components.PriceActionIchimokuCard
 import com.example.ui.components.ScoreProgressBar
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StormCandlestickChart
@@ -87,6 +95,11 @@ import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.BullEmeraldGlow
 import com.example.ui.theme.MonoLargeStyle
 import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonGold
+import com.example.ui.theme.NeonMagenta
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.StormBorder
 import com.example.ui.theme.StormSurfaceElevated
 import com.example.ui.theme.StormTextMuted
@@ -95,6 +108,7 @@ import com.example.ui.theme.StormTextSecondary
 import com.example.ui.theme.WarnAmber
 import com.example.ui.theme.WarnAmberGlow
 import com.example.ui.theme.WarnAmberSoft
+import com.example.ui.theme.withNeonGlow
 
 @Composable
 fun AnalyzeScreen(
@@ -465,9 +479,16 @@ fun AnalyzeScreen(
             return@LazyColumn
         }
 
-        // Interactive Candlestick Chart + SMC + SL/TP
+        // Interactive Candlestick Chart + Ichimoku Kumo + SMC + SL/TP + Dashed Future Path
         item {
             StormCandlestickChart(analysis = analysis)
+        }
+
+        // Carbon-Grade Master Market Forecast Card (Bull/Range/Bear %, k-NN Analogs, Magnets, 3 Scenarios)
+        analysis.forecast?.let { fc ->
+            item {
+                CarbonMasterForecastCard(forecast = fc)
+            }
         }
 
         // Unified 3-Brain Consensus Hero Card
@@ -487,10 +508,14 @@ fun AnalyzeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text(c.verdict.labelFa, style = MaterialTheme.typography.titleLarge, color = vCol)
+                            Text(
+                                c.verdict.labelFa,
+                                style = MaterialTheme.typography.titleLarge.withNeonGlow(vCol, blurRadius = 18f, alpha = 0.65f),
+                                color = vCol
+                            )
                             Text(
                                 text = "$${TechnicalBrainEngine.formatSmartPrice(analysis.price)}  (${"%+.2f".format(analysis.change24hPct)}%)",
-                                style = MonoLargeStyle.copy(fontSize = 18.sp),
+                                style = MonoLargeStyle.copy(fontSize = 18.sp).withNeonGlow(NeonCyan, blurRadius = 11f, alpha = 0.42f),
                                 color = StormTextPrimary
                             )
                         }
@@ -574,31 +599,42 @@ fun AnalyzeScreen(
         item {
             SectionHeader(
                 title = stringResource(R.string.section_mtf),
-                subtitle = "دریافت مستقیم کندل واقعی هر تایم‌فریم (رفع باگ EMA جعلی)"
+                subtitle = "دریافت مستقیم کندل واقعی هر تایم‌فریم و ارزیابی هم‌راستایی روند",
+                accentColor = NeonCyan
             )
             Spacer(Modifier.height(4.dp))
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 analysis.mtfAlignments.forEach { tf ->
-                    val col = directionColor(tf.direction)
+                    val col = when (tf.direction) {
+                        SignalDirection.LONG -> NeonEmerald
+                        SignalDirection.SHORT -> NeonMagenta
+                        SignalDirection.NEUTRAL -> NeonGold
+                    }
                     Surface(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(14.dp),
-                        color = StormSurfaceElevated,
-                        border = BorderStroke(1.dp, col.copy(alpha = 0.4f))
+                        color = Color.Transparent,
+                        border = BorderStroke(1.1.dp, col.copy(alpha = 0.52f))
                     ) {
                         Column(
-                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            modifier = Modifier
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(col.copy(alpha = 0.14f), StormSurfaceElevated.copy(alpha = 0.92f))
+                                    )
+                                )
+                                .padding(vertical = 10.dp, horizontal = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(tf.timeframe, style = MonoNumberStyle, color = StormTextPrimary)
+                            Text(tf.timeframe, style = MonoNumberStyle.withNeonGlow(NeonCyan, 6f, 0.35f), color = StormTextPrimary)
                             Text(
                                 text = when (tf.direction) {
                                     SignalDirection.LONG -> "صعودی"
                                     SignalDirection.SHORT -> "نزولی"
                                     SignalDirection.NEUTRAL -> "خنثی"
                                 },
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.withNeonGlow(col, 9f, 0.55f),
                                 color = col,
                                 fontWeight = FontWeight.Bold
                             )
@@ -610,34 +646,69 @@ fun AnalyzeScreen(
             }
         }
 
-        // Structural Trade Plan (Guaranteed direction-aligned, NO AutoPilot!)
+        // Structural Trade Plan (Colorful Neon Levels Table — NO AutoPilot!)
         item {
             val plan = analysis.tradePlan
             val pFmt = { p: Double -> TechnicalBrainEngine.formatSmartPrice(p) }
             SectionHeader(
                 title = stringResource(R.string.section_trade_plan),
-                subtitle = "محاسبه دقیق SL/TP هم‌جهت با اجماع نهایی + ارزش انتظاری خالص پس از کارمزد"
+                subtitle = "جدول رنگی سطوح ورود، حد ضرر و اهداف سه‌گانه + ارزش انتظاری خالص پس از کارمزد",
+                accentColor = NeonEmerald
             )
             Spacer(Modifier.height(4.dp))
-            StormCard {
+            StormCard(borderColor = if (plan.side == SignalDirection.NEUTRAL) WarnAmber.copy(alpha = 0.5f) else NeonEmerald.copy(alpha = 0.5f)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (plan.side == SignalDirection.NEUTRAL) {
                         Text(plan.invalidationFa, style = MaterialTheme.typography.bodyMedium, color = WarnAmberGlow)
                     } else {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricBadge("ورود", pFmt(plan.entry), AccentCyan, Modifier.weight(1f))
-                            MetricBadge("حد ضرر (SL)", pFmt(plan.sl), BearCrimsonGlow, Modifier.weight(1f))
-                            MetricBadge("ریسک %", "${"%.2f".format(plan.slDistPct)}%", WarnAmber, Modifier.weight(1f))
+                        val tp1Pct = kotlin.math.abs((plan.tp1 - plan.entry) / plan.entry.coerceAtLeast(1e-9)) * 100.0
+                        val tp2Pct = kotlin.math.abs((plan.tp2 - plan.entry) / plan.entry.coerceAtLeast(1e-9)) * 100.0
+                        val tp3Pct = kotlin.math.abs((plan.tp3 - plan.entry) / plan.entry.coerceAtLeast(1e-9)) * 100.0
+
+                        data class PlanRow(val label: String, val price: String, val badge: String, val color: Color)
+                        val rows = listOf(
+                            PlanRow("نقطه ورود (${plan.side.labelFa})", pFmt(plan.entry), "ورود پایه", NeonCyan),
+                            PlanRow("حد ضرر (SL)", pFmt(plan.sl), "-${"%.2f".format(plan.slDistPct)}%", NeonMagenta),
+                            PlanRow("هدف اول (TP1)", pFmt(plan.tp1), "+${"%.1f".format(tp1Pct)}% · R:${"%.1f".format(plan.rr1)}", NeonEmerald),
+                            PlanRow("هدف دوم (TP2)", pFmt(plan.tp2), "+${"%.1f".format(tp2Pct)}% · R:${"%.1f".format(plan.rr2)}", BullEmeraldGlow),
+                            PlanRow("هدف سوم (TP3)", pFmt(plan.tp3), "+${"%.1f".format(tp3Pct)}% · R:${"%.1f".format(plan.rr3)}", NeonGold)
+                        )
+
+                        NeonTableContainer(accentColor = NeonEmerald) {
+                            NeonTableHeader(
+                                columns = listOf("سطح معاملاتی" to 1.4f, "قیمت دقیق" to 1.1f, "فاصله / R:R" to 1.2f),
+                                accentColor = NeonEmerald
+                            )
+                            rows.forEachIndexed { idx, r ->
+                                NeonTableRow(index = idx, accentColor = r.color) {
+                                    Text(
+                                        text = r.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = r.color,
+                                        modifier = Modifier.weight(1.4f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = r.price,
+                                        style = MonoNumberStyle.copy(fontSize = 12.sp).withNeonGlow(r.color, 6f, 0.35f),
+                                        color = StormTextPrimary,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.weight(1.1f),
+                                        maxLines = 1
+                                    )
+                                    Box(modifier = Modifier.weight(1.2f), contentAlignment = Alignment.CenterEnd) {
+                                        NeonColorPill(text = r.badge, color = r.color)
+                                    }
+                                }
+                                if (idx < rows.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.32f))
+                            }
                         }
+
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricBadge("TP1 (R:${"%.1f".format(plan.rr1)})", pFmt(plan.tp1), BullEmeraldGlow, Modifier.weight(1f))
-                            MetricBadge("TP2 (R:${"%.1f".format(plan.rr2)})", pFmt(plan.tp2), BullEmerald, Modifier.weight(1f))
-                            MetricBadge("TP3 (R:${"%.1f".format(plan.rr3)})", pFmt(plan.tp3), BullEmerald, Modifier.weight(1f))
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricBadge("شانس برد", "${(plan.winProbEst * 100).toInt()}%", AccentCyan, Modifier.weight(1f))
-                            MetricBadge("EV خالص", "${"%+.2f".format(plan.evNetPct)}%", if (plan.evNetPct > 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
-                            MetricBadge("ATR%", "${"%.2f".format(plan.atrPct)}%", StormTextPrimary, Modifier.weight(1f))
+                            MetricBadge("شانس برد", "${(plan.winProbEst * 100).toInt()}%", NeonCyan, Modifier.weight(1f))
+                            MetricBadge("EV خالص", "${"%+.2f".format(plan.evNetPct)}%", if (plan.evNetPct > 0) NeonEmerald else BearCrimsonGlow, Modifier.weight(1f))
+                            MetricBadge("ATR%", "${"%.2f".format(plan.atrPct)}%", NeonGold, Modifier.weight(1f))
                         }
                         Text(plan.invalidationFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
                         OutlinedButton(
@@ -645,11 +716,11 @@ fun AnalyzeScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("track_signal_button"),
-                            border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.6f))
+                            border = BorderStroke(1.2.dp, NeonCyan.copy(alpha = 0.70f))
                         ) {
-                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Rounded.BookmarkAdd, contentDescription = null, tint = NeonCyan, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("ثبت در پیگیری زنده ارزهای معرفی‌شده", color = AccentCyan, style = MaterialTheme.typography.labelMedium)
+                            Text("ثبت در پیگیری زنده ارزهای معرفی‌شده", color = NeonCyan, style = MaterialTheme.typography.labelMedium)
                         }
                     }
                 }
@@ -725,6 +796,11 @@ fun AnalyzeScreen(
             }
         }
 
+        // Institutional Pure Price Action & Full 8-Factor Ichimoku Kinko Hyo Card
+        item {
+            PriceActionIchimokuCard(tech = analysis.technical)
+        }
+
         // 16-Engine Professor TechnicalBrain Breakdown
         item {
             SectionHeader(
@@ -765,47 +841,37 @@ fun AnalyzeScreen(
                 Spacer(Modifier.height(6.dp))
             }
             val displayed = if (showAllEngines) analysis.technical.engines else analysis.technical.engines.take(6)
-            StormCard {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    displayed.forEachIndexed { idx, eng ->
-                        val col = when {
-                            eng.score0To10 >= 5.6 -> BullEmeraldGlow
-                            eng.score0To10 <= 4.4 -> BearCrimsonGlow
-                            else -> WarnAmberGlow
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary)
-                                    Surface(shape = RoundedCornerShape(5.dp), color = StormSurfaceElevated) {
-                                        Text(
-                                            eng.category,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = StormTextMuted,
-                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                        )
-                                    }
-                                }
-                                Text(eng.detailFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
-                            }
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = col.copy(alpha = 0.16f)
-                            ) {
-                                Text(
-                                    text = "${"%.1f".format(eng.score0To10)}/10",
-                                    style = MonoNumberStyle.copy(fontSize = 12.sp),
-                                    color = col,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.5f))
+            NeonTableContainer(accentColor = NeonCyan) {
+                NeonTableHeader(
+                    columns = listOf("موتور تحلیل و جزئیات" to 2.5f, "دسته" to 0.85f, "نمره" to 0.75f),
+                    accentColor = NeonCyan
+                )
+                displayed.forEachIndexed { idx, eng ->
+                    val col = when {
+                        eng.score0To10 >= 5.6 -> NeonEmerald
+                        eng.score0To10 <= 4.4 -> BearCrimsonGlow
+                        else -> NeonGold
                     }
+                    val catCol = when {
+                        eng.category.contains("روند") || eng.category.contains("ایچیموکو") -> NeonCyan
+                        eng.category.contains("ساختار") || eng.category.contains("پرایس") -> NeonPurple
+                        eng.category.contains("SMC") || eng.category.contains("نقدینگی") -> NeonMagenta
+                        eng.category.contains("مومنتوم") -> NeonGold
+                        else -> NeonEmerald
+                    }
+                    NeonTableRow(index = idx, accentColor = catCol) {
+                        Column(modifier = Modifier.weight(2.5f)) {
+                            Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(eng.detailFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        }
+                        Box(modifier = Modifier.weight(0.85f), contentAlignment = Alignment.Center) {
+                            NeonColorPill(text = eng.category, color = catCol)
+                        }
+                        Box(modifier = Modifier.weight(0.75f), contentAlignment = Alignment.CenterEnd) {
+                            NeonColorPill(text = "${"%.1f".format(eng.score0To10)}", color = col)
+                        }
+                    }
+                    if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
                 }
             }
         }

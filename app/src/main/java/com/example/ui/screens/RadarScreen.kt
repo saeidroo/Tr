@@ -61,8 +61,15 @@ import com.example.domain.model.RadarCandidate
 import com.example.domain.model.RadarEpisode
 import com.example.domain.model.SignalDirection
 import com.example.ui.StormUiState
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import com.example.ui.components.DirectionPill
 import com.example.ui.components.MetricBadge
+import com.example.ui.components.NeonColorPill
+import com.example.ui.components.NeonTableContainer
+import com.example.ui.components.NeonTableHeader
+import com.example.ui.components.NeonTableRow
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.StormCard
 import com.example.ui.components.StormRadarCanvas
@@ -74,6 +81,11 @@ import com.example.ui.theme.BearCrimsonGlow
 import com.example.ui.theme.BullEmerald
 import com.example.ui.theme.BullEmeraldGlow
 import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.NeonCyan
+import com.example.ui.theme.NeonEmerald
+import com.example.ui.theme.NeonGold
+import com.example.ui.theme.NeonMagenta
+import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.StormBorder
 import com.example.ui.theme.StormSurfaceElevated
 import com.example.ui.theme.StormTextMuted
@@ -81,6 +93,7 @@ import com.example.ui.theme.StormTextPrimary
 import com.example.ui.theme.StormTextSecondary
 import com.example.ui.theme.WarnAmber
 import com.example.ui.theme.WarnAmberGlow
+import com.example.ui.theme.withNeonGlow
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -428,20 +441,33 @@ fun RadarScreen(
             }
             "GAINERS" -> {
                 val list = scan?.topGainers.orEmpty()
-                items(list, key = { "g_${it.symbol}" }) { t ->
-                    TickerRowCard(ticker = t, onClick = { onSelectSymbol(t.symbol) })
+                item {
+                    NeonTickerTable(
+                        tickers = list,
+                        accentColor = NeonEmerald,
+                        onSelect = onSelectSymbol
+                    )
                 }
             }
             "LOSERS" -> {
                 val list = scan?.topLosers.orEmpty()
-                items(list, key = { "l_${it.symbol}" }) { t ->
-                    TickerRowCard(ticker = t, onClick = { onSelectSymbol(t.symbol) })
+                item {
+                    NeonTickerTable(
+                        tickers = list,
+                        accentColor = NeonMagenta,
+                        onSelect = onSelectSymbol
+                    )
                 }
             }
             "NEW" -> {
                 val list = scan?.newListings.orEmpty()
-                items(list, key = { "n_${it.symbol}" }) { t ->
-                    TickerRowCard(ticker = t, badgeText = "نوظهور / کوچک‌مارکت", onClick = { onSelectSymbol(t.symbol) })
+                item {
+                    NeonTickerTable(
+                        tickers = list,
+                        accentColor = NeonPurple,
+                        badgeText = "کوچک‌مارکت",
+                        onSelect = onSelectSymbol
+                    )
                 }
             }
             else -> {
@@ -661,30 +687,21 @@ private fun RadarCandidateCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(candidate.symbol, style = MaterialTheme.typography.titleMedium, color = StormTextPrimary, fontWeight = FontWeight.Bold)
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = gradeColor.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, gradeColor.copy(alpha = 0.5f))
-                    ) {
-                        Text(
-                            text = "رتبه ${candidate.huntGrade}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = gradeColor,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-                    Surface(shape = RoundedCornerShape(6.dp), color = AccentCyanSoft) {
-                        Text(tierText, style = MaterialTheme.typography.labelSmall, color = AccentCyan, modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp))
-                    }
+                    Text(
+                        candidate.symbol,
+                        style = MaterialTheme.typography.titleMedium.withNeonGlow(gradeColor, 9f, 0.45f),
+                        color = StormTextPrimary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    NeonColorPill(text = "رتبه ${candidate.huntGrade}", color = gradeColor)
+                    NeonColorPill(text = tierText, color = NeonCyan)
                 }
                 Column(horizontalAlignment = Alignment.End) {
                     Text("$${TechnicalBrainEngine.formatSmartPrice(candidate.price)}", style = MonoNumberStyle, color = StormTextPrimary)
                     Text(
                         "${"%+.2f".format(candidate.change24hPct)}%",
-                        style = MonoNumberStyle.copy(fontSize = 11.sp),
-                        color = if (candidate.change24hPct >= 0) BullEmeraldGlow else BearCrimsonGlow
+                        style = MonoNumberStyle.copy(fontSize = 11.sp).withNeonGlow(if (candidate.change24hPct >= 0) NeonEmerald else NeonMagenta, 7f, 0.45f),
+                        color = if (candidate.change24hPct >= 0) NeonEmerald else BearCrimsonGlow
                     )
                 }
             }
@@ -697,7 +714,8 @@ private fun RadarCandidateCard(
                 DirectionPill(candidate.direction, candidate.bucket.labelFa)
                 Text(
                     text = "نمره رادار: ${"%.0f".format(candidate.unifiedScore)}/100",
-                    style = MonoNumberStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
+                    style = MonoNumberStyle.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        .withNeonGlow(scoreColor, 9f, 0.55f),
                     color = scoreColor
                 )
             }
@@ -734,39 +752,63 @@ private fun RadarCandidateCard(
 }
 
 @Composable
-private fun TickerRowCard(
-    ticker: MarketTicker,
+private fun NeonTickerTable(
+    tickers: List<MarketTicker>,
+    accentColor: Color,
     badgeText: String? = null,
-    onClick: () -> Unit
+    onSelect: (String) -> Unit
 ) {
-    val chgCol = if (ticker.change24hPct >= 0) BullEmeraldGlow else BearCrimsonGlow
-    StormCard(
-        modifier = Modifier
-            .clickable(onClick = onClick)
-            .testTag("ticker_item_${ticker.symbol}")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(ticker.symbol, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
-                    if (badgeText != null) {
-                        Surface(shape = RoundedCornerShape(6.dp), color = AccentCyanSoft, border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.4f))) {
-                            Text(badgeText, style = MaterialTheme.typography.labelSmall, color = AccentCyan, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
-                        }
+    if (tickers.isEmpty()) {
+        StormCard {
+            Text(
+                "لیست خالی است؛ دکمه اسکن زنده رادار را لمس کنید.",
+                style = MaterialTheme.typography.bodySmall,
+                color = StormTextSecondary,
+                modifier = Modifier.padding(14.dp)
+            )
+        }
+        return
+    }
+    NeonTableContainer(accentColor = accentColor) {
+        NeonTableHeader(
+            columns = listOf("نماد و حجم ۲۴h" to 1.8f, "قیمت" to 1.0f, "تغییر ۲۴h" to 0.9f),
+            accentColor = accentColor
+        )
+        tickers.forEachIndexed { idx, t ->
+            val chgCol = if (t.change24hPct >= 0) NeonEmerald else NeonMagenta
+            NeonTableRow(
+                index = idx,
+                accentColor = chgCol,
+                modifier = Modifier
+                    .clickable { onSelect(t.symbol) }
+                    .testTag("ticker_item_${t.symbol}")
+            ) {
+                Column(modifier = Modifier.weight(1.8f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text(t.symbol, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary, maxLines = 1)
+                        if (badgeText != null) NeonColorPill(text = badgeText, color = NeonPurple)
                     }
+                    Text(
+                        "حجم $${"%.1f".format(t.quoteVolume24h / 1e6)}M · ${t.source}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StormTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text("حجم ۲۴h: $${"%.1f".format(ticker.quoteVolume24h / 1e6)}M · ${ticker.source}", style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                Text(
+                    text = "$${TechnicalBrainEngine.formatSmartPrice(t.price)}",
+                    style = MonoNumberStyle.copy(fontSize = 12.sp),
+                    color = StormTextPrimary,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1.0f),
+                    maxLines = 1
+                )
+                Box(modifier = Modifier.weight(0.9f), contentAlignment = Alignment.CenterEnd) {
+                    NeonColorPill(text = "${"%+.2f".format(t.change24hPct)}%", color = chgCol)
+                }
             }
-            Column(horizontalAlignment = Alignment.End) {
-                Text("$${TechnicalBrainEngine.formatSmartPrice(ticker.price)}", style = MonoNumberStyle, color = StormTextPrimary)
-                Text("${"%+.2f".format(ticker.change24hPct)}%", style = MonoNumberStyle.copy(fontSize = 12.sp), color = chgCol)
-            }
+            if (idx < tickers.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
         }
     }
 }

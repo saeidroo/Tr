@@ -171,6 +171,47 @@ data class SubEngineResult(
     val detailFa: String
 )
 
+data class IchimokuSnapshot(
+    val tenkan: Double = 0.0,
+    val kijun: Double = 0.0,
+    val spanA: Double = 0.0,
+    val spanB: Double = 0.0,
+    val futureSpanA: Double = 0.0,
+    val futureSpanB: Double = 0.0,
+    val cloudTop: Double = 0.0,
+    val cloudBot: Double = 0.0,
+    val priceVsCloud: String = "INSIDE", // ABOVE, INSIDE, BELOW
+    val tkCrossQualityFa: String = "خنثی",
+    val futureCloudBullish: Boolean = true,
+    val kumoTwistFa: String = "بدون چرخش",
+    val chikouOpenSpace: Boolean = false,
+    val kijunDistAtr: Double = 0.0,
+    val flatKijunMagnet: Boolean = false,
+    val kumoBreakoutFa: String = "",
+    val score0To10: Double = 5.0,
+    val summaryFa: String = "",
+    val tenkanSeries: List<Double> = emptyList(),
+    val kijunSeries: List<Double> = emptyList(),
+    val spanASeries: List<Double> = emptyList(),
+    val spanBSeries: List<Double> = emptyList()
+)
+
+data class PriceActionSnapshot(
+    val patternNameFa: String = "بدون الگوی خاص",
+    val patternDirection: SignalDirection = SignalDirection.NEUTRAL,
+    val patternStrength: Double = 0.0, // -1..+1
+    val srFlipZoneFa: String = "بدون پولبک سطح شکسته",
+    val liquidityPoolFa: String = "",
+    val bosBodyConfirmed: Boolean = false,
+    val fakeoutWarningFa: String = "",
+    val supportTouches: Int = 1,
+    val resistanceTouches: Int = 1,
+    val efficiencyRatio: Double = 0.5,
+    val choppinessIndex: Double = 50.0,
+    val score0To10: Double = 5.0,
+    val summaryFa: String = ""
+)
+
 data class TechnicalBrainResult(
     val direction: SignalDirection,
     val score0To10: Double,
@@ -216,7 +257,14 @@ data class TechnicalBrainResult(
     val bearCount: Int,
     val neutralCount: Int,
     val contradictionPenalty: Double,
-    val pillarScores: Map<String, Double> = emptyMap()
+    val pillarScores: Map<String, Double> = emptyMap(),
+    val ichimoku: IchimokuSnapshot = IchimokuSnapshot(),
+    val priceAction: PriceActionSnapshot = PriceActionSnapshot(),
+    val lastBarClosePos: Double = 0.5,
+    val ret3Atr: Double = 0.0,
+    val ppoLine: Double = 0.0,
+    val ppoHist: Double = 0.0,
+    val analog: AnalogMatchSummary = AnalogMatchSummary(0, 0, 0.0, 0.0, 50, "")
 ) {
     fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
 }
@@ -453,6 +501,45 @@ data class UnifiedConsensus(
     val marketRegimeFa: String = ""
 )
 
+data class ForecastScenario(
+    val id: String, // BULL, BASE, BEAR
+    val titleFa: String,
+    val probabilityPct: Int,
+    val targetPrice: Double,
+    val movePct: Double,
+    val triggerPrice: Double,
+    val triggerLabelFa: String
+)
+
+data class AnalogMatchSummary(
+    val matchedCount: Int,
+    val avgSimilarityPct: Int,
+    val medianFwd6Pct: Double,
+    val medianFwd12Pct: Double,
+    val bullishWinRatePct: Int,
+    val summaryFa: String
+)
+
+data class MasterMarketForecast(
+    val bullProbPct: Int,
+    val sidewaysProbPct: Int,
+    val bearProbPct: Int,
+    val dominantDirection: SignalDirection,
+    val expectedMove6Pct: Double,
+    val expectedMove12Pct: Double,
+    val expectedPrice12: Double,
+    val upperMagnetPrice: Double,
+    val upperMagnetLabelFa: String,
+    val lowerMagnetPrice: Double,
+    val lowerMagnetLabelFa: String,
+    val breakoutEnergyPct: Int,
+    val reversalRiskPct: Int,
+    val forecastGrade: String, // S, A, B, C
+    val masterCallFa: String,
+    val scenarios: List<ForecastScenario>,
+    val analog: AnalogMatchSummary
+)
+
 data class UnifiedAnalysisResult(
     val symbol: String,
     val canonicalSymbol: String,
@@ -471,7 +558,8 @@ data class UnifiedAnalysisResult(
     val mtfAlignments: List<TimeframeAlignment>,
     val backtest: BacktestResult,
     val news: NewsSnapshot,
-    val analyzedAtMs: Long
+    val analyzedAtMs: Long,
+    val forecast: MasterMarketForecast? = null
 )
 
 data class TrainingProgress(

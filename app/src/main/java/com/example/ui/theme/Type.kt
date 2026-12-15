@@ -1,12 +1,23 @@
 package com.example.ui.theme
 
 import androidx.compose.material3.Typography
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
+
+// Modern Geometric Persian Display Font (Rubik) paired with crisp Vazirmatn body + JetBrains Mono numbers
+val RubikDisplayFontFamily = FontFamily(
+    Font(R.font.rubik, FontWeight.Normal),
+    Font(R.font.rubik, FontWeight.Medium),
+    Font(R.font.rubik, FontWeight.SemiBold),
+    Font(R.font.rubik, FontWeight.Bold)
+)
 
 val VazirmatnFontFamily = FontFamily(
     Font(R.font.vazirmatn, FontWeight.Normal),
@@ -37,36 +48,48 @@ val MonoLargeStyle = TextStyle(
     fontFeatureSettings = "tnum"
 )
 
+/**
+ * Adds a refined Cyber-Neon luminous glow shadow to any TextStyle.
+ */
+fun TextStyle.withNeonGlow(glowColor: Color, blurRadius: Float = 16f, alpha: Float = 0.78f): TextStyle =
+    copy(
+        shadow = Shadow(
+            color = glowColor.copy(alpha = alpha),
+            offset = Offset(0f, 0f),
+            blurRadius = blurRadius
+        )
+    )
+
 val StormTypography = Typography(
     displaySmall = TextStyle(
-        fontFamily = VazirmatnFontFamily,
+        fontFamily = RubikDisplayFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
         lineHeight = 34.sp
     ),
     headlineSmall = TextStyle(
-        fontFamily = VazirmatnFontFamily,
+        fontFamily = RubikDisplayFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 20.sp,
-        lineHeight = 28.sp
+        fontSize = 21.sp,
+        lineHeight = 29.sp
     ),
     titleLarge = TextStyle(
-        fontFamily = VazirmatnFontFamily,
+        fontFamily = RubikDisplayFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 18.sp,
+        fontSize = 18.5.sp,
         lineHeight = 26.sp
     ),
     titleMedium = TextStyle(
-        fontFamily = VazirmatnFontFamily,
+        fontFamily = RubikDisplayFontFamily,
         fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
+        fontSize = 15.5.sp,
         lineHeight = 22.sp
     ),
     titleSmall = TextStyle(
-        fontFamily = VazirmatnFontFamily,
+        fontFamily = RubikDisplayFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 13.sp,
-        lineHeight = 18.sp
+        fontSize = 13.5.sp,
+        lineHeight = 19.sp
     ),
     bodyLarge = TextStyle(
         fontFamily = VazirmatnFontFamily,
@@ -84,7 +107,7 @@ val StormTypography = Typography(
         fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 11.5.sp,
-        lineHeight = 17.sp
+        lineHeight = 17.5.sp
     ),
     labelLarge = TextStyle(
         fontFamily = VazirmatnFontFamily,

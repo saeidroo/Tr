@@ -2,39 +2,55 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// Obsidian Storm Institutional Dark Palette
-val StormBgDeep = Color(0xFF070B14)
-val StormSurface = Color(0xFF0E1525)
-val StormSurfaceElevated = Color(0xFF151F33)
-val StormSurfaceHighest = Color(0xFF1D2A44)
-val StormBorder = Color(0xFF263552)
-val StormBorderSubtle = Color(0xFF1A263D)
+// Cyber-Carbon Obsidian Luxury Dark Palette
+val StormBgDeep = Color(0xFF050812)
+val StormBgAuroraTop = Color(0xFF0B142C)
+val StormBgAuroraMid = Color(0xFF090E20)
+val StormSurface = Color(0xFF0C1326)
+val StormSurfaceElevated = Color(0xFF131E38)
+val StormSurfaceHighest = Color(0xFF1C2B4D)
+val StormBorder = Color(0xFF283B63)
+val StormBorderSubtle = Color(0xFF1A2847)
 
-val StormTextPrimary = Color(0xFFF1F5F9)
-val StormTextSecondary = Color(0xFF94A3B8)
-val StormTextMuted = Color(0xFF64748B)
+val StormTextPrimary = Color(0xFFF5F8FF)
+val StormTextSecondary = Color(0xFFA3B4D0)
+val StormTextMuted = Color(0xFF6B7FA3)
 
-// Semantic Market & Signal Colors
-val BullEmerald = Color(0xFF10B981)
-val BullEmeraldSoft = Color(0xFF064E3B)
-val BullEmeraldGlow = Color(0xFF34D399)
+// Vivid Neon Semantic Market & Signal Colors
+val BullEmerald = Color(0xFF00E599)
+val BullEmeraldSoft = Color(0xFF053B2C)
+val BullEmeraldGlow = Color(0xFF3BFFBE)
 
-val BearCrimson = Color(0xFFEF4444)
-val BearCrimsonSoft = Color(0xFF7F1D1D)
-val BearCrimsonGlow = Color(0xFFF87171)
+val BearCrimson = Color(0xFFFF3B6B)
+val BearCrimsonSoft = Color(0xFF4A1023)
+val BearCrimsonGlow = Color(0xFFFF6B93)
 
-val WarnAmber = Color(0xFFF59E0B)
-val WarnAmberSoft = Color(0xFF78350F)
-val WarnAmberGlow = Color(0xFFFBBF24)
+val WarnAmber = Color(0xFFFFB82E)
+val WarnAmberSoft = Color(0xFF4A3107)
+val WarnAmberGlow = Color(0xFFFFD566)
 
-val AccentCyan = Color(0xFF22D3EE)
-val AccentCyanSoft = Color(0xFF164E63)
-val AccentIndigo = Color(0xFF818CF8)
-val AccentViolet = Color(0xFFA78BFA)
+val AccentCyan = Color(0xFF00E5FF)
+val AccentCyanSoft = Color(0xFF0A394D)
+val AccentIndigo = Color(0xFF8B7CFF)
+val AccentViolet = Color(0xFFC084FC)
 
-// Chart Overlay Colors
-val ChartEma20 = Color(0xFF38BDF8)
-val ChartEma50 = Color(0xFFF59E0B)
-val ChartEma200 = Color(0xFFC084FC)
-val ChartVwap = Color(0xFF22D3EE)
-val ChartGrid = Color(0xFF1E293B)
+// Extended Cyber-Neon Accents for Colorful Tables, Glows & Badges
+val NeonCyan = Color(0xFF00F0FF)
+val NeonEmerald = Color(0xFF00FFA3)
+val NeonMagenta = Color(0xFFFF2E93)
+val NeonPurple = Color(0xFFA855F7)
+val NeonGold = Color(0xFFFFD147)
+val NeonBlue = Color(0xFF3B82F6)
+
+// Glassmorphic Card & Colorful Table Surface Tokens
+val NeonCardGradStart = Color(0xFF121C36)
+val NeonCardGradEnd = Color(0xFF0A1021)
+val TableHeaderBg = Color(0xFF152342)
+val TableRowAltBg = Color(0xFF0F1830)
+
+// Chart Overlay Colors (High-Contrast Neon)
+val ChartEma20 = Color(0xFF00E5FF)
+val ChartEma50 = Color(0xFFFFB82E)
+val ChartEma200 = Color(0xFFD946EF)
+val ChartVwap = Color(0xFF8B7CFF)
+val ChartGrid = Color(0xFF1B2947)
