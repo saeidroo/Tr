@@ -1,0 +1,390 @@
+{
+  "version": "V23.0.334_STAGE3_GENESIS_FULL64_CONNECTED",
+  "base_archive": "TradingSignalAIPro_V23.0.334_RADAR_PARTIAL_LEARNING_RELAXED_STAGE3.zip",
+  "base_archive_sha256": "15411c2e6996e96fcda67b501743b6cefe48a1d504839c555cdf0803c6c875bf",
+  "genesis_runtime_archive": "TradingSignalAIPro_V23.0.334_GENESIS_FULL_64_RUNTIME.zip",
+  "genesis_runtime_sha256": "8e2fdbe08063bc03e5eaa38570fcfb7fdc080066fa527433f44a615ad1367573",
+  "mode": "SHADOW_ONLY",
+  "real_orders_enabled": false,
+  "affects_radar_membership": false,
+  "affects_radar_order": false,
+  "affects_radar_rank": false,
+  "genesis_score_until_oos_calibration": null,
+  "files": [
+    {
+      "path": "BUILD_REPORT_V23.0.334_STAGE3_GENESIS_FULL64_CONNECTED_FA.md",
+      "size": 4948,
+      "sha256": "6cad7cff3c16e5c28ccad0baa09e672be10b2bdfcc28c77b4a967c7df0602ef9"
+    },
+    {
+      "path": "README.md",
+      "size": 4156,
+      "sha256": "4df44a92c1d85c9e8be294a606db92237c5df42ad3f2d5207dbd33cf5a2f471b"
+    },
+    {
+      "path": "backend/api.py",
+      "size": 196764,
+      "sha256": "13c90bfc8c21ddae04260a21112c28846a854ab9f6ffaa902c983be1a08cc32a"
+    },
+    {
+      "path": "backend/learning/storm_genesis_advanced.py",
+      "size": 68570,
+      "sha256": "594a2c60ae680a19fee8271b1c338161db112af97203e26003d4c2538fd77c19"
+    },
+    {
+      "path": "backend/learning/storm_genesis_archive_adapters.py",
+      "size": 21740,
+      "sha256": "1172a519e81e2e6038e7a5911ef43adcf4ab2d86c76491d29c613e7e2b9640e6"
+    },
+    {
+      "path": "backend/learning/storm_genesis_audit.py",
+      "size": 6690,
+      "sha256": "b3ae91ceee4df7efa9120f4767a9a99acfd002865fae0e3797c1217df2497937"
+    },
+    {
+      "path": "backend/learning/storm_genesis_availability_migration.py",
+      "size": 9310,
+      "sha256": "229f36f4275e21691a634846376c9605b3356ac18b3b5c68a31f9dd4d3ae7afb"
+    },
+    {
+      "path": "backend/learning/storm_genesis_bybit_aggregation.py",
+      "size": 9426,
+      "sha256": "1cc2a25247333384ff99aa192d4f26e9ee65b0ec2a83deea55c09b157e73bcc7"
+    },
+    {
+      "path": "backend/learning/storm_genesis_consensus.py",
+      "size": 55005,
+      "sha256": "2b0ee4217ab65e8987c93d6d66b6413f53d45d1debaee81e64a647a75864171c"
+    },
+    {
+      "path": "backend/learning/storm_genesis_context.py",
+      "size": 119337,
+      "sha256": "ee34913939b8e291cc2059eed2f1548b2d131cef203feb97750da61c411245b4"
+    },
+    {
+      "path": "backend/learning/storm_genesis_extended.py",
+      "size": 32836,
+      "sha256": "60ceec5eaba48dbe1802ad13b4d3b581380d00506c4e4abb9ddfb2dc266ce570"
+    },
+    {
+      "path": "backend/learning/storm_genesis_foundation.py",
+      "size": 91341,
+      "sha256": "4c02c67044b27d2dfc6abd1b6ad20b55bd7f679cf8a81f3ceea3eff784397156"
+    },
+    {
+      "path": "backend/learning/storm_genesis_free_sources.py",
+      "size": 12750,
+      "sha256": "f02a69a54e087c50726fa626237ae5f177314b75e4bd559d6c6e25fa015a9feb"
+    },
+    {
+      "path": "backend/learning/storm_genesis_history_reader.py",
+      "size": 19873,
+      "sha256": "dce47386ba7d993c136ef8f666c65af4355d2bab73804f812609c91701a08086"
+    },
+    {
+      "path": "backend/learning/storm_genesis_import.py",
+      "size": 9219,
+      "sha256": "8a905ee5d474d057da9a757bf02bf76f96f7d163a1cfda320f82c30de73809c6"
+    },
+    {
+      "path": "backend/learning/storm_genesis_lessons_31_35.py",
+      "size": 41228,
+      "sha256": "58b5ebab3de7d61c4cc05c504a15d02e0c050e7bc12c070be7046c6cad4c7d13"
+    },
+    {
+      "path": "backend/learning/storm_genesis_lessons_36_40.py",
+      "size": 37805,
+      "sha256": "92bf3f1575143a94410e07c88c9fb8dbda926d19340c404f229f12fe76d8b7d4"
+    },
+    {
+      "path": "backend/learning/storm_genesis_lessons_41_45.py",
+      "size": 22308,
+      "sha256": "5a78d2937c35db4ada426e04f38fc3e3042eafee980ae07072a54279de2579ac"
+    },
+    {
+      "path": "backend/learning/storm_genesis_lessons_46_50.py",
+      "size": 20611,
+      "sha256": "5b2999741c61a09a013ef23a7aee21e7e0d0230a24cd4b222e4e6327710ea070"
+    },
+    {
+      "path": "backend/learning/storm_genesis_lessons_51_55.py",
+      "size": 21999,
+      "sha256": "42333e83fca5102909e5565cfe1edaf93163eb7446f509895a63e03838a03efa"
+    },
+    {
+      "path": "backend/learning/storm_genesis_lessons_56_60.py",
+      "size": 34152,
+      "sha256": "7a20fdcae37c2de641baf873ebef7e71f81c601a8cc74222e6a7056040c906b5"
+    },
+    {
+      "path": "backend/learning/storm_genesis_lessons_61_64.py",
+      "size": 25706,
+      "sha256": "00f2fc93b025ed9f555d54dc6e6feaadab014f4e1d8fbe7583c5d208193d0732"
+    },
+    {
+      "path": "backend/learning/storm_genesis_market_dynamics.py",
+      "size": 63125,
+      "sha256": "c9feb96168411a5591834a3040b70b25fc52cbe497ac2347be7568188f95569c"
+    },
+    {
+      "path": "backend/learning/storm_genesis_market_structure.py",
+      "size": 24942,
+      "sha256": "ecf28d3a0b1eaf21b37db49818f8f46875b419dd9ddd0bdb89da01f95e89ddde"
+    },
+    {
+      "path": "backend/learning/storm_genesis_model.py",
+      "size": 19821,
+      "sha256": "62daa1459f3c6e0e541acb8a50e86f6635cdda87dbdf5dd42d16e252d2cad90c"
+    },
+    {
+      "path": "backend/learning/storm_genesis_research.py",
+      "size": 42208,
+      "sha256": "6760ef6bee98b860fea7c79a31bf5be200e2877daecc609496100bc1588899a4"
+    },
+    {
+      "path": "backend/learning/storm_genesis_source_catalog.py",
+      "size": 27542,
+      "sha256": "35d94d5050138f83d959acd55bce3c7e7d782da958c2e97cb705dd3eb09bfcdc"
+    },
+    {
+      "path": "frontend/app.js",
+      "size": 179090,
+      "sha256": "13579288bd6b68e29b828455d2d35f840dd13c4a8b2ff4ad2a7908bc64c7dda7"
+    },
+    {
+      "path": "frontend/index.html",
+      "size": 85238,
+      "sha256": "89594b5e8f034d329fbdd391edeb8a1ffd4dd5b7a22cae67d4037678141822ad"
+    },
+    {
+      "path": "frontend/opportunity-radar.js",
+      "size": 13157,
+      "sha256": "77598e7044c52315f76c68c83073bad80fd0b135e911aae7ec448b8aa166839b"
+    },
+    {
+      "path": "smoke_check.py",
+      "size": 3096,
+      "sha256": "84b318142f371c5e14b8938f57cd4fe86c846325f0535f8e8bd386a3ee02e279"
+    },
+    {
+      "path": "tests/test_news_genesis_bridge.py",
+      "size": 12792,
+      "sha256": "b2277d3af858cebd2da1554be03d064aaed243ed9cf1a71e2f95bab1891a853c"
+    },
+    {
+      "path": "tests/test_storm_genesis_advanced.py",
+      "size": 52439,
+      "sha256": "5fecb6bb9017f99a263b2b97a8d38c4fce2f4a54ed03fd467f53076a0cdce1a8"
+    },
+    {
+      "path": "tests/test_storm_genesis_archive_adapters.py",
+      "size": 9382,
+      "sha256": "b2488e0355cf80762d183f7b23c7c284a3a6a18ef41dec25485f41290211d9ea"
+    },
+    {
+      "path": "tests/test_storm_genesis_availability_migration.py",
+      "size": 5502,
+      "sha256": "62d0675e7dd59c8863c1b3f61e743075bf183e7f08c2029b80bfe216e62efa7d"
+    },
+    {
+      "path": "tests/test_storm_genesis_bybit_aggregation.py",
+      "size": 4660,
+      "sha256": "9b6f0a00ca08ae9f6efb9e727177784a55a5b525bf34cd1bab6e81369a699251"
+    },
+    {
+      "path": "tests/test_storm_genesis_consensus.py",
+      "size": 42555,
+      "sha256": "49c5b6ed69e7e9606377befe7ac495ae95c0f803711792312f9c367ab8b2e4ea"
+    },
+    {
+      "path": "tests/test_storm_genesis_context.py",
+      "size": 93640,
+      "sha256": "7f6bf828bf830cc8a468eec842f8e6a000228bf27a6eda9cdfe144ae5f1f6735"
+    },
+    {
+      "path": "tests/test_storm_genesis_extended.py",
+      "size": 13263,
+      "sha256": "e2bbfe4fbc11efaf8abbcd7a6c20c2fbb223c5cbc8a706b8e1387ab983a9ac1d"
+    },
+    {
+      "path": "tests/test_storm_genesis_foundation.py",
+      "size": 83824,
+      "sha256": "0d6b3a2b172dd6009ecc2d11dedd834d1a9114e71645aa4a6fb7aba4a540d459"
+    },
+    {
+      "path": "tests/test_storm_genesis_free_sources.py",
+      "size": 2046,
+      "sha256": "13739ca857c4cdb07ddb06444a75fd35ba7a0f9829d8d99aa3a0d6b7a1877cbc"
+    },
+    {
+      "path": "tests/test_storm_genesis_full_runner_output.py",
+      "size": 1346,
+      "sha256": "9a01eb8650e707373e4e5414b7c330bc45ae62d6b3b1870671717b0565e5235b"
+    },
+    {
+      "path": "tests/test_storm_genesis_history_reader.py",
+      "size": 11969,
+      "sha256": "afba5ed45613c07ebedf286dbfde64c3ce961449245f3e924d4a811ef18db049"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson10_binance_archive_probe.py",
+      "size": 4322,
+      "sha256": "f0295841bbb508ea9525c167c9bb35b85b88a26eafe8405370f7bab25fba8f23"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson10_binance_breadth_archive.py",
+      "size": 13971,
+      "sha256": "deb0e8a3f76b4dc8f2ba59a80fef3d419b569f373cd87d6bf81b3ac687d8f0d9"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson11_binance_correlation_archive.py",
+      "size": 6671,
+      "sha256": "5c04c46936503dae3bc97485f07901993def89364250851b951f338e7cf0d240"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson12_historical.py",
+      "size": 6608,
+      "sha256": "490b5dd61f2dfe97634f06d040e1a746b2815ca732cce5fff4c7bd658879c911"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson13_historical.py",
+      "size": 3759,
+      "sha256": "0c0e0dffaab371313a05fb919b8eedf9397173801ee9ea954e8dee55a7299243"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson14_historical_archive.py",
+      "size": 15508,
+      "sha256": "92a66f98077f6c76162969541a05d8b049f2ff29b8d17e39920c6fc90be53030"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson27_historical.py",
+      "size": 5589,
+      "sha256": "e1cac6ad67f8b3ab17fcb986db0752e6450f4908f050f0c9ac2a6ce256c4e073"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson31_historical.py",
+      "size": 4172,
+      "sha256": "7b06c0edbb05dc1f70dded72d0ee8b83df5e71c7d685e73c67f48c77545784a2"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson32_historical.py",
+      "size": 3732,
+      "sha256": "af3fcb621e66ef8b77a5c0cace1788ee71993634e8d50168824a98049ecbc0fb"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson33_historical.py",
+      "size": 6299,
+      "sha256": "3953e47a1f39ae1a4d6f2b060b5b3b4da8ab6cfe061de320a37d95a5c1c16826"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson3_15m.py",
+      "size": 8074,
+      "sha256": "a6e3c40c84dde5f3c10e164f08f685fd090920cd4b3abdebe4fc0ed1a9dd0b62"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson3_intraday.py",
+      "size": 9317,
+      "sha256": "e479b57c8f239478de00390ddfe71c4a37e63d3c04f90c341c8705cf5a780ec4"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson3_multiyear.py",
+      "size": 11067,
+      "sha256": "b58e7c13bc0be21cc79b16bba2027ce3c6f38d167679836d448f44ccdf35527c"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson3_sensitivity.py",
+      "size": 10931,
+      "sha256": "9b528dddfcc37d853dc30b3f2f08ff0e8cd60913b0fcd4df1d25c44203e732ca"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson3_walk_forward.py",
+      "size": 5829,
+      "sha256": "3ba564e4aa3b186e375f2947b5b701152293b1bc64ff08f1a4f359358e8b020e"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson5_historical.py",
+      "size": 5411,
+      "sha256": "7ebce6d2d53d32a5118c1215b5ac62db18dc0931f67ac33ec490546d94c381da"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson6_historical.py",
+      "size": 5797,
+      "sha256": "acb30905212a775e4780e036d29fc8110238cabcf1deee556c01eda684775be7"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson7_historical.py",
+      "size": 5060,
+      "sha256": "23c77776d80cbc09cd71e6f28b606b14ed27d868fb42ea70168b7c44443a9608"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson8_cryptostruct_archive.py",
+      "size": 8306,
+      "sha256": "680c4477d02adfc31eeb249e1e10890ef43b43906c4c8c22e03174124da2a78d"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson9_cryptostruct_archive.py",
+      "size": 4768,
+      "sha256": "97bd203ae0342e45783aa6cd43b2fece3d01bb52a53f83f8c152e639f2f1ffa9"
+    },
+    {
+      "path": "tests/test_storm_genesis_lesson_synthetic_audit.py",
+      "size": 8561,
+      "sha256": "e9dc796f9904da75628b7188116513968afec0dfeb9c23d2f1f41c5f7e98a708"
+    },
+    {
+      "path": "tests/test_storm_genesis_lessons_31_35.py",
+      "size": 32550,
+      "sha256": "2cb260b28a33466d1b5246e803458f0445be39a9407aed56638b2f9e5e8d46c5"
+    },
+    {
+      "path": "tests/test_storm_genesis_lessons_36_40.py",
+      "size": 33274,
+      "sha256": "0aed6b87c3ca4a55d23c8feac3e8b2491e068924f386633a72f2918aad324b60"
+    },
+    {
+      "path": "tests/test_storm_genesis_lessons_41_45.py",
+      "size": 9979,
+      "sha256": "1fdf6fa938969c1036b902b52ef3dfa9aa75077edd382e71b4a177de6a20fe9f"
+    },
+    {
+      "path": "tests/test_storm_genesis_lessons_46_50.py",
+      "size": 11826,
+      "sha256": "e22a0c8e2a9196fe8a341623e974a43f91326d93dc503e7263d5aeedf33b623f"
+    },
+    {
+      "path": "tests/test_storm_genesis_lessons_51_55.py",
+      "size": 8379,
+      "sha256": "6d0f6127243f3db9ded783633a4dcefdb9c9c0be223410def212d2396ff57770"
+    },
+    {
+      "path": "tests/test_storm_genesis_lessons_56_64.py",
+      "size": 27691,
+      "sha256": "0f86545e980bf33ffae5470359d355a5d40bf6c9d92e3e16f818326c5ab361d8"
+    },
+    {
+      "path": "tests/test_storm_genesis_market_dynamics.py",
+      "size": 45166,
+      "sha256": "f3d2fccc55a74425dd224efa4cfadd6c7d5b59976dcb3a84a71bca67be878e72"
+    },
+    {
+      "path": "tests/test_storm_genesis_market_structure.py",
+      "size": 21353,
+      "sha256": "70df5d82baad70cdaa259d2818f5f69f0e10c0c1b921fbb01336ccaf39872142"
+    },
+    {
+      "path": "tests/test_storm_genesis_research.py",
+      "size": 14853,
+      "sha256": "593021fd1a7a8285b35870a3f577038a468f9e460785eba5645cc8b97b76a962"
+    },
+    {
+      "path": "tests/test_storm_genesis_source_catalog.py",
+      "size": 9070,
+      "sha256": "719f0aabd2c631d9957faedb392a23aaeffd0110825169e15f19ed3488db7923"
+    },
+    {
+      "path": "tests/test_v23_0_334_stage3_genesis_integration.py",
+      "size": 2433,
+      "sha256": "cee88be5981152d3562bbfb0681683a936dc2aadf39bc6783813191ced99a538"
+    }
+  ]
+}

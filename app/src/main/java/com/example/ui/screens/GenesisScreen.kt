@@ -1,0 +1,235 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.domain.model.GenesisLesson
+import com.example.domain.model.SignalDirection
+import com.example.ui.StormUiState
+import com.example.ui.components.DirectionPill
+import com.example.ui.components.MetricBadge
+import com.example.ui.components.ScoreProgressBar
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StormCard
+import com.example.ui.components.directionColor
+import com.example.ui.theme.AccentCyan
+import com.example.ui.theme.AccentCyanSoft
+import com.example.ui.theme.AccentIndigo
+import com.example.ui.theme.BearCrimsonGlow
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldGlow
+import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.StormBorder
+import com.example.ui.theme.StormSurfaceElevated
+import com.example.ui.theme.StormTextPrimary
+import com.example.ui.theme.StormTextSecondary
+import com.example.ui.theme.WarnAmber
+import com.example.ui.theme.WarnAmberGlow
+
+@Composable
+fun GenesisScreen(
+    state: StormUiState
+) {
+    val analysis = state.analysis
+    if (analysis == null) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text("ابتدا یک نماد را تحلیل کنید تا ۶۴ درس جنسیس بارگذاری شوند.", style = MaterialTheme.typography.bodyMedium, color = StormTextSecondary)
+        }
+        return
+    }
+
+    val g = analysis.genesis
+    var filterMode by remember { mutableStateOf("ALL") }
+    var selectedDomain by remember { mutableStateOf<String?>(null) }
+
+    val filteredLessons = remember(g.lessons, filterMode, selectedDomain) {
+        g.lessons.filter { lesson ->
+            val matchDomain = selectedDomain == null || lesson.domainId == selectedDomain
+            val matchMode = when (filterMode) {
+                "DIR" -> lesson.isDirectional
+                "GATE" -> !lesson.isDirectional
+                "BULL" -> lesson.isDirectional && lesson.stance == SignalDirection.LONG
+                "BEAR" -> lesson.isDirectional && lesson.stance == SignalDirection.SHORT
+                else -> true
+            }
+            matchDomain && matchMode
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Overview Card highlighting the FIXED directional vs quality gate separation
+        item {
+            SectionHeader(
+                title = "طوفان جنسیس ۶۴ درس (${analysis.canonicalSymbol})",
+                subtitle = "جداسازی کامل دروس جهت‌دار از گیت‌های کیفیت/ریسک (رفع باگ بایاس صعودی دامنه ۷)"
+            )
+            Spacer(Modifier.height(4.dp))
+            StormCard(borderColor = directionColor(g.direction).copy(alpha = 0.55f)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("اجماع ۶۴ درس", style = MaterialTheme.typography.titleMedium, color = StormTextPrimary)
+                        DirectionPill(g.direction)
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricBadge("امتیاز جهت‌دار", "${"%.1f".format(g.directionalScore0To10)}/10", directionColor(g.direction), Modifier.weight(1f))
+                        MetricBadge("گیت کیفیت/ریسک", "${"%.1f".format(g.qualityGateScore0To10)}/10", AccentCyan, Modifier.weight(1f))
+                        MetricBadge("دامنه‌ها (B/S)", "${g.bullDomains} / ${g.bearDomains}", StormTextPrimary, Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        // 8 Domains Summary
+        item {
+            SectionHeader(title = "۸ دامنه تخصصی جنسیس", subtitle = "برای فیلتر کردن روی هر دامنه لمس کنید")
+            Spacer(Modifier.height(4.dp))
+            StormCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    g.domains.forEach { d ->
+                        val isSel = selectedDomain == d.id
+                        val scoreShow = if (d.isQualityDomain) d.qualityAvg else d.directionalAvg
+                        val col = if (d.isQualityDomain) AccentIndigo else directionColor(d.stance)
+                        val tag = if (d.isQualityDomain) "گیت کیفیت" else d.stance.name
+                        Surface(
+                            onClick = { selectedDomain = if (isSel) null else d.id },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSel) AccentCyanSoft.copy(alpha = 0.5f) else StormSurfaceElevated,
+                            border = BorderStroke(1.dp, if (isSel) AccentCyan else StormBorder.copy(alpha = 0.4f)),
+                            modifier = Modifier.testTag("genesis_domain_${d.id}")
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                ScoreProgressBar(
+                                    label = "${d.nameFa} ($tag)",
+                                    score0To100 = scoreShow * 10.0,
+                                    color = col,
+                                    trailingText = "${"%.1f".format(scoreShow)}/10"
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Lesson Type Filter Chips
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val modes = listOf(
+                    "ALL" to "همه (۶۴)",
+                    "DIR" to "جهت‌دار (${g.lessons.count { it.isDirectional }})",
+                    "GATE" to "گیت کیفیت/ریسک (${g.lessons.count { !it.isDirectional }})",
+                    "BULL" to "صعودی",
+                    "BEAR" to "نزولی"
+                )
+                items(modes) { (k, lbl) ->
+                    FilterChip(
+                        selected = filterMode == k,
+                        onClick = { filterMode = k },
+                        label = { Text(lbl, style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier.testTag("genesis_filter_$k"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentCyanSoft,
+                            selectedLabelColor = AccentCyan
+                        )
+                    )
+                }
+            }
+        }
+
+        items(filteredLessons, key = { it.id }) { lesson ->
+            GenesisLessonCard(lesson)
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun GenesisLessonCard(lesson: GenesisLesson) {
+    val col = if (!lesson.isDirectional) {
+        if (lesson.score0To10 >= 6.5) AccentCyan else WarnAmberGlow
+    } else {
+        when (lesson.stance) {
+            SignalDirection.LONG -> BullEmeraldGlow
+            SignalDirection.SHORT -> BearCrimsonGlow
+            SignalDirection.NEUTRAL -> WarnAmberGlow
+        }
+    }
+
+    StormCard {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Surface(shape = RoundedCornerShape(6.dp), color = StormSurfaceElevated) {
+                        Text(
+                            "#${lesson.id}",
+                            style = MonoNumberStyle.copy(fontSize = 11.sp),
+                            color = AccentCyan,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                    Text(lesson.titleFa, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
+                }
+                Surface(shape = RoundedCornerShape(8.dp), color = col.copy(alpha = 0.16f)) {
+                    Text(
+                        text = "${"%.1f".format(lesson.score0To10)}/10",
+                        style = MonoNumberStyle.copy(fontSize = 12.sp),
+                        color = col,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = if (lesson.isDirectional) "جهت‌دار · ${lesson.domainNameFa}" else "گیت کیفیت/ریسک (غیرجهت‌دار)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (lesson.isDirectional) StormTextSecondary else AccentIndigo
+                )
+                Text(lesson.metricText, style = MonoNumberStyle.copy(fontSize = 11.sp), color = StormTextPrimary)
+            }
+            Text(lesson.explanationFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+        }
+    }
+}

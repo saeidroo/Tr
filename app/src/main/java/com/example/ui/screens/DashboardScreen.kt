@@ -1,0 +1,453 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Psychology
+import androidx.compose.material.icons.rounded.Radar
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.domain.engine.TechnicalBrainEngine
+import com.example.domain.model.GlanceAsset
+import com.example.domain.model.SignalDirection
+import com.example.ui.StormUiState
+import com.example.ui.components.DirectionPill
+import com.example.ui.components.MetricBadge
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StormCard
+import com.example.ui.components.verdictColor
+import com.example.ui.theme.AccentCyan
+import com.example.ui.theme.AccentCyanSoft
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BearCrimsonGlow
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldGlow
+import com.example.ui.theme.BullEmeraldSoft
+import com.example.ui.theme.MonoLargeStyle
+import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.StormBorder
+import com.example.ui.theme.StormSurface
+import com.example.ui.theme.StormSurfaceElevated
+import com.example.ui.theme.StormTextMuted
+import com.example.ui.theme.StormTextPrimary
+import com.example.ui.theme.StormTextSecondary
+import com.example.ui.theme.WarnAmber
+
+@Composable
+fun DashboardScreen(
+    state: StormUiState,
+    onRefreshAll: () -> Unit,
+    onOpenSymbol: (String) -> Unit,
+    onGoToRadar: () -> Unit,
+    onGoToLab: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Hero Header Banner (Explicitly pure analysis — NO AutoPilot!)
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, AccentCyan.copy(alpha = 0.35f)),
+                color = StormSurface
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(Color(0xFF0E2439), StormSurface, Color(0xFF0B2524))
+                            )
+                        )
+                        .padding(16.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = StormTextPrimary
+                                )
+                                Text(
+                                    text = stringResource(R.string.app_subtitle),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AccentCyan
+                                )
+                            }
+                            IconButton(
+                                onClick = onRefreshAll,
+                                modifier = Modifier.testTag("dashboard_refresh_button")
+                            ) {
+                                if (state.isGlanceLoading) {
+                                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = AccentCyan)
+                                } else {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.action_refresh), tint = AccentCyan)
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = BullEmeraldSoft.copy(alpha = 0.65f),
+                            border = BorderStroke(1.dp, BullEmerald.copy(alpha = 0.45f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Rounded.VerifiedUser, contentDescription = null, tint = BullEmeraldGlow, modifier = Modifier.size(16.dp))
+                                Text(
+                                    text = stringResource(R.string.badge_no_autopilot),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BullEmeraldGlow
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onOpenSymbol(state.selectedSymbol) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_open_analyze"),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
+                            ) {
+                                Icon(Icons.Rounded.AutoGraph, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("تحلیل زنده", style = MaterialTheme.typography.labelLarge)
+                            }
+                            OutlinedButton(
+                                onClick = onGoToRadar,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("dashboard_open_radar"),
+                                border = BorderStroke(1.dp, StormBorder)
+                            ) {
+                                Icon(Icons.Rounded.Radar, contentDescription = null, tint = BullEmerald, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("رادار طوفان", color = StormTextPrimary, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Market Glance (BTC, ETH, GOLD, SILVER, ICP)
+        item {
+            SectionHeader(
+                title = stringResource(R.string.section_market_glance),
+                subtitle = "جدا‌سازی دقیق نقره (XAGUSD) از طلا (PAXG/XAUUSD)"
+            )
+            Spacer(Modifier.height(6.dp))
+            if (state.glanceAssets.isEmpty() && state.isGlanceLoading) {
+                Box(modifier = Modifier.fillMaxWidth().height(90.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = AccentCyan)
+                }
+            } else {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(state.glanceAssets, key = { it.key }) { asset ->
+                        GlanceAssetCard(asset = asset, onClick = { onOpenSymbol(asset.symbol) })
+                    }
+                }
+            }
+        }
+
+        // Active Symbol Snapshot Card
+        state.analysis?.let { a ->
+            item {
+                val vCol = verdictColor(a.consensus.verdict)
+                SectionHeader(
+                    title = "آخرین تحلیل سه‌مغز (${a.canonicalSymbol})",
+                    subtitle = "تایم‌فریم ${a.interval} · منبع ${a.source}"
+                )
+                Spacer(Modifier.height(4.dp))
+                StormCard(
+                    borderColor = vCol.copy(alpha = 0.45f),
+                    modifier = Modifier
+                        .clickable { onOpenSymbol(a.canonicalSymbol) }
+                        .testTag("dashboard_active_analysis_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(a.consensus.verdict.labelFa, style = MaterialTheme.typography.titleMedium, color = vCol)
+                                Text(
+                                    TechnicalBrainEngine.formatSmartPrice(a.price),
+                                    style = MonoLargeStyle,
+                                    color = StormTextPrimary
+                                )
+                            }
+                            DirectionPill(a.consensus.direction, "درجه ${a.consensus.signalGrade}")
+                        }
+                        Text(a.consensus.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetricBadge("امتیاز اجماع", "${"%.1f".format(a.consensus.unifiedScore0To100)}", vCol, Modifier.weight(1f))
+                            MetricBadge("اطمینان", "${"%.0f".format(a.consensus.confidence0To100)}%", AccentCyan, Modifier.weight(1f))
+                            MetricBadge("گیت کیفیت", "${"%.1f".format(a.genesis.qualityGateScore0To10)}/10", BullEmerald, Modifier.weight(1f))
+                            MetricBadge("EV خالص", "${"%+.2f".format(a.tradePlan.evNetPct)}%", if (a.tradePlan.evNetPct > 0) BullEmerald else WarnAmber, Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+
+        // Top Radar Picks
+        item {
+            SectionHeader(
+                title = stringResource(R.string.section_top_picks),
+                subtitle = "فقط فرصت‌های هم‌جهت با ساختار تکنیکال و تاریخی",
+                trailing = {
+                    Text(
+                        text = "مشاهده همه",
+                        color = AccentCyan,
+                        style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier
+                            .clickable { onGoToRadar() }
+                            .padding(6.dp)
+                    )
+                }
+            )
+            Spacer(Modifier.height(4.dp))
+            val picks = state.radarScan?.candidates?.filter { it.direction != SignalDirection.NEUTRAL }?.take(4).orEmpty()
+            if (state.isRadarScanning && picks.isEmpty()) {
+                StormCard {
+                    Row(
+                        modifier = Modifier.padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentCyan)
+                        Text("در حال اسکن زنده بازار و بررسی هم‌راستایی سه‌مغز...", style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                    }
+                }
+            } else if (picks.isEmpty()) {
+                StormCard {
+                    Text(
+                        text = "در حال حاضر فرصت پرقدرت و هم‌جهتی روی رادار شناسایی نشده است (فیلتر ضد سیگنال اشتباه فعال است).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = StormTextSecondary,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    picks.forEach { c ->
+                        StormCard(
+                            modifier = Modifier
+                                .clickable { onOpenSymbol(c.symbol) }
+                                .testTag("dashboard_pick_${c.symbol}")
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(c.symbol, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary, fontWeight = FontWeight.Bold)
+                                        DirectionPill(c.direction, c.bucket.labelFa)
+                                    }
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(c.reasonFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("${"%.0f".format(c.unifiedScore)}%", style = MonoNumberStyle, color = if (c.direction == SignalDirection.LONG) BullEmerald else BearCrimson)
+                                    Text(
+                                        "${"%+.1f".format(c.change24hPct)}%",
+                                        style = MonoNumberStyle.copy(fontSize = 11.sp),
+                                        color = if (c.change24hPct >= 0) BullEmeraldGlow else BearCrimsonGlow
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 6-Exchange Failover Network Health
+        item {
+            SectionHeader(
+                title = stringResource(R.string.section_exchange_health),
+                subtitle = "جایگزینی خودکار بین صرافی‌های عمومی بدون نیاز به API Key"
+            )
+            Spacer(Modifier.height(4.dp))
+            StormCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    state.exchangeHealth.chunked(3).forEach { row ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            row.forEach { ex ->
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(StormSurfaceElevated)
+                                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(if (ex.healthy) BullEmerald else BearCrimson)
+                                    )
+                                    Column {
+                                        Text(ex.name, style = MaterialTheme.typography.labelSmall, color = StormTextPrimary, maxLines = 1)
+                                        Text(
+                                            if (ex.latencyMs > 0) "${ex.latencyMs}ms" else if (ex.healthy) "آماده" else "خطا",
+                                            style = MonoNumberStyle.copy(fontSize = 10.sp),
+                                            color = StormTextMuted
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Model Calibration & Training Status Card
+        item {
+            StormCard(
+                modifier = Modifier
+                    .clickable { onGoToLab() }
+                    .testTag("dashboard_models_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(AccentCyanSoft),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Psychology, contentDescription = null, tint = AccentCyan)
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("کالیبراسیون مدل‌های تاریخی و رادار", style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
+                        Text(
+                            "تاریخی: ${state.historicalModel.version} (متوازن) · رادار: ${state.radarModel.version} (ATR)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StormTextSecondary,
+                            maxLines = 2
+                        )
+                    }
+                    Icon(Icons.Rounded.Bolt, contentDescription = null, tint = WarnAmber)
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun GlanceAssetCard(
+    asset: GlanceAsset,
+    onClick: () -> Unit
+) {
+    val chgColor = if (asset.change24hPct >= 0.0) BullEmeraldGlow else BearCrimsonGlow
+    Surface(
+        modifier = Modifier
+            .width(142.dp)
+            .clickable(onClick = onClick)
+            .testTag("glance_card_${asset.key}"),
+        shape = RoundedCornerShape(14.dp),
+        color = StormSurface,
+        border = BorderStroke(1.dp, StormBorder)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(asset.labelFa, style = MaterialTheme.typography.labelMedium, color = StormTextSecondary, maxLines = 1)
+                Text(asset.source, style = MaterialTheme.typography.labelSmall, color = AccentCyan, maxLines = 1)
+            }
+            Text(
+                text = if (asset.isLive && asset.price > 0.0) "$${TechnicalBrainEngine.formatSmartPrice(asset.price)}" else "آفلاین",
+                style = MonoNumberStyle.copy(fontSize = 15.sp),
+                color = StormTextPrimary,
+                maxLines = 1
+            )
+            Text(
+                text = if (asset.isLive) "${"%+.2f".format(asset.change24hPct)}%" else "---",
+                style = MonoNumberStyle.copy(fontSize = 12.sp),
+                color = chgColor
+            )
+        }
+    }
+}

@@ -1,0 +1,389 @@
+{
+  "schema_version": "historical_top200_brain_v1",
+  "version": "historical-top200-brain-v1",
+  "trained": true,
+  "training_running": false,
+  "training_progress": 100,
+  "training_stage": "مغز حافظه تاریخی روی 200 ارز برتر (2025 تا 2026 · 26,775 کندل واقعی) آموزش داده شد",
+  "last_trained_at": 1797064323276,
+  "history_span": {
+    "earliest_year": 2025,
+    "latest_year": 2026,
+    "interval": "1d"
+  },
+  "symbols_trained": 200,
+  "symbols_sample": [
+    "BTCUSDT",
+    "SOLUSDT",
+    "AVAXUSDT",
+    "TRXUSDT",
+    "BNBUSDT",
+    "ADAUSDT",
+    "LINKUSDT",
+    "XRPUSDT",
+    "ETHUSDT",
+    "DOGEUSDT",
+    "DOTUSDT",
+    "UNIUSDT",
+    "ATOMUSDT",
+    "ICPUSDT",
+    "FILUSDT",
+    "LTCUSDT",
+    "ETCUSDT",
+    "XLMUSDT",
+    "BCHUSDT",
+    "APTUSDT",
+    "OPUSDT",
+    "ARBUSDT",
+    "VETUSDT",
+    "NEARUSDT",
+    "IMXUSDT"
+  ],
+  "total_candles_processed": 26775,
+  "time_decay_lambda_per_year": 0.14,
+  "weights": {
+    "long": {
+      "bias": -0.6677,
+      "f1_trend_ema_stack": -0.0985,
+      "f2_ema20_atr_z": 0.1259,
+      "f3_momentum_rsi": 0.1333,
+      "f4_macd_impulse": -0.0775,
+      "f5_vol_pressure": -0.1006,
+      "f6_breakout_box": 0.1279,
+      "f7_squeeze_energy": -0.0396,
+      "f8_cycle_position": 0.1649,
+      "f9_rs_vs_btc": -0.2393,
+      "f10_wick_liquidity": -0.0817,
+      "f11_regime_adx": 0.2181,
+      "f12_mean_reversion": 0.1165
+    },
+    "short": {
+      "bias": -0.0327,
+      "f1_trend_ema_stack": 0.0141,
+      "f2_ema20_atr_z": -0.1548,
+      "f3_momentum_rsi": -0.1875,
+      "f4_macd_impulse": 0.0925,
+      "f5_vol_pressure": 0.0922,
+      "f6_breakout_box": -0.2006,
+      "f7_squeeze_energy": 0.0727,
+      "f8_cycle_position": -0.3331,
+      "f9_rs_vs_btc": 0.2767,
+      "f10_wick_liquidity": 0.1096,
+      "f11_regime_adx": -0.1765,
+      "f12_mean_reversion": -0.1061
+    }
+  },
+  "feature_importance": {
+    "long": {
+      "f1_trend_ema_stack": {
+        "weight": -0.0985,
+        "spread_pp": 6.3
+      },
+      "f2_ema20_atr_z": {
+        "weight": 0.1259,
+        "spread_pp": 15.4
+      },
+      "f3_momentum_rsi": {
+        "weight": 0.1333,
+        "spread_pp": 12.2
+      },
+      "f4_macd_impulse": {
+        "weight": -0.0775,
+        "spread_pp": -2.8
+      },
+      "f5_vol_pressure": {
+        "weight": -0.1006,
+        "spread_pp": 16.6
+      },
+      "f6_breakout_box": {
+        "weight": 0.1279,
+        "spread_pp": 8.8
+      },
+      "f7_squeeze_energy": {
+        "weight": -0.0396,
+        "spread_pp": 0
+      },
+      "f8_cycle_position": {
+        "weight": 0.1649,
+        "spread_pp": 7.3
+      },
+      "f9_rs_vs_btc": {
+        "weight": -0.2393,
+        "spread_pp": -11.4
+      },
+      "f10_wick_liquidity": {
+        "weight": -0.0817,
+        "spread_pp": 7.6
+      },
+      "f11_regime_adx": {
+        "weight": 0.2181,
+        "spread_pp": 10.1
+      },
+      "f12_mean_reversion": {
+        "weight": 0.1165,
+        "spread_pp": -4.8
+      }
+    },
+    "short": {
+      "f1_trend_ema_stack": {
+        "weight": 0.0141,
+        "spread_pp": -15.1
+      },
+      "f2_ema20_atr_z": {
+        "weight": -0.1548,
+        "spread_pp": -20.3
+      },
+      "f3_momentum_rsi": {
+        "weight": -0.1875,
+        "spread_pp": -19.1
+      },
+      "f4_macd_impulse": {
+        "weight": 0.0925,
+        "spread_pp": -8.2
+      },
+      "f5_vol_pressure": {
+        "weight": 0.0922,
+        "spread_pp": -24.9
+      },
+      "f6_breakout_box": {
+        "weight": -0.2006,
+        "spread_pp": -13
+      },
+      "f7_squeeze_energy": {
+        "weight": 0.0727,
+        "spread_pp": 0
+      },
+      "f8_cycle_position": {
+        "weight": -0.3331,
+        "spread_pp": -17
+      },
+      "f9_rs_vs_btc": {
+        "weight": 0.2767,
+        "spread_pp": 9.6
+      },
+      "f10_wick_liquidity": {
+        "weight": 0.1096,
+        "spread_pp": -11.2
+      },
+      "f11_regime_adx": {
+        "weight": -0.1765,
+        "spread_pp": -14.1
+      },
+      "f12_mean_reversion": {
+        "weight": -0.1061,
+        "spread_pp": 6.3
+      }
+    }
+  },
+  "regime_prototypes": {
+    "RANGE|MID_VOL|MID_CYCLE": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان متعادل · میانه چرخه",
+      "samples": 113,
+      "long_hit_rate": 0.3951,
+      "short_hit_rate": 0.4709,
+      "avg_fwd_ret_pct": -1.703
+    },
+    "DOWN|MID_VOL|ACCUM": {
+      "regime_label_fa": "روند نزولی · نوسان متعادل · ناحیه کف/انباشت",
+      "samples": 379,
+      "long_hit_rate": 0.3097,
+      "short_hit_rate": 0.5724,
+      "avg_fwd_ret_pct": -4.4
+    },
+    "DOWN|HIGH_VOL|ACCUM": {
+      "regime_label_fa": "روند نزولی · نوسان بالا · ناحیه کف/انباشت",
+      "samples": 1859,
+      "long_hit_rate": 0.2217,
+      "short_hit_rate": 0.6754,
+      "avg_fwd_ret_pct": -4.385
+    },
+    "RANGE|HIGH_VOL|ACCUM": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان بالا · ناحیه کف/انباشت",
+      "samples": 352,
+      "long_hit_rate": 0.2582,
+      "short_hit_rate": 0.6423,
+      "avg_fwd_ret_pct": -5.014
+    },
+    "RANGE|MID_VOL|ACCUM": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان متعادل · ناحیه کف/انباشت",
+      "samples": 92,
+      "long_hit_rate": 0.4431,
+      "short_hit_rate": 0.3847,
+      "avg_fwd_ret_pct": -0.68
+    },
+    "DOWN|LOW_VOL|ACCUM": {
+      "regime_label_fa": "روند نزولی · نوسان فشرده · ناحیه کف/انباشت",
+      "samples": 53,
+      "long_hit_rate": 0.2779,
+      "short_hit_rate": 0.5932,
+      "avg_fwd_ret_pct": -1.908
+    },
+    "RANGE|HIGH_VOL|MID_CYCLE": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان بالا · میانه چرخه",
+      "samples": 214,
+      "long_hit_rate": 0.3502,
+      "short_hit_rate": 0.5526,
+      "avg_fwd_ret_pct": -1.098
+    },
+    "RANGE|HIGH_VOL|DISTRIB": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان بالا · ناحیه سقف/توزیع",
+      "samples": 34,
+      "long_hit_rate": 0.2579,
+      "short_hit_rate": 0.4451,
+      "avg_fwd_ret_pct": 5.247
+    },
+    "UP|HIGH_VOL|MID_CYCLE": {
+      "regime_label_fa": "روند صعودی · نوسان بالا · میانه چرخه",
+      "samples": 63,
+      "long_hit_rate": 0.3756,
+      "short_hit_rate": 0.544,
+      "avg_fwd_ret_pct": 9.372
+    },
+    "RANGE|LOW_VOL|MID_CYCLE": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان فشرده · میانه چرخه",
+      "samples": 126,
+      "long_hit_rate": 0.3349,
+      "short_hit_rate": 0.4038,
+      "avg_fwd_ret_pct": -0.606
+    },
+    "DOWN|HIGH_VOL|MID_CYCLE": {
+      "regime_label_fa": "روند نزولی · نوسان بالا · میانه چرخه",
+      "samples": 130,
+      "long_hit_rate": 0.2124,
+      "short_hit_rate": 0.6335,
+      "avg_fwd_ret_pct": -3.509
+    },
+    "DOWN|MID_VOL|MID_CYCLE": {
+      "regime_label_fa": "روند نزولی · نوسان متعادل · میانه چرخه",
+      "samples": 61,
+      "long_hit_rate": 0.3666,
+      "short_hit_rate": 0.4696,
+      "avg_fwd_ret_pct": -1.378
+    },
+    "RANGE|MID_VOL|DISTRIB": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان متعادل · ناحیه سقف/توزیع",
+      "samples": 22,
+      "long_hit_rate": 0.5024,
+      "short_hit_rate": 0.2675,
+      "avg_fwd_ret_pct": 3.857
+    },
+    "UP|MID_VOL|DISTRIB": {
+      "regime_label_fa": "روند صعودی · نوسان متعادل · ناحیه سقف/توزیع",
+      "samples": 113,
+      "long_hit_rate": 0.3701,
+      "short_hit_rate": 0.4123,
+      "avg_fwd_ret_pct": 0.252
+    },
+    "UP|HIGH_VOL|DISTRIB": {
+      "regime_label_fa": "روند صعودی · نوسان بالا · ناحیه سقف/توزیع",
+      "samples": 84,
+      "long_hit_rate": 0.4118,
+      "short_hit_rate": 0.3823,
+      "avg_fwd_ret_pct": 3.299
+    },
+    "UP|MID_VOL|MID_CYCLE": {
+      "regime_label_fa": "روند صعودی · نوسان متعادل · میانه چرخه",
+      "samples": 48,
+      "long_hit_rate": 0.3924,
+      "short_hit_rate": 0.5023,
+      "avg_fwd_ret_pct": 0.883
+    },
+    "UP|LOW_VOL|DISTRIB": {
+      "regime_label_fa": "روند صعودی · نوسان فشرده · ناحیه سقف/توزیع",
+      "samples": 305,
+      "long_hit_rate": 0.3928,
+      "short_hit_rate": 0.3642,
+      "avg_fwd_ret_pct": 0.103
+    },
+    "UP|LOW_VOL|MID_CYCLE": {
+      "regime_label_fa": "روند صعودی · نوسان فشرده · میانه چرخه",
+      "samples": 75,
+      "long_hit_rate": 0.3462,
+      "short_hit_rate": 0.3338,
+      "avg_fwd_ret_pct": -0.202
+    },
+    "RANGE|LOW_VOL|ACCUM": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان فشرده · ناحیه کف/انباشت",
+      "samples": 78,
+      "long_hit_rate": 0.3352,
+      "short_hit_rate": 0.4352,
+      "avg_fwd_ret_pct": -0.686
+    },
+    "RANGE|LOW_VOL|DISTRIB": {
+      "regime_label_fa": "بازار رنج/متعادل · نوسان فشرده · ناحیه سقف/توزیع",
+      "samples": 32,
+      "long_hit_rate": 0.4361,
+      "short_hit_rate": 0.3241,
+      "avg_fwd_ret_pct": 0.336
+    },
+    "DOWN|LOW_VOL|MID_CYCLE": {
+      "regime_label_fa": "روند نزولی · نوسان فشرده · میانه چرخه",
+      "samples": 10,
+      "long_hit_rate": 0.3788,
+      "short_hit_rate": 0.6212,
+      "avg_fwd_ret_pct": -1.629
+    }
+  },
+  "metrics": {
+    "long": {
+      "train_samples": 3066,
+      "oos_samples": 1193,
+      "oos_triggered": 35,
+      "trigger_threshold": 0.392,
+      "oos_accuracy": 0.7955,
+      "oos_precision": 0.2857,
+      "oos_avg_net_return_pct": -3.227,
+      "oos_profit_factor": 0.63,
+      "brier_score": 0.1661,
+      "baseline_rate": 0.2045
+    },
+    "short": {
+      "train_samples": 3066,
+      "oos_samples": 1193,
+      "oos_triggered": 430,
+      "trigger_threshold": 0.675,
+      "oos_accuracy": 0.6605,
+      "oos_precision": 0.7209,
+      "oos_avg_net_return_pct": 4.921,
+      "oos_profit_factor": 4.21,
+      "brier_score": 0.2231,
+      "baseline_rate": 0.6697
+    }
+  },
+  "custom_datasets": [],
+  "training_history": [
+    {
+      "ts": 1797064323276,
+      "mode": "top200_2015_present",
+      "symbols": 200,
+      "candles": 26775,
+      "span": "2025–2026",
+      "long_oos_acc": 0.7955,
+      "short_oos_acc": 0.6605,
+      "long_pf": 0.63,
+      "short_pf": 4.21
+    },
+    {
+      "ts": 1797007982895,
+      "mode": "top200_2015_present",
+      "symbols": 200,
+      "candles": 281261,
+      "span": "2015–2026",
+      "long_oos_acc": 0.6223,
+      "short_oos_acc": 0.4945,
+      "long_pf": 0.65,
+      "short_pf": 1.23
+    },
+    {
+      "ts": 1797007903286,
+      "mode": "top200_2015_present",
+      "symbols": 200,
+      "candles": 281261,
+      "span": "2015–2026",
+      "long_oos_acc": 0.5816,
+      "short_oos_acc": 0.4913,
+      "long_pf": 0.71,
+      "short_pf": 1
+    }
+  ]
+}

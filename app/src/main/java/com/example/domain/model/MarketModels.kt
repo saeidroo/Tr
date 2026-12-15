@@ -1,0 +1,430 @@
+package com.example.domain.model
+
+enum class SignalDirection(val labelFa: String) {
+    LONG("صعودی (LONG)"),
+    SHORT("نزولی (SHORT)"),
+    NEUTRAL("خنثی (NEUTRAL)")
+}
+
+enum class SignalVerdict(val labelFa: String) {
+    STRONG_BUY("خرید قوی (STRONG BUY)"),
+    BUY("خرید (BUY)"),
+    WAIT("صبر / بدون ورود (WAIT)"),
+    SELL("فروش (SELL)"),
+    STRONG_SELL("فروش قوی (STRONG SELL)")
+}
+
+data class Candle(
+    val timeSec: Long,
+    val open: Double,
+    val high: Double,
+    val low: Double,
+    val close: Double,
+    val volume: Double
+) {
+    val isBull: Boolean get() = close >= open
+    val body: Double get() = kotlin.math.abs(close - open)
+    val range: Double get() = (high - low).coerceAtLeast(1e-12)
+    val upperWick: Double get() = (high - maxOf(open, close)).coerceAtLeast(0.0)
+    val lowerWick: Double get() = (minOf(open, close) - low).coerceAtLeast(0.0)
+    val quoteVolume: Double get() = close * volume
+}
+
+data class DataContract(
+    val source: String,
+    val interval: String,
+    val rawBars: Int,
+    val closedBarsCount: Int,
+    val droppedFormingBar: Boolean,
+    val missingBars: Int,
+    val monotonicOk: Boolean,
+    val integrityScore: Double,
+    val fetchedAtMs: Long
+)
+
+data class CandleBatch(
+    val requestedSymbol: String,
+    val canonicalSymbol: String,
+    val interval: String,
+    val source: String,
+    val bars: List<Candle>,
+    val closedBars: List<Candle>,
+    val formingBar: Candle?,
+    val contract: DataContract
+)
+
+data class MarketTicker(
+    val symbol: String,
+    val baseAsset: String,
+    val price: Double,
+    val change24hPct: Double,
+    val high24h: Double,
+    val low24h: Double,
+    val quoteVolume24h: Double,
+    val source: String
+)
+
+data class GlanceAsset(
+    val key: String,
+    val labelFa: String,
+    val symbol: String,
+    val price: Double,
+    val change24hPct: Double,
+    val source: String,
+    val isLive: Boolean,
+    val isCommodity: Boolean = false
+)
+
+data class ExchangeHealth(
+    val name: String,
+    val healthy: Boolean,
+    val latencyMs: Long,
+    val failCount: Int,
+    val lastError: String? = null
+)
+
+data class NewsItem(
+    val title: String,
+    val source: String,
+    val publishedAtMs: Long,
+    val url: String,
+    val sentiment: Double, // -1.0 to +1.0
+    val impactScore: Double // 0.0 to 1.0
+)
+
+data class NewsSnapshot(
+    val items: List<NewsItem>,
+    val fearGreedIndex: Int,
+    val fearGreedLabelFa: String,
+    val sentimentScore: Double, // -1.0 to +1.0
+    val highImpactEventRisk: Boolean,
+    val source: String,
+    val fetchedAtMs: Long
+)
+
+data class TimeframeAlignment(
+    val timeframe: String,
+    val direction: SignalDirection,
+    val trendStrength: Double, // 0..1
+    val bosState: String,
+    val rsi: Double,
+    val adx: Double,
+    val available: Boolean = true
+)
+
+data class OrderBlock(
+    val isBullish: Boolean,
+    val high: Double,
+    val low: Double,
+    val mid: Double,
+    val barIndex: Int,
+    val timeSec: Long,
+    val mitigated: Boolean
+)
+
+data class FairValueGap(
+    val isBullish: Boolean,
+    val top: Double,
+    val bottom: Double,
+    val barIndex: Int,
+    val timeSec: Long,
+    val filled: Boolean
+)
+
+data class TradePlan(
+    val side: SignalDirection,
+    val entry: Double,
+    val sl: Double,
+    val tp1: Double,
+    val tp2: Double,
+    val tp3: Double,
+    val slDistPct: Double,
+    val tp1DistPct: Double,
+    val rr1: Double,
+    val rr2: Double,
+    val rr3: Double,
+    val winProbEst: Double,
+    val evNetPct: Double,
+    val atrPct: Double,
+    val feeSlippagePct: Double,
+    val invalidationFa: String
+)
+
+data class SubEngineResult(
+    val id: String,
+    val nameFa: String,
+    val category: String,
+    val score0To10: Double,
+    val signedSignal: Double, // -1.0 to +1.0
+    val confidence: Double,
+    val detailFa: String
+)
+
+data class TechnicalBrainResult(
+    val direction: SignalDirection,
+    val score0To10: Double,
+    val score0To100: Double,
+    val confidence: Double,
+    val engines: List<SubEngineResult>,
+    val ema20Series: List<Double>,
+    val ema50Series: List<Double>,
+    val ema200Series: List<Double>,
+    val vwapSeries: List<Double>,
+    val lastClose: Double,
+    val ema20: Double,
+    val ema50: Double,
+    val ema200: Double,
+    val vwap: Double,
+    val rsi14: Double,
+    val adx14: Double,
+    val plusDi: Double,
+    val minusDi: Double,
+    val atr14: Double,
+    val atrPct: Double,
+    val macdHist: Double,
+    val supertrendDir: Int,
+    val tsi: Double,
+    val ultimateOsc: Double,
+    val squeezeOn: Boolean,
+    val squeezeRelease: Boolean,
+    val bbWidthPct: Double,
+    val rvol: Double,
+    val cmf20: Double,
+    val mfi14: Double,
+    val poc: Double,
+    val vah: Double,
+    val valPrice: Double,
+    val support: Double,
+    val resistance: Double,
+    val orderBlocks: List<OrderBlock>,
+    val fvgs: List<FairValueGap>,
+    val wyckoffPhaseFa: String,
+    val bosChochFa: String,
+    val bullCount: Int,
+    val bearCount: Int,
+    val neutralCount: Int,
+    val contradictionPenalty: Double
+) {
+    fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
+}
+
+data class GenesisLesson(
+    val id: Int,
+    val domainId: String,
+    val domainNameFa: String,
+    val titleFa: String,
+    val isDirectional: Boolean,
+    val score0To10: Double,
+    val stance: SignalDirection,
+    val metricText: String,
+    val explanationFa: String
+)
+
+data class GenesisDomainSummary(
+    val id: String,
+    val nameFa: String,
+    val isQualityDomain: Boolean,
+    val directionalAvg: Double,
+    val qualityAvg: Double,
+    val stance: SignalDirection,
+    val lessonCount: Int
+)
+
+data class Genesis64Result(
+    val direction: SignalDirection,
+    val directionalScore0To10: Double,
+    val directionalScore0To100: Double,
+    val qualityGateScore0To10: Double,
+    val riskVetoReasonsFa: List<String>,
+    val confidence: Double,
+    val domains: List<GenesisDomainSummary>,
+    val lessons: List<GenesisLesson>,
+    val bullDomains: Int,
+    val bearDomains: Int,
+    val neutralDomains: Int
+)
+
+data class LogisticWeights(
+    val bias: Double,
+    val weights: List<Double>
+)
+
+data class HistoricalRegimeStat(
+    val regimeKey: String,
+    val sampleCount: Int,
+    val longHitRate: Double,
+    val shortHitRate: Double,
+    val avgForwardReturnPct: Double
+)
+
+data class HistoricalMetrics(
+    val totalSamples: Int,
+    val symbolsTrained: Int,
+    val oosLongPrecision: Double,
+    val oosShortPrecision: Double,
+    val oosLongProfitFactor: Double,
+    val oosShortProfitFactor: Double,
+    val oosBalancedAccuracy: Double,
+    val classBalanced: Boolean,
+    val trainedAtMs: Long,
+    val dataSourceLabel: String
+)
+
+data class HistoricalModelState(
+    val version: String,
+    val longWeights: LogisticWeights,
+    val shortWeights: LogisticWeights,
+    val regimes: Map<String, HistoricalRegimeStat>,
+    val metrics: HistoricalMetrics
+)
+
+data class HistoricalBrainResult(
+    val direction: SignalDirection,
+    val score0To10: Double,
+    val score0To100: Double,
+    val longProb: Double,
+    val shortProb: Double,
+    val netEdge: Double,
+    val regimeKey: String,
+    val regimeSummaryFa: String,
+    val confidence: Double,
+    val topDriversFa: List<String>
+)
+
+data class RadarFeatureLift(
+    val index: Int,
+    val nameFa: String,
+    val pumpWeight: Double,
+    val dumpWeight: Double,
+    val liftPct: Double
+)
+
+data class RadarMetrics(
+    val totalSamples: Int,
+    val symbolsTrained: Int,
+    val oosPumpPrecision: Double,
+    val oosDumpPrecision: Double,
+    val oosPumpProfitFactor: Double,
+    val oosDumpProfitFactor: Double,
+    val pumpThreshold: Double,
+    val dumpThreshold: Double,
+    val atrNormalized: Boolean,
+    val trainedAtMs: Long
+)
+
+data class RadarModelState(
+    val version: String,
+    val pumpWeights: LogisticWeights,
+    val dumpWeights: LogisticWeights,
+    val featureLifts: List<RadarFeatureLift>,
+    val metrics: RadarMetrics
+)
+
+enum class RadarBucket(val labelFa: String) {
+    EARLY_IGNITION("جرقه اولیه (Early Ignition)"),
+    PRE_PUMP_BUILDING("تجمع پیش‌پامپ"),
+    PRE_PUMP("آماده پامپ (Pre-Pump)"),
+    PRE_DUMP("هشدار پیش‌دامپ (Pre-Dump)"),
+    ACTIVE_DUMP("دامپ فعال (Active Dump)"),
+    WATCH("تحت نظر (Watch)")
+}
+
+data class RadarCandidate(
+    val symbol: String,
+    val baseAsset: String,
+    val price: Double,
+    val change24hPct: Double,
+    val quoteVolume24h: Double,
+    val direction: SignalDirection,
+    val bucket: RadarBucket,
+    val pumpScore: Double, // 0..100
+    val dumpScore: Double, // 0..100
+    val unifiedScore: Double, // 0..100
+    val rvol: Double,
+    val squeezeOn: Boolean,
+    val atrPct: Double,
+    val rsi14: Double,
+    val reasonFa: String,
+    val source: String
+)
+
+data class RadarEpisode(
+    val id: Long = 0L,
+    val episodeKey: String, // e.g. BTCUSDT|LONG|2026-12-14
+    val symbol: String,
+    val direction: SignalDirection,
+    val bucket: String,
+    val entryPrice: Double,
+    val scoreAtEntry: Double,
+    val atrPctAtEntry: Double,
+    val featuresCsv: String,
+    val openedAtMs: Long,
+    val resolvedAtMs: Long? = null,
+    val resolvedPrice: Double? = null,
+    val realizedReturnPct: Double? = null,
+    val outcome: String = "OPEN" // OPEN, HIT, MISS
+)
+
+data class BacktestTrade(
+    val entryIndex: Int,
+    val exitIndex: Int,
+    val side: SignalDirection,
+    val entryPrice: Double,
+    val exitPrice: Double,
+    val returnPct: Double,
+    val exitReason: String
+)
+
+data class BacktestResult(
+    val totalTrades: Int,
+    val wins: Int,
+    val losses: Int,
+    val winRatePct: Double,
+    val profitFactor: Double,
+    val netReturnPct: Double,
+    val maxDrawdownPct: Double,
+    val expectancyPct: Double,
+    val trades: List<BacktestTrade>
+)
+
+data class UnifiedConsensus(
+    val verdict: SignalVerdict,
+    val direction: SignalDirection,
+    val unifiedScore0To100: Double,
+    val confidence0To100: Double,
+    val signalGrade: String, // A+, A, B, C, NO_TRADE
+    val technicalWeight: Double,
+    val genesisWeight: Double,
+    val historicalWeight: Double,
+    val mtfAgreementRatio: Double,
+    val vetoReasonsFa: List<String>,
+    val summaryFa: String
+)
+
+data class UnifiedAnalysisResult(
+    val symbol: String,
+    val canonicalSymbol: String,
+    val interval: String,
+    val source: String,
+    val price: Double,
+    val change24hPct: Double,
+    val bars: List<Candle>,
+    val closedBars: List<Candle>,
+    val contract: DataContract,
+    val technical: TechnicalBrainResult,
+    val genesis: Genesis64Result,
+    val historical: HistoricalBrainResult,
+    val consensus: UnifiedConsensus,
+    val tradePlan: TradePlan,
+    val mtfAlignments: List<TimeframeAlignment>,
+    val backtest: BacktestResult,
+    val news: NewsSnapshot,
+    val analyzedAtMs: Long
+)
+
+data class TrainingProgress(
+    val isRunning: Boolean = false,
+    val targetName: String = "",
+    val progress: Float = 0f,
+    val statusTextFa: String = ""
+)

@@ -1,0 +1,13 @@
+{
+  "name": "trading-signal-ai-pro",
+  "version": "23.0.334",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js && node --check lib/market-data.js && node --check lib/indicators.js && node --check lib/genesis-engine.js && node --check lib/historical-brain.js && node --check lib/brain-hub.js && node --check lib/execution-connectors.js && node --check lib/radar-learning.js && node --check lib/scout-engine.js && node --check lib/autopilot-engine.js",
+    "lint": "node --check server.js && node --check lib/market-data.js && node --check lib/indicators.js && node --check lib/genesis-engine.js && node --check lib/historical-brain.js && node --check lib/brain-hub.js && node --check lib/execution-connectors.js && node --check lib/radar-learning.js && node --check lib/scout-engine.js && node --check lib/autopilot-engine.js && node --check frontend/power-manager.js && node --check frontend/radar-alerts.js && node --check frontend/historical-brain-ui.js && node --check frontend/chart-fallback.js && node --check frontend/autopilot.js && node --check frontend/app.js && node --check frontend/opportunity-radar.js && node --check frontend/storm-command-center.js && node --check frontend/ui-shell.js && node --check frontend/radar-learning-ui.js && node --check frontend/market-glance.js"
+  },
+  "dependencies": {}
+}

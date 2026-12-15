@@ -1,0 +1,497 @@
+package com.example.ui.screens
+
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FileUpload
+import androidx.compose.material.icons.rounded.ModelTraining
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.local.SignalHistoryEntity
+import com.example.domain.engine.HistoricalBrainEngine
+import com.example.domain.engine.TechnicalBrainEngine
+import com.example.domain.model.RadarEpisode
+import com.example.domain.model.SignalDirection
+import com.example.ui.StormUiState
+import com.example.ui.components.DirectionPill
+import com.example.ui.components.MetricBadge
+import com.example.ui.components.ScoreProgressBar
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StormCard
+import com.example.ui.theme.AccentCyan
+import com.example.ui.theme.AccentCyanSoft
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BearCrimsonGlow
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldGlow
+import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.StormBorder
+import com.example.ui.theme.StormTextMuted
+import com.example.ui.theme.StormTextPrimary
+import com.example.ui.theme.StormTextSecondary
+import com.example.ui.theme.WarnAmber
+import com.example.ui.theme.WarnAmberGlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+@Composable
+fun LabToolsScreen(
+    state: StormUiState,
+    episodes: List<RadarEpisode>,
+    signalHistory: List<SignalHistoryEntity>,
+    onTrainHistoricalLive: () -> Unit,
+    onTrainRadarLive: () -> Unit,
+    onDailySelfLearn: () -> Unit,
+    onImportHistoryText: (rawText: String, fileName: String) -> Unit,
+    onResetModels: () -> Unit,
+    onClearHistory: () -> Unit,
+    onBuildAuditJson: () -> String,
+    onOpenSymbol: (String) -> Unit
+) {
+    val context = LocalContext.current
+    var subTab by remember { mutableIntStateOf(0) } // 0=Historical, 1=Radar+Ledger, 2=History+Audit
+    var episodeDirTab by remember { mutableIntStateOf(0) } // 0=ALL, 1=PUMP(LONG), 2=DUMP(SHORT)
+
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                val text = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                val name = uri.lastPathSegment?.substringAfterLast("/") ?: "history.csv"
+                onImportHistoryText(text, name)
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Sub-Tab Selector
+        item {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("مغز تاریخی", "رادار و دفترچه", "تاریخچه و ممیزی").forEachIndexed { idx, lbl ->
+                    FilterChip(
+                        selected = subTab == idx,
+                        onClick = { subTab = idx },
+                        label = { Text(lbl, style = MaterialTheme.typography.labelMedium) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("lab_tab_$idx"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentCyanSoft,
+                            selectedLabelColor = AccentCyan
+                        )
+                    )
+                }
+            }
+        }
+
+        // Training Progress Indicator
+        if (state.trainingProgress.isRunning) {
+            item {
+                StormCard(borderColor = AccentCyan) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("در حال آموزش ${state.trainingProgress.targetName}...", style = MaterialTheme.typography.titleSmall, color = AccentCyan)
+                        LinearProgressIndicator(
+                            progress = { state.trainingProgress.progress },
+                            modifier = Modifier.fillMaxWidth(),
+                            color = AccentCyan
+                        )
+                        Text(state.trainingProgress.statusTextFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                    }
+                }
+            }
+        }
+
+        when (subTab) {
+            0 -> {
+                // Historical Brain Lab
+                val h = state.historicalModel
+                item {
+                    SectionHeader(
+                        title = "آزمایشگاه آموزش حافظه تاریخی (Walk-Forward)",
+                        subtitle = "متوازن‌سازی کلاس‌ها (حذف بایاس دائمی شورت و PF=0.63 نسخه قبلی)"
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    StormCard {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(h.metrics.dataSourceLabel, style = MaterialTheme.typography.bodySmall, color = AccentCyan)
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricBadge("دقت OOS لانگ", "${(h.metrics.oosLongPrecision * 100).toInt()}%", BullEmeraldGlow, Modifier.weight(1f))
+                                MetricBadge("دقت OOS شورت", "${(h.metrics.oosShortPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
+                                MetricBadge("نمونه‌ها", "${h.metrics.totalSamples}", StormTextPrimary, Modifier.weight(1f))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricBadge("PF لانگ", "${"%.2f".format(h.metrics.oosLongProfitFactor)}", if (h.metrics.oosLongProfitFactor >= 1.1) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
+                                MetricBadge("PF شورت", "${"%.2f".format(h.metrics.oosShortProfitFactor)}", if (h.metrics.oosShortProfitFactor >= 1.1) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
+                                MetricBadge("بایاس (L/S)", "${"%+.2f".format(h.longWeights.bias)} / ${"%+.2f".format(h.shortWeights.bias)}", AccentCyan, Modifier.weight(1f))
+                            }
+
+                            Button(
+                                onClick = onTrainHistoricalLive,
+                                enabled = !state.trainingProgress.isRunning,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("train_historical_live_button"),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
+                            ) {
+                                Icon(Icons.Rounded.ModelTraining, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(stringResource(R.string.action_train_historical))
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { filePicker.launch(arrayOf("text/*", "application/json", "*/*")) },
+                                    enabled = !state.trainingProgress.isRunning,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("import_csv_json_button"),
+                                    border = BorderStroke(1.dp, StormBorder)
+                                ) {
+                                    Icon(Icons.Rounded.FileUpload, contentDescription = null, tint = AccentCyan, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_import_csv), color = StormTextPrimary, style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = onResetModels,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("reset_models_button"),
+                                    border = BorderStroke(1.dp, StormBorder)
+                                ) {
+                                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = WarnAmber, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("کالیبراسیون پایه", color = StormTextPrimary, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 12 Feature Weights Visualization
+                item {
+                    SectionHeader(title = "وزن ۱۲ ویژگی کلیدی مدل تاریخی", subtitle = "تضمین علامت منطقی و متقارن ویژگی‌ها")
+                    Spacer(Modifier.height(4.dp))
+                    StormCard {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            HistoricalBrainEngine.FEATURE_NAMES_FA.forEachIndexed { i, name ->
+                                val wL = h.longWeights.weights.getOrElse(i) { 0.0 }
+                                val wS = h.shortWeights.weights.getOrElse(i) { 0.0 }
+                                ScoreProgressBar(
+                                    label = name,
+                                    score0To100 = (kotlin.math.abs(wL) / 1.2 * 100.0).coerceIn(5.0, 100.0),
+                                    color = if (wL >= 0) BullEmerald else BearCrimson,
+                                    trailingText = "L:${"%+.2f".format(wL)} | S:${"%+.2f".format(wS)}"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Top Regimes from 27-State Table
+                item {
+                    SectionHeader(title = "جدول ۲۷ رژیم بازار (نمونه‌های برتر)", subtitle = "هموارسازی لاپلاس برای جلوگیری از بایاس نمونه‌های کم")
+                    Spacer(Modifier.height(4.dp))
+                    StormCard {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            h.regimes.values.sortedByDescending { it.sampleCount }.take(9).forEach { r ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(r.regimeKey, style = MonoNumberStyle.copy(fontSize = 11.5.sp), color = StormTextPrimary)
+                                        Text("${r.sampleCount} نمونه · میانگین بازده ${"%+.2f".format(r.avgForwardReturnPct)}%", style = MaterialTheme.typography.labelSmall, color = StormTextSecondary)
+                                    }
+                                    Text(
+                                        "L ${(r.longHitRate * 100).toInt()}% / S ${(r.shortHitRate * 100).toInt()}%",
+                                        style = MonoNumberStyle.copy(fontSize = 11.5.sp),
+                                        color = if (r.longHitRate >= r.shortHitRate) BullEmeraldGlow else BearCrimsonGlow
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            1 -> {
+                // Radar Formula, Walk-Forward Training & Direction-Keyed Episodes Ledger
+                val rm = state.radarModel
+                item {
+                    SectionHeader(
+                        title = "فرمول رادار (ATR-Normalized) و خودآموزی روزانه",
+                        subtitle = "تمام آستانه‌ها نرمال‌شده با ATR برای دقت یکسان در 15m تا 1d"
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    StormCard {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricBadge("دقت پامپ OOS", "${(rm.metrics.oosPumpPrecision * 100).toInt()}%", BullEmeraldGlow, Modifier.weight(1f))
+                                MetricBadge("دقت دامپ OOS", "${(rm.metrics.oosDumpPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
+                                MetricBadge("PF پامپ/دامپ", "${"%.2f".format(rm.metrics.oosPumpProfitFactor)}/${"%.2f".format(rm.metrics.oosDumpProfitFactor)}", AccentCyan, Modifier.weight(1f))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = onTrainRadarLive,
+                                    enabled = !state.trainingProgress.isRunning,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("train_radar_live_button"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
+                                ) {
+                                    Icon(Icons.Rounded.ModelTraining, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("آموزش رادار", style = MaterialTheme.typography.labelMedium)
+                                }
+                                OutlinedButton(
+                                    onClick = onDailySelfLearn,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("daily_self_learn_button"),
+                                    border = BorderStroke(1.dp, BullEmerald.copy(alpha = 0.6f))
+                                ) {
+                                    Icon(Icons.Rounded.Sync, contentDescription = null, tint = BullEmeraldGlow, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_daily_self_learn), color = BullEmeraldGlow, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Feature Lift Table
+                item {
+                    SectionHeader(title = "قدرت تفکیک (Lift) ۱۰ ویژگی رادار")
+                    Spacer(Modifier.height(4.dp))
+                    StormCard {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rm.featureLifts.forEach { f ->
+                                ScoreProgressBar(
+                                    label = f.nameFa,
+                                    score0To100 = (kotlin.math.abs(f.pumpWeight) / 1.0 * 100.0).coerceIn(8.0, 100.0),
+                                    color = if (f.pumpWeight >= 0) BullEmerald else WarnAmber,
+                                    trailingText = "P:${"%+.2f".format(f.pumpWeight)} | D:${"%+.2f".format(f.dumpWeight)}"
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Direction-Keyed Episodes Ledger
+                item {
+                    SectionHeader(
+                        title = "دفترچه اپیزودهای رادار (تفکیک PUMP و DUMP)",
+                        subtitle = "کل: ${episodes.size} · موفق: ${episodes.count { it.outcome == "HIT" }} · باز: ${episodes.count { it.outcome == "OPEN" }}"
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("همه", "پامپ (LONG)", "دامپ (SHORT)").forEachIndexed { idx, lbl ->
+                            FilterChip(
+                                selected = episodeDirTab == idx,
+                                onClick = { episodeDirTab = idx },
+                                label = { Text(lbl, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier.testTag("episode_dir_tab_$idx")
+                            )
+                        }
+                    }
+                }
+
+                val shownEps = episodes.filter {
+                    when (episodeDirTab) {
+                        1 -> it.direction == SignalDirection.LONG
+                        2 -> it.direction == SignalDirection.SHORT
+                        else -> true
+                    }
+                }
+                if (shownEps.isEmpty()) {
+                    item {
+                        StormCard {
+                            Text(
+                                "هنوز اپیزودی ثبت نشده است. با اجرای اسکن زنده رادار، فرصت‌های تاییدشده به‌صورت خودکار اینجا ثبت می‌شوند.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StormTextSecondary,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(shownEps.take(30), key = { it.episodeKey }) { ep ->
+                        StormCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(ep.symbol, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
+                                        DirectionPill(ep.direction)
+                                    }
+                                    Text(
+                                        "ورود: ${TechnicalBrainEngine.formatSmartPrice(ep.entryPrice)} · امتیاز ${"%.0f".format(ep.scoreAtEntry)}%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = StormTextSecondary
+                                    )
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    val outCol = when (ep.outcome) {
+                                        "HIT" -> BullEmeraldGlow
+                                        "MISS" -> BearCrimsonGlow
+                                        else -> WarnAmberGlow
+                                    }
+                                    Text(ep.outcome, style = MonoNumberStyle, color = outCol)
+                                    ep.realizedReturnPct?.let { r ->
+                                        Text("${"%+.2f".format(r)}%", style = MonoNumberStyle.copy(fontSize = 11.sp), color = outCol)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            else -> {
+                // Signal History + Audit Bundle JSON Export
+                item {
+                    SectionHeader(title = "خروجی بسته ممیزی (Audit Bundle JSON)")
+                    Spacer(Modifier.height(4.dp))
+                    StormCard {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "شامل وضعیت کامل سه‌مغز، طرح معاملاتی، بک‌تست و وزن‌های کالیبره‌شده مدل‌های تاریخی و رادار (بدون هیچ داده اتوپایلوت).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StormTextSecondary
+                            )
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Button(
+                                    onClick = {
+                                        val json = onBuildAuditJson()
+                                        val share = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/json"
+                                            putExtra(Intent.EXTRA_SUBJECT, "Storm Signal Audit Bundle")
+                                            putExtra(Intent.EXTRA_TEXT, json)
+                                        }
+                                        context.startActivity(Intent.createChooser(share, "اشتراک‌گذاری بسته ممیزی JSON"))
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("export_audit_bundle_button"),
+                                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(stringResource(R.string.action_export_audit))
+                                }
+                                OutlinedButton(
+                                    onClick = onClearHistory,
+                                    modifier = Modifier.testTag("clear_history_button"),
+                                    border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.5f))
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = "پاک کردن تاریخچه", tint = BearCrimsonGlow)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    SectionHeader(title = "تاریخچه سیگنال‌های تحلیل‌شده (${signalHistory.size})")
+                }
+
+                if (signalHistory.isEmpty()) {
+                    item {
+                        StormCard {
+                            Text("هنوز تاریخچه‌ای ثبت نشده است.", style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, modifier = Modifier.padding(14.dp))
+                        }
+                    }
+                } else {
+                    val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.US)
+                    items(signalHistory, key = { it.id }) { h ->
+                        val dir = runCatching { SignalDirection.valueOf(h.direction) }.getOrDefault(SignalDirection.NEUTRAL)
+                        StormCard {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Surface(
+                                            onClick = { onOpenSymbol(h.symbol) },
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = AccentCyanSoft
+                                        ) {
+                                            Text("${h.symbol} · ${h.interval}", style = MonoNumberStyle.copy(fontSize = 11.5.sp), color = AccentCyan, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
+                                        }
+                                        DirectionPill(dir, h.verdict)
+                                    }
+                                    Spacer(Modifier.height(4.dp))
+                                    Text(h.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 2)
+                                }
+                                Column(horizontalAlignment = Alignment.End) {
+                                    Text("${"%.1f".format(h.unifiedScore)}", style = MonoNumberStyle, color = StormTextPrimary)
+                                    Text(fmt.format(Date(h.analyzedAtMs)), style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}

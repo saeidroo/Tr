@@ -1,0 +1,6 @@
+{
+  "name": "Storm Signal",
+  "description": "Tri-Brain & Storm Genesis 64 crypto market analyzer, radar scanner, on-device walk-forward trainer, and Gemini Deep Audit (no AutoPilot).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

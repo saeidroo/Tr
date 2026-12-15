@@ -1,0 +1,601 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.ai.DeepAuditUiState
+import com.example.data.network.MarketDataRepository
+import com.example.domain.engine.TechnicalBrainEngine
+import com.example.domain.model.SignalDirection
+import com.example.ui.StormUiState
+import com.example.ui.components.DirectionPill
+import com.example.ui.components.MetricBadge
+import com.example.ui.components.ScoreProgressBar
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StormCandlestickChart
+import com.example.ui.components.StormCard
+import com.example.ui.components.directionColor
+import com.example.ui.components.verdictColor
+import com.example.ui.theme.AccentCyan
+import com.example.ui.theme.AccentCyanSoft
+import com.example.ui.theme.AccentIndigo
+import com.example.ui.theme.BearCrimson
+import com.example.ui.theme.BearCrimsonGlow
+import com.example.ui.theme.BearCrimsonSoft
+import com.example.ui.theme.BullEmerald
+import com.example.ui.theme.BullEmeraldGlow
+import com.example.ui.theme.MonoLargeStyle
+import com.example.ui.theme.MonoNumberStyle
+import com.example.ui.theme.StormBorder
+import com.example.ui.theme.StormSurfaceElevated
+import com.example.ui.theme.StormTextMuted
+import com.example.ui.theme.StormTextPrimary
+import com.example.ui.theme.StormTextSecondary
+import com.example.ui.theme.WarnAmber
+import com.example.ui.theme.WarnAmberGlow
+import com.example.ui.theme.WarnAmberSoft
+
+@Composable
+fun AnalyzeScreen(
+    state: StormUiState,
+    onAnalyze: (symbol: String, interval: String, source: String) -> Unit,
+    onRunDeepAudit: () -> Unit,
+    onOpenGenesis: () -> Unit
+) {
+    var symbolInput by remember(state.selectedSymbol) { mutableStateOf(state.selectedSymbol) }
+    var showAllEngines by remember { mutableStateOf(false) }
+
+    val quickSymbols = remember {
+        listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "PAXGUSDT", "XAGUSD", "ICPUSDT", "XRPUSDT", "BNBUSDT")
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Symbol, Timeframe & Exchange Control Bar
+        item {
+            StormCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = symbolInput,
+                            onValueChange = { symbolInput = it.uppercase() },
+                            placeholder = { Text("مثلاً BTCUSDT، GOLD، SILVER", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = AccentCyan) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("symbol_search_input"),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = AccentCyan,
+                                unfocusedBorderColor = StormBorder,
+                                focusedTextColor = StormTextPrimary,
+                                unfocusedTextColor = StormTextPrimary
+                            )
+                        )
+                        Button(
+                            onClick = { onAnalyze(symbolInput, state.selectedInterval, state.selectedSource) },
+                            enabled = !state.isAnalyzing,
+                            modifier = Modifier
+                                .height(54.dp)
+                                .testTag("run_analyze_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
+                        ) {
+                            if (state.isAnalyzing) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF070B14))
+                            } else {
+                                Icon(Icons.Rounded.Refresh, contentDescription = stringResource(R.string.action_analyze))
+                            }
+                        }
+                    }
+
+                    // Quick Symbol Chips
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(quickSymbols) { sym ->
+                            val label = when (sym) {
+                                "PAXGUSDT" -> "طلا (PAXG)"
+                                "XAGUSD" -> "نقره (XAG)"
+                                else -> sym.removeSuffix("USDT")
+                            }
+                            FilterChip(
+                                selected = state.selectedSymbol == sym,
+                                onClick = {
+                                    symbolInput = sym
+                                    onAnalyze(sym, state.selectedInterval, state.selectedSource)
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                modifier = Modifier.testTag("quick_sym_$sym"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AccentCyanSoft,
+                                    selectedLabelColor = AccentCyan
+                                )
+                            )
+                        }
+                    }
+
+                    // Timeframes + Exchange Source Row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MarketDataRepository.SUPPORTED_INTERVALS.forEach { tf ->
+                            FilterChip(
+                                selected = state.selectedInterval == tf,
+                                onClick = { onAnalyze(state.selectedSymbol, tf, state.selectedSource) },
+                                label = { Text(tf, style = MonoNumberStyle.copy(fontSize = 11.sp)) },
+                                modifier = Modifier.testTag("tf_chip_$tf"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AccentCyanSoft,
+                                    selectedLabelColor = AccentCyan
+                                )
+                            )
+                        }
+                    }
+
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(MarketDataRepository.SUPPORTED_SOURCES) { src ->
+                            FilterChip(
+                                selected = state.selectedSource == src,
+                                onClick = { onAnalyze(state.selectedSymbol, state.selectedInterval, src) },
+                                label = { Text(src, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("src_chip_$src")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Error banner if failed
+        state.analysisError?.let { err ->
+            item {
+                StormCard(borderColor = BearCrimson, containerColor = BearCrimsonSoft.copy(alpha = 0.35f)) {
+                    Row(
+                        modifier = Modifier.padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = BearCrimsonGlow)
+                        Text(err, style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
+                    }
+                }
+            }
+        }
+
+        val analysis = state.analysis
+        if (analysis == null) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(180.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(color = AccentCyan)
+                        Text("در حال تحلیل سه‌مغز و تایید تایم‌فریم‌های چندگانه...", style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                    }
+                }
+            }
+            return@LazyColumn
+        }
+
+        // Interactive Candlestick Chart + SMC + SL/TP
+        item {
+            StormCandlestickChart(analysis = analysis)
+        }
+
+        // Unified 3-Brain Consensus Hero Card
+        item {
+            val c = analysis.consensus
+            val vCol = verdictColor(c.verdict)
+            SectionHeader(
+                title = stringResource(R.string.section_consensus),
+                subtitle = "وزن‌دهی متعادل: ۳۵٪ تکنیکال · ۳۵٪ جنسیس ۶۴ · ۳۰٪ تاریخی"
+            )
+            Spacer(Modifier.height(4.dp))
+            StormCard(borderColor = vCol.copy(alpha = 0.6f)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text(c.verdict.labelFa, style = MaterialTheme.typography.titleLarge, color = vCol)
+                            Text(
+                                text = "$${TechnicalBrainEngine.formatSmartPrice(analysis.price)}  (${"%+.2f".format(analysis.change24hPct)}%)",
+                                style = MonoLargeStyle.copy(fontSize = 18.sp),
+                                color = StormTextPrimary
+                            )
+                        }
+                        DirectionPill(c.direction, "رتبه ${c.signalGrade}")
+                    }
+
+                    Text(c.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricBadge("امتیاز اجماع", "${"%.1f".format(c.unifiedScore0To100)}/100", vCol, Modifier.weight(1f))
+                        MetricBadge("اطمینان", "${"%.0f".format(c.confidence0To100)}%", AccentCyan, Modifier.weight(1f))
+                        MetricBadge("سلامت داده", "${(analysis.contract.integrityScore * 100).toInt()}%", BullEmerald, Modifier.weight(1f))
+                    }
+
+                    HorizontalDivider(color = StormBorder)
+
+                    // 3 Brains Progress Bars
+                    ScoreProgressBar(
+                        label = "مغز ۱: تکنیکال ۱۶ موتوره (${analysis.technical.direction.labelFa})",
+                        score0To100 = analysis.technical.score0To100,
+                        color = directionColor(analysis.technical.direction),
+                        trailingText = "${"%.1f".format(analysis.technical.score0To10)}/10"
+                    )
+                    ScoreProgressBar(
+                        label = "مغز ۲: جنسیس ۶۴ درس جهت‌دار (${analysis.genesis.direction.labelFa})",
+                        score0To100 = analysis.genesis.directionalScore0To100,
+                        color = directionColor(analysis.genesis.direction),
+                        trailingText = "${"%.1f".format(analysis.genesis.directionalScore0To10)}/10 | کیفیت ${"%.1f".format(analysis.genesis.qualityGateScore0To10)}"
+                    )
+                    ScoreProgressBar(
+                        label = "مغز ۳: حافظه تاریخی (${analysis.historical.direction.labelFa})",
+                        score0To100 = analysis.historical.score0To100,
+                        color = directionColor(analysis.historical.direction),
+                        trailingText = "L ${(analysis.historical.longProb * 100).toInt()}% / S ${(analysis.historical.shortProb * 100).toInt()}%"
+                    )
+
+                    if (c.vetoReasonsFa.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = WarnAmberSoft.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.5f))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("فیلترها و هشدارهای محافظت سرمایه:", style = MaterialTheme.typography.labelMedium, color = WarnAmberGlow)
+                                c.vetoReasonsFa.forEach { reason ->
+                                    Text("• $reason", style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "مشاهده جزئیات ۶۴ درس جنسیس ←",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = AccentCyan,
+                        modifier = Modifier
+                            .clickable { onOpenGenesis() }
+                            .padding(vertical = 4.dp)
+                            .testTag("analyze_open_genesis_link")
+                    )
+                }
+            }
+        }
+
+        // Real Multi-Timeframe Alignment Matrix (15m / 1h / 4h / 1d)
+        item {
+            SectionHeader(
+                title = stringResource(R.string.section_mtf),
+                subtitle = "دریافت مستقیم کندل واقعی هر تایم‌فریم (رفع باگ EMA جعلی)"
+            )
+            Spacer(Modifier.height(4.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                analysis.mtfAlignments.forEach { tf ->
+                    val col = directionColor(tf.direction)
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(14.dp),
+                        color = StormSurfaceElevated,
+                        border = BorderStroke(1.dp, col.copy(alpha = 0.4f))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(tf.timeframe, style = MonoNumberStyle, color = StormTextPrimary)
+                            Text(
+                                text = when (tf.direction) {
+                                    SignalDirection.LONG -> "صعودی"
+                                    SignalDirection.SHORT -> "نزولی"
+                                    SignalDirection.NEUTRAL -> "خنثی"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = col,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text("RSI ${"%.0f".format(tf.rsi)}", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextSecondary)
+                            Text("ADX ${"%.0f".format(tf.adx)}", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Structural Trade Plan (Guaranteed direction-aligned, NO AutoPilot!)
+        item {
+            val plan = analysis.tradePlan
+            val pFmt = { p: Double -> TechnicalBrainEngine.formatSmartPrice(p) }
+            SectionHeader(
+                title = stringResource(R.string.section_trade_plan),
+                subtitle = "محاسبه دقیق SL/TP هم‌جهت با اجماع نهایی + ارزش انتظاری خالص پس از کارمزد"
+            )
+            Spacer(Modifier.height(4.dp))
+            StormCard {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (plan.side == SignalDirection.NEUTRAL) {
+                        Text(plan.invalidationFa, style = MaterialTheme.typography.bodyMedium, color = WarnAmberGlow)
+                    } else {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricBadge("ورود", pFmt(plan.entry), AccentCyan, Modifier.weight(1f))
+                            MetricBadge("حد ضرر (SL)", pFmt(plan.sl), BearCrimsonGlow, Modifier.weight(1f))
+                            MetricBadge("ریسک %", "${"%.2f".format(plan.slDistPct)}%", WarnAmber, Modifier.weight(1f))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricBadge("TP1 (R:${"%.1f".format(plan.rr1)})", pFmt(plan.tp1), BullEmeraldGlow, Modifier.weight(1f))
+                            MetricBadge("TP2 (R:${"%.1f".format(plan.rr2)})", pFmt(plan.tp2), BullEmerald, Modifier.weight(1f))
+                            MetricBadge("TP3 (R:${"%.1f".format(plan.rr3)})", pFmt(plan.tp3), BullEmerald, Modifier.weight(1f))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricBadge("شانس برد", "${(plan.winProbEst * 100).toInt()}%", AccentCyan, Modifier.weight(1f))
+                            MetricBadge("EV خالص", "${"%+.2f".format(plan.evNetPct)}%", if (plan.evNetPct > 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                            MetricBadge("ATR%", "${"%.2f".format(plan.atrPct)}%", StormTextPrimary, Modifier.weight(1f))
+                        }
+                        Text(plan.invalidationFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                    }
+                }
+            }
+        }
+
+        // Gemini High Thinking Deep Audit Card
+        item {
+            SectionHeader(
+                title = stringResource(R.string.section_gemini_audit),
+                subtitle = "استدلال عمیق gemini-4-carbon (High Thinking) بدون نیاز به کلید API"
+            )
+            Spacer(Modifier.height(4.dp))
+            StormCard(borderColor = AccentIndigo.copy(alpha = 0.55f)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AccentIndigo)
+                            Text("ممیزی نهادی سه‌مغز", style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
+                        }
+                        Button(
+                            onClick = onRunDeepAudit,
+                            enabled = state.deepAuditState !is DeepAuditUiState.Loading,
+                            modifier = Modifier.testTag("gemini_deep_audit_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo, contentColor = Color(0xFF070B14))
+                        ) {
+                            Text(
+                                text = when (state.deepAuditState) {
+                                    is DeepAuditUiState.Loading -> "در حال تفکر عمیق..."
+                                    is DeepAuditUiState.Streaming -> "در حال نگارش..."
+                                    else -> stringResource(R.string.action_deep_audit)
+                                },
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+                    }
+
+                    when (val audit = state.deepAuditState) {
+                        is DeepAuditUiState.Idle -> {
+                            Text(
+                                text = "برای دریافت بررسی عمیق تله‌های نقدینگی، اعتبارسنجی تضاد تایم‌فریم‌ها و برنامه مدیریت ریسک، دکمه ممیزی عمیق Gemini را لمس کنید.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StormTextSecondary
+                            )
+                        }
+                        is DeepAuditUiState.Loading -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            ) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentIndigo)
+                                Text("مدل gemini-4-carbon در حال استدلال عمیق (High Thinking)...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
+                            }
+                        }
+                        is DeepAuditUiState.Streaming -> {
+                            Text(audit.modelUsed, style = MaterialTheme.typography.labelSmall, color = AccentCyan)
+                            Text(audit.text, style = MaterialTheme.typography.bodyMedium, color = StormTextPrimary)
+                        }
+                        is DeepAuditUiState.Success -> {
+                            Text("تایید شده توسط ${audit.modelUsed}", style = MaterialTheme.typography.labelSmall, color = BullEmeraldGlow)
+                            Text(audit.text, style = MaterialTheme.typography.bodyMedium, color = StormTextPrimary)
+                        }
+                        is DeepAuditUiState.Error -> {
+                            Text(audit.message, style = MaterialTheme.typography.bodySmall, color = BearCrimsonGlow)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 16-Engine Professor TechnicalBrain Breakdown
+        item {
+            SectionHeader(
+                title = stringResource(R.string.section_tech_engines),
+                subtitle = "خرید: ${analysis.technical.bullCount} · فروش: ${analysis.technical.bearCount} · خنثی: ${analysis.technical.neutralCount}",
+                trailing = {
+                    Row(
+                        modifier = Modifier
+                            .clickable { showAllEngines = !showAllEngines }
+                            .padding(6.dp)
+                            .testTag("toggle_all_16_engines"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(if (showAllEngines) "جمع‌کردن" else "نمایش همه ۱۶ موتور", style = MaterialTheme.typography.labelMedium, color = AccentCyan)
+                        Icon(
+                            if (showAllEngines) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = AccentCyan
+                        )
+                    }
+                }
+            )
+            Spacer(Modifier.height(4.dp))
+            val displayed = if (showAllEngines) analysis.technical.engines else analysis.technical.engines.take(6)
+            StormCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    displayed.forEachIndexed { idx, eng ->
+                        val col = when {
+                            eng.score0To10 >= 5.6 -> BullEmeraldGlow
+                            eng.score0To10 <= 4.4 -> BearCrimsonGlow
+                            else -> WarnAmberGlow
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary)
+                                Text(eng.detailFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = col.copy(alpha = 0.16f)
+                            ) {
+                                Text(
+                                    text = "${"%.1f".format(eng.score0To10)}/10",
+                                    style = MonoNumberStyle.copy(fontSize = 12.sp),
+                                    color = col,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                        if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.5f))
+                    }
+                }
+            }
+        }
+
+        // Honest Walk-Forward Backtest on Current Chart
+        item {
+            val bt = analysis.backtest
+            SectionHeader(
+                title = stringResource(R.string.section_backtest),
+                subtitle = "ارزیابی غیرهم‌پوشان با اولویت سخت‌گیرانه SL و کسر کارمزد ۰.۱۶٪"
+            )
+            Spacer(Modifier.height(4.dp))
+            StormCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricBadge("تعداد معامله", "${bt.totalTrades}", StormTextPrimary, Modifier.weight(1f))
+                        MetricBadge("وین‌ریت", "${"%.1f".format(bt.winRatePct)}%", if (bt.winRatePct >= 45.0) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
+                        MetricBadge("Profit Factor", "${"%.2f".format(bt.profitFactor)}", if (bt.profitFactor >= 1.1) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MetricBadge("بازده خالص", "${"%+.2f".format(bt.netReturnPct)}%", if (bt.netReturnPct >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                        MetricBadge("حداکثر افت", "-${"%.1f".format(bt.maxDrawdownPct)}%", WarnAmber, Modifier.weight(1f))
+                        MetricBadge("امید ریاضی", "${"%+.2f".format(bt.expectancyPct)}%", if (bt.expectancyPct >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+
+        // News & Fear/Greed Card
+        item {
+            val news = analysis.news
+            SectionHeader(
+                title = stringResource(R.string.section_news),
+                subtitle = "منبع: ${news.source} · ترس و طمع: ${news.fearGreedIndex} (${news.fearGreedLabelFa})"
+            )
+            Spacer(Modifier.height(4.dp))
+            StormCard {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ScoreProgressBar(
+                        label = "شاخص ترس و طمع بازار (${news.fearGreedLabelFa})",
+                        score0To100 = news.fearGreedIndex.toDouble(),
+                        color = when {
+                            news.fearGreedIndex >= 60 -> BullEmerald
+                            news.fearGreedIndex <= 40 -> BearCrimson
+                            else -> WarnAmber
+                        },
+                        trailingText = "${news.fearGreedIndex}/100"
+                    )
+                    if (news.items.isEmpty()) {
+                        Text("خبر تازه‌ای از سرویس اخبار دریافت نشد.", style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                    } else {
+                        news.items.take(4).forEach { item ->
+                            val sCol = if (item.sentiment > 0.1) BullEmeraldGlow else if (item.sentiment < -0.1) BearCrimsonGlow else StormTextSecondary
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(StormSurfaceElevated)
+                                    .padding(10.dp)
+                            ) {
+                                Text(item.title, style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
+                                Spacer(Modifier.height(2.dp))
+                                Text("${item.source} · اثر خبری ${(item.impactScore * 100).toInt()}%", style = MaterialTheme.typography.labelSmall, color = sCol)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(Modifier.height(16.dp)) }
+    }
+}
