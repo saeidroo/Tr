@@ -126,6 +126,7 @@ fun RadarScreen(
 
     val filters = listOf(
         "ALL" to "همه شکارها",
+        "APPROVED" to "تایید جنسیس",
         "PUMP" to "جرقه و پیش‌پامپ",
         "DUMP" to "پیش‌دامپ و دامپ",
         "TRACKING" to "پیگیری معرفی‌شده‌ها (${episodes.size})",
@@ -138,7 +139,9 @@ fun RadarScreen(
     val candidates = scan?.candidates.orEmpty()
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("radar_lazy_column"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -224,7 +227,7 @@ fun RadarScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "${rm.metrics.symbolsTrained} ارز متنوع · $samplesLabel نمونه 4h · دقت پامپ ${(rm.metrics.oosPumpPrecision * 100).toInt()}% / دامپ ${(rm.metrics.oosDumpPrecision * 100).toInt()}%",
+                                text = "${rm.metrics.symbolsTrained} ارز · $samplesLabel نمونه · Val ${rm.metrics.validationSamples} / Test ${rm.metrics.testSamples} · دقت پامپ ${(rm.metrics.oosPumpPrecision * 100).toInt()}% / دامپ ${(rm.metrics.oosDumpPrecision * 100).toInt()}%",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StormTextSecondary
                             )
@@ -281,13 +284,25 @@ fun RadarScreen(
                     )
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("radar_tf_row"),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("تایم اسکن:", style = MaterialTheme.typography.labelSmall, color = StormTextSecondary)
-                    listOf("4h" to "4h (بهینه)", "1h" to "1h", "15m" to "15m").forEach { (tf, label) ->
+                    item {
+                        Text("تایم اسکن:", style = MaterialTheme.typography.labelSmall, color = StormTextSecondary)
+                    }
+                    items(
+                        listOf(
+                            "4h" to "4h (بهینه)",
+                            "1h" to "1h",
+                            "15m" to "15m",
+                            "1d" to "1d",
+                            "1w" to "1w"
+                        )
+                    ) { (tf, label) ->
                         FilterChip(
                             selected = state.radarInterval == tf,
                             onClick = { onSelectRadarInterval(tf) },
@@ -311,7 +326,10 @@ fun RadarScreen(
 
         // Filter Chips
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyRow(
+                modifier = Modifier.testTag("radar_filter_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 items(filters) { (key, label) ->
                     FilterChip(
                         selected = selectedFilter == key,
@@ -474,6 +492,10 @@ fun RadarScreen(
             }
             else -> {
                 val baseFiltered = when (selectedFilter) {
+                    "APPROVED" -> candidates.filter {
+                        it.direction != SignalDirection.NEUTRAL &&
+                            it.genesisAudit?.approvalStatus == GenesisApprovalStatus.APPROVED
+                    }
                     "PUMP" -> candidates.filter { it.direction == SignalDirection.LONG }
                     "DUMP" -> candidates.filter { it.direction == SignalDirection.SHORT }
                     else -> candidates

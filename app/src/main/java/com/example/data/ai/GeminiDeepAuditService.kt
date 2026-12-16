@@ -264,6 +264,9 @@ class GeminiDeepAuditService(
             else "جهت=${pd.direction.name} | بدنه/رنج=${"%.2f".format(pd.bodyToRangeRatio)} | فتیله بالا=${"%.2f".format(pd.upperWickRatio)} پایین=${"%.2f".format(pd.lowerWickRatio)} | حجم=${"%.2f".format(pd.volumeExpansionRatio)}x | تضاد درون‌روزی=${pd.intradayConflict} | ${pd.summaryFa}"
         } ?: "ناموجود"
         val spreadNote = a.contract.crossExchangeSpreadPct?.let { "${"%.2f".format(it)}%" } ?: "ناموجود"
+        val weeklyNote = a.mtfAlignments.firstOrNull { it.timeframe.equals("1w", ignoreCase = true) }?.let {
+            if (it.available) "${it.direction.name} (RSI=${"%.1f".format(it.rsi)}, ADX=${"%.1f".format(it.adx)})" else "ناموجود"
+        } ?: "ناموجود"
 
         return """
             گزارش کمی لحظه‌ای برای ممیزی عمیق ۸ محوره:
@@ -277,7 +280,7 @@ class GeminiDeepAuditService(
             - مغز ۲ (جنسیس ۶۴ درس): جهت ${a.genesis.direction.name} | امتیاز جهت‌دار ${"%.1f".format(a.genesis.directionalScore0To10)}/10 | گیت کیفیت ${"%.1f".format(a.genesis.qualityGateScore0To10)}/10 | گیت ریسک ${"%.1f".format(a.genesis.riskScore0To10)}/10 | کندل تکمیل‌شده روز قبل: $prevDay
             - مغز ۳ (حافظه تاریخی): جهت ${a.historical.direction.name} | شانس لانگ ${(a.historical.longProb * 100).toInt()}% | شورت ${(a.historical.shortProb * 100).toInt()}% | کالیبره‌شده OOS: ${a.historical.isProbabilityCalibrated} | ${a.historical.regimeSummaryFa} | محرک‌ها: ${a.historical.topDriversFa.joinToString(", ")}
             - پیش‌بینی کربن: $forecastSummary
-            - تایم‌فریم‌های واقعی (MTF): $mtfSummary
+            - تایم‌فریم‌های واقعی (MTF): $mtfSummary | ساختار هفتگی (1w): $weeklyNote
             - طرح معاملاتی ساختاری: سمت=${a.tradePlan.side.name} | ورود=${pFmt(a.tradePlan.entry)} | SL=${pFmt(a.tradePlan.sl)} (-${"%.2f".format(a.tradePlan.slDistPct)}%) | TP1=${pFmt(a.tradePlan.tp1)} (R:R=${"%.2f".format(a.tradePlan.rr1)}) | TP2=${pFmt(a.tradePlan.tp2)} | EV=${"%+.2f".format(a.tradePlan.evNetPct)}% | ابطال: ${a.tradePlan.invalidationFa}
             - بک‌تست Walk-Forward روی نمودار: ${a.backtest.totalTrades} معامله | وین‌ریت ${"%.1f".format(a.backtest.winRatePct)}% | PF=${"%.2f".format(a.backtest.profitFactor)} | بازده خالص ${"%+.2f".format(a.backtest.netReturnPct)}% | MaxDD=${"%.1f".format(a.backtest.maxDrawdownPct)}%
             - ترس و طمع: ${a.news.fearGreedIndex} (${a.news.fearGreedLabelFa}) | اخبار اخیر: $topNews

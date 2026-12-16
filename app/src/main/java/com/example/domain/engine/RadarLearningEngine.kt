@@ -215,9 +215,9 @@ object RadarLearningEngine {
         val kc = IndicatorMath.keltner(closedBars, 20, 1.5)
         val macd = IndicatorMath.macd(closes)
         val vwap = IndicatorMath.rollingVwap(closedBars, min(48, closedBars.size))
-        val ema20 = IndicatorMath.ema(closes, 20)
-        val ema50 = IndicatorMath.ema(closes, 50)
-        val ema200 = IndicatorMath.ema(closes, min(200, max(55, closedBars.size - 5)))
+        val ema20 = IndicatorMath.ema(closes, min(20, max(10, closedBars.size - 5)))
+        val ema50 = IndicatorMath.ema(closes, min(50, max(15, closedBars.size - 5)))
+        val ema200 = IndicatorMath.ema(closes, min(200, max(20, closedBars.size - 5)))
 
         val feats = extractRadarFeatures(
             bars = closedBars,
@@ -233,8 +233,9 @@ object RadarLearningEngine {
             ema200 = ema200,
             btcTrend = btcTrend
         )
-        val pProb = predict(model.pumpWeights, feats)
-        val dProb = predict(model.dumpWeights, feats)
+        val stdFeats = standardizeRadarFeatures(feats, model.featureMeans, model.featureStds)
+        val pProb = predict(model.pumpWeights, stdFeats)
+        val dProb = predict(model.dumpWeights, stdFeats)
         val csv = feats.joinToString(",") { "%.4f".format(Locale.US, it) }
         return RadarScoreOutput(
             pumpProb = pProb,
@@ -244,6 +245,34 @@ object RadarLearningEngine {
             features = feats,
             featuresCsv = csv
         )
+    }
+
+    internal fun standardizeRadarFeatures(
+        feats: DoubleArray,
+        means: List<Double>,
+        stds: List<Double>
+    ): DoubleArray {
+        if (means.size != feats.size || stds.size != feats.size) return feats
+        return DoubleArray(feats.size) { j ->
+            val m = means[j]
+            val sd = stds[j].coerceAtLeast(1e-4)
+            if (m == 0.0 && sd == 1.0) feats[j]
+            else ((feats[j] - m) / sd).coerceIn(-4.0, 4.0)
+        }
+    }
+
+    internal fun inferExpiryHoursFromBucket(bucketOrKey: String): Double {
+        val u = bucketOrKey.uppercase(Locale.US)
+        val tfRegex = Regex("(^|[|_])(15M|1H|4H|1D|1W)($|[|_])")
+        val match = tfRegex.find(u)?.groupValues?.getOrNull(2)
+        return when (match) {
+            "15M" -> 12.0
+            "1H" -> 24.0
+            "4H" -> 48.0
+            "1D" -> 120.0
+            "1W" -> 336.0
+            else -> 36.0
+        }
     }
 
     private fun predict(lw: LogisticWeights, x: DoubleArray): Double {
@@ -257,6 +286,10 @@ object RadarLearningEngine {
         val features: DoubleArray,
         val pumpHit: Boolean,
         val dumpHit: Boolean,
+        val pumpStopped: Boolean,
+        val dumpStopped: Boolean,
+        val pumpBarrierRetPct: Double,
+        val dumpBarrierRetPct: Double,
         val fwdRetPct: Double
     )
 
@@ -298,9 +331,9 @@ object RadarLearningEngine {
             val kc = IndicatorMath.keltner(bars, 20, 1.5)
             val macd = IndicatorMath.macd(closes)
             val vwap = IndicatorMath.rollingVwap(bars, min(48, bars.size))
-            val ema20 = IndicatorMath.ema(closes, 20)
-            val ema50 = IndicatorMath.ema(closes, 50)
-            val ema200 = IndicatorMath.ema(closes, min(200, max(55, bars.size - 5)))
+            val ema20 = IndicatorMath.ema(closes, min(20, max(10, bars.size - 5)))
+            val ema50 = IndicatorMath.ema(closes, min(50, max(15, bars.size - 5)))
+            val ema200 = IndicatorMath.ema(closes, min(200, max(20, bars.size - 5)))
 
             val horizon = 6
             for (i in 35 until (bars.size - horizon - 1) step 2) {
@@ -336,30 +369,109 @@ object RadarLearningEngine {
                     ema200 = ema200,
                     btcTrend = btcTrendByTime[bars[i].timeSec] ?: 0.0
                 )
-                val fwdRet = ((bars[i + horizon].close - entry) / entry) * 100.0
-                samples.add(RadarSample(bars[i].timeSec, feats, pumpHit, dumpHit, fwdRet))
+                val fwdRet = ((bars[i + horizon].close - entry) / entry.coerceAtLeast(1e-9)) * 100.0
+                val tpPct = ((a * 1.6) / entry.coerceAtLeast(1e-9)) * 100.0
+                val slPct = ((a * 1.4) / entry.coerceAtLeast(1e-9)) * 100.0
+                val pumpBarrierRet = when {
+                    pumpHit -> tpPct
+                    pumpStopped -> -slPct
+                    else -> fwdRet
+                }
+                val dumpBarrierRet = when {
+                    dumpHit -> tpPct
+                    dumpStopped -> -slPct
+                    else -> -fwdRet
+                }
+                samples.add(
+                    RadarSample(
+                        timeSec = bars[i].timeSec,
+                        features = feats,
+                        pumpHit = pumpHit,
+                        dumpHit = dumpHit,
+                        pumpStopped = pumpStopped,
+                        dumpStopped = dumpStopped,
+                        pumpBarrierRetPct = pumpBarrierRet,
+                        dumpBarrierRetPct = dumpBarrierRet,
+                        fwdRetPct = fwdRet
+                    )
+                )
             }
         }
 
         if (samples.size < 100) return baseline
         samples.sortBy { it.timeSec }
-        val trainEnd = (samples.size * 0.60).toInt().coerceIn(50, samples.size - 30)
-        val valEnd = (samples.size * 0.80).toInt().coerceIn(trainEnd + 15, samples.size - 15)
+
+        val distinctTimes = samples.map { it.timeSec }.distinct().sorted()
+        val medianStepSec = if (distinctTimes.size >= 3) {
+            val diffs = (1 until distinctTimes.size)
+                .map { distinctTimes[it] - distinctTimes[it - 1] }
+                .filter { it > 0L }
+                .sorted()
+            diffs.getOrElse(diffs.size / 2) { 14_400L }
+        } else 14_400L
+        val purgeGapSec = medianStepSec * 6L
+
+        val trainEndTarget = (samples.size * 0.60).toInt().coerceIn(50, samples.size - 30)
+        val trainEndTime = samples[trainEndTarget - 1].timeSec
+        val trainEnd = (samples.indexOfLast { it.timeSec <= trainEndTime } + 1)
+            .coerceIn(50, samples.size - 30)
         val train = samples.subList(0, trainEnd)
-        val valSet = samples.subList(trainEnd, valEnd)
-        val test = samples.subList(valEnd, samples.size)
+
+        val purgedValStart = samples.indexOfFirst { it.timeSec >= train.last().timeSec + purgeGapSec }
+        val unpurgedValStart = samples.indexOfFirst { it.timeSec > train.last().timeSec }
+        val valStart = when {
+            purgedValStart in trainEnd..(samples.size - 30) -> purgedValStart
+            unpurgedValStart in trainEnd..(samples.size - 30) -> unpurgedValStart
+            else -> trainEnd
+        }
+
+        val remaining = samples.size - valStart
+        val valEndTarget = (valStart + (remaining * 0.50).toInt()).coerceIn(valStart + 15, samples.size - 15)
+        val valEndTime = samples[valEndTarget - 1].timeSec
+        val valEnd = (samples.indexOfLast { it.timeSec <= valEndTime } + 1)
+            .coerceIn(valStart + 15, samples.size - 15)
+        val valSet = samples.subList(valStart, valEnd)
+
+        val purgedTestStart = samples.indexOfFirst { it.timeSec >= valSet.last().timeSec + purgeGapSec }
+        val unpurgedTestStart = samples.indexOfFirst { it.timeSec > valSet.last().timeSec }
+        val testStart = when {
+            purgedTestStart in valEnd..(samples.size - 15) -> purgedTestStart
+            unpurgedTestStart in valEnd..(samples.size - 15) -> unpurgedTestStart
+            else -> valEnd
+        }
+        val test = samples.subList(testStart, samples.size)
+
+        // Compute feature scaling strictly on train split (zero leakage into Val/Test)
+        val dim = 10
+        val means = DoubleArray(dim)
+        val stds = DoubleArray(dim)
+        for (j in 0 until dim) {
+            val m = train.map { it.features[j] }.average()
+            val v = train.map { (it.features[j] - m) * (it.features[j] - m) }.average()
+            means[j] = m
+            stds[j] = sqrt(v).coerceAtLeast(1e-4)
+        }
+        val meansList = means.toList()
+        val stdsList = stds.toList()
+        val trainStd = train.map { it.copy(features = standardizeRadarFeatures(it.features, meansList, stdsList)) }
+        val valStd = valSet.map { it.copy(features = standardizeRadarFeatures(it.features, meansList, stdsList)) }
+        val testStd = test.map { it.copy(features = standardizeRadarFeatures(it.features, meansList, stdsList)) }
 
         onProgress?.invoke(0.70f, "آموزش وزن‌های پامپ و دامپ روی ${train.size} نمونه Train...")
-        val pumpW = fitCalibrated(train, { if (it.pumpHit) 1.0 else 0.0 }, baseline.pumpWeights)
-        val dumpW = fitCalibrated(train, { if (it.dumpHit) 1.0 else 0.0 }, baseline.dumpWeights)
+        val pumpW = fitCalibrated(trainStd, { if (it.pumpHit) 1.0 else 0.0 }, baseline.pumpWeights)
+        val dumpW = fitCalibrated(trainStd, { if (it.dumpHit) 1.0 else 0.0 }, baseline.dumpWeights)
 
-        onProgress?.invoke(0.88f, "ارزیابی Out-Of-Sample (Validation=${valSet.size} / Test=${test.size})...")
-        val (pPrec, pPf, pThr) = evaluateOos(test, pumpW, true)
-        val (dPrec, dPf, dThr) = evaluateOos(test, dumpW, false)
+        onProgress?.invoke(0.82f, "انتخاب آستانه روی ${valSet.size} نمونه Validation (بدون لوک‌اهد)...")
+        val pThr = selectThresholdOnValidation(valStd, pumpW, true)
+        val dThr = selectThresholdOnValidation(valStd, dumpW, false)
+
+        onProgress?.invoke(0.90f, "ارزیابی خالص Out-Of-Sample روی ${test.size} نمونه آینده...")
+        val (pPrec, pPf) = evaluateOosAtThreshold(testStd, pumpW, true, pThr)
+        val (dPrec, dPf) = evaluateOosAtThreshold(testStd, dumpW, false, dThr)
 
         val testProbs = mutableListOf<Double>()
         val testLabels = mutableListOf<Double>()
-        for (s in test) {
+        for (s in testStd) {
             testProbs.add(predict(pumpW, s.features))
             testLabels.add(if (s.pumpHit) 1.0 else 0.0)
             testProbs.add(predict(dumpW, s.features))
@@ -370,8 +482,8 @@ object RadarLearningEngine {
         val ece = HistoricalBrainEngine.computeEce(testProbs, testLabels)
 
         val lifts = RADAR_FEATURE_NAMES_FA.mapIndexed { i, name ->
-            val hi = test.filter { it.features[i] > 0.25 }
-            val lo = test.filter { it.features[i] <= 0.25 }
+            val hi = testStd.filter { it.features[i] > 0.25 }
+            val lo = testStd.filter { it.features[i] <= 0.25 }
             val lift = if (hi.size >= 10 && lo.size >= 10) {
                 (hi.count { it.pumpHit }.toDouble() / hi.size - lo.count { it.pumpHit }.toDouble() / lo.size) * 100.0
             } else abs(pumpW.weights[i]) * 14.0
@@ -386,7 +498,7 @@ object RadarLearningEngine {
             dumpWeights = dumpW,
             featureLifts = lifts,
             metrics = RadarMetrics(
-                totalSamples = samples.size,
+                totalSamples = train.size + valSet.size + test.size,
                 symbolsTrained = symCount,
                 oosPumpPrecision = pPrec,
                 oosDumpPrecision = dPrec,
@@ -404,6 +516,8 @@ object RadarLearningEngine {
                 isCalibrated = valSet.size >= 15,
                 championPromoted = promoted
             ),
+            featureMeans = meansList,
+            featureStds = stdsList,
             isChampion = promoted
         )
     }
@@ -470,25 +584,27 @@ object RadarLearningEngine {
         return LogisticWeights(bias, w.toList())
     }
 
-    private fun evaluateOos(
-        test: List<RadarSample>,
+    private fun selectThresholdOnValidation(
+        valSet: List<RadarSample>,
         weights: LogisticWeights,
         isPump: Boolean
-    ): Triple<Double, Double, Double> {
+    ): Double {
         var bestThr = 0.58
         var bestScore = -999.0
-        var bestPrec = 0.54
-        var bestPf = 1.3
 
         for (thr in listOf(0.54, 0.57, 0.60, 0.63)) {
             var cnt = 0; var hits = 0; var gw = 0.0; var gl = 0.0
-            for (s in test) {
+            for (s in valSet) {
                 val p = predict(weights, s.features)
                 if (p >= thr) {
                     cnt++
-                    val hit = if (isPump) (s.pumpHit || s.fwdRetPct > 0.4) else (s.dumpHit || s.fwdRetPct < -0.4)
+                    val hit = if (isPump) {
+                        s.pumpHit || (!s.pumpStopped && s.fwdRetPct > 0.4)
+                    } else {
+                        s.dumpHit || (!s.dumpStopped && s.fwdRetPct < -0.4)
+                    }
                     if (hit) hits++
-                    val r = (if (isPump) s.fwdRetPct else -s.fwdRetPct) - 0.16
+                    val r = (if (isPump) s.pumpBarrierRetPct else s.dumpBarrierRetPct) - 0.16
                     if (r > 0) gw += r else gl += abs(r)
                 }
             }
@@ -497,26 +613,54 @@ object RadarLearningEngine {
                 val pf = if (gl > 1e-6) (gw / gl).coerceAtMost(9.0) else if (gw > 0) 3.0 else 0.8
                 val obj = prec * 0.6 + min(pf, 3.0) * 0.15
                 if (obj > bestScore) {
-                    bestScore = obj; bestThr = thr; bestPrec = prec; bestPf = pf
+                    bestScore = obj; bestThr = thr
                 }
             }
         }
-        return Triple(bestPrec, bestPf, bestThr)
+        return bestThr
+    }
+
+    private fun evaluateOosAtThreshold(
+        test: List<RadarSample>,
+        weights: LogisticWeights,
+        isPump: Boolean,
+        threshold: Double
+    ): Pair<Double, Double> {
+        var cnt = 0; var hits = 0; var gw = 0.0; var gl = 0.0
+        for (s in test) {
+            val p = predict(weights, s.features)
+            if (p >= threshold) {
+                cnt++
+                val hit = if (isPump) {
+                    s.pumpHit || (!s.pumpStopped && s.fwdRetPct > 0.4)
+                } else {
+                    s.dumpHit || (!s.dumpStopped && s.fwdRetPct < -0.4)
+                }
+                if (hit) hits++
+                val r = (if (isPump) s.pumpBarrierRetPct else s.dumpBarrierRetPct) - 0.16
+                if (r > 0) gw += r else gl += abs(r)
+            }
+        }
+        if (cnt == 0) return 0.50 to 1.0
+        val prec = hits.toDouble() / cnt
+        val pf = if (gl > 1e-6) (gw / gl).coerceAtMost(9.0) else if (gw > 0) 3.0 else 0.8
+        return prec to pf
     }
 
     /**
-     * Checks ALL open introduced/radar episodes against current live prices:
+     * Checks ALL open introduced/radar episodes against current live prices (+ optional intra-period extremes):
      * - Tracks live price, unrealized PnL%, MFE (peak favorable excursion %), MAE (max adverse excursion %),
-     *   net return after round-trip fee+slippage (0.16%), TP1/TP2/SL hit status, and resolution time.
+     *   net return after round-trip fee+slippage (0.16%), SL-before-TP barrier priority, and interval-aware expiry.
      * - Enforces statistical minimum resolved batch size (`minResolvedForUpdate`) before mutating Champion weights,
-     *   preventing 1-2 noisy episodes from corrupting calibrated weights!
+     *   plus L2 shrinkage regularization toward baseline prior.
      */
     fun resolveAndSelfLearn(
         openEpisodes: List<RadarEpisode>,
         livePriceMap: Map<String, Double>,
         currentModel: RadarModelState,
         nowMs: Long = System.currentTimeMillis(),
-        minResolvedForUpdate: Int = 10
+        minResolvedForUpdate: Int = 10,
+        barExtremesMap: Map<String, Pair<Double, Double>> = emptyMap()
     ): Pair<List<RadarEpisode>, RadarModelState> {
         val checkedEpisodes = mutableListOf<RadarEpisode>()
         val resolvedFeatureSamples = mutableListOf<Triple<SignalDirection, Double, DoubleArray>>()
@@ -525,31 +669,51 @@ object RadarLearningEngine {
             val livePrice = livePriceMap[ep.symbol] ?: continue
             if (ep.entryPrice <= 0.0 || livePrice <= 0.0 || !livePrice.isFinite()) continue
 
+            val extremes = barExtremesMap[ep.symbol]
+            val periodLow = if (extremes != null && extremes.first.isFinite() && extremes.first > 0.0) {
+                minOf(livePrice, extremes.first)
+            } else livePrice
+            val periodHigh = if (extremes != null && extremes.second.isFinite() && extremes.second > 0.0) {
+                maxOf(livePrice, extremes.second)
+            } else livePrice
+
             val rawRetPct = ((livePrice - ep.entryPrice) / ep.entryPrice) * 100.0
             val dirRetPct = if (ep.direction == SignalDirection.SHORT) -rawRetPct else rawRetPct
+            val favExtPct = if (ep.direction == SignalDirection.SHORT) {
+                ((ep.entryPrice - periodLow) / ep.entryPrice) * 100.0
+            } else {
+                ((periodHigh - ep.entryPrice) / ep.entryPrice) * 100.0
+            }
+            val advExtPct = if (ep.direction == SignalDirection.SHORT) {
+                ((ep.entryPrice - periodHigh) / ep.entryPrice) * 100.0
+            } else {
+                ((periodLow - ep.entryPrice) / ep.entryPrice) * 100.0
+            }
+
             val feePct = 0.16
             val netRetPct = dirRetPct - feePct
             val targetPct = max(1.8, ep.atrPctAtEntry * 1.6)
             val stopPct = max(1.2, ep.atrPctAtEntry * 1.4)
             val elapsedMs = max(0L, nowMs - ep.openedAtMs)
             val ageHours = elapsedMs / 3_600_000.0
+            val expiryHours = inferExpiryHoursFromBucket("${ep.bucket}|${ep.episodeKey}")
 
-            val newMfe = maxOf(ep.mfePct, ep.peakReturnPct ?: 0.0, dirRetPct)
-            val newMae = minOf(ep.maePct, dirRetPct)
+            val newMfe = maxOf(ep.mfePct, ep.peakReturnPct ?: 0.0, dirRetPct, favExtPct)
+            val newMae = minOf(ep.maePct, dirRetPct, advExtPct)
 
-            val explicitTp2Hit = ep.tp2Price > 0.0 && when (ep.direction) {
-                SignalDirection.LONG -> livePrice >= ep.tp2Price
-                SignalDirection.SHORT -> livePrice <= ep.tp2Price
-                else -> false
-            }
-            val explicitTp1Hit = ep.targetPrice > 0.0 && when (ep.direction) {
-                SignalDirection.LONG -> livePrice >= ep.targetPrice
-                SignalDirection.SHORT -> livePrice <= ep.targetPrice
-                else -> false
-            }
             val explicitStop = ep.stopPrice > 0.0 && when (ep.direction) {
-                SignalDirection.LONG -> livePrice <= ep.stopPrice
-                SignalDirection.SHORT -> livePrice >= ep.stopPrice
+                SignalDirection.LONG -> periodLow <= ep.stopPrice
+                SignalDirection.SHORT -> periodHigh >= ep.stopPrice
+                else -> false
+            }
+            val explicitTp2Hit = !explicitStop && ep.tp2Price > 0.0 && when (ep.direction) {
+                SignalDirection.LONG -> periodHigh >= ep.tp2Price
+                SignalDirection.SHORT -> periodLow <= ep.tp2Price
+                else -> false
+            }
+            val explicitTp1Hit = !explicitStop && ep.targetPrice > 0.0 && when (ep.direction) {
+                SignalDirection.LONG -> periodHigh >= ep.targetPrice
+                SignalDirection.SHORT -> periodLow <= ep.targetPrice
                 else -> false
             }
 
@@ -557,9 +721,9 @@ object RadarLearningEngine {
                 explicitStop -> "MISS" to "SL_HIT"
                 explicitTp2Hit -> "HIT" to "TP2_HIT"
                 explicitTp1Hit -> "HIT" to "TP1_HIT"
-                ep.targetPrice <= 0.0 && dirRetPct >= targetPct -> "HIT" to "ATR_TARGET_HIT"
-                ep.stopPrice <= 0.0 && dirRetPct <= -stopPct -> "MISS" to "ATR_STOP_HIT"
-                ageHours >= 36.0 -> {
+                ep.stopPrice <= 0.0 && advExtPct <= -stopPct -> "MISS" to "ATR_STOP_HIT"
+                ep.targetPrice <= 0.0 && favExtPct >= targetPct -> "HIT" to "ATR_TARGET_HIT"
+                ageHours >= expiryHours -> {
                     if (dirRetPct > 0.35 || newMfe >= targetPct * 0.75) "HIT" to "TIME_EXPIRY_WIN"
                     else "MISS" to "TIME_EXPIRY_LOSS"
                 }
@@ -608,39 +772,45 @@ object RadarLearningEngine {
             return checkedEpisodes to currentModel
         }
 
+        val baseline = defaultModelState()
         val pumpW = currentModel.pumpWeights.weights.toDoubleArray()
         var pumpB = currentModel.pumpWeights.bias
         val dumpW = currentModel.dumpWeights.weights.toDoubleArray()
         var dumpB = currentModel.dumpWeights.bias
         val step = 0.02
+        val l2Shrink = 0.015
 
-        for ((dir, y, x) in resolvedFeatureSamples) {
+        val stdSamples = resolvedFeatureSamples.map { (dir, y, x) ->
+            Triple(dir, y, standardizeRadarFeatures(x, currentModel.featureMeans, currentModel.featureStds))
+        }
+
+        for ((dir, y, x) in stdSamples) {
             if (dir == SignalDirection.LONG) {
                 val p = predict(LogisticWeights(pumpB, pumpW.toList()), x)
                 val err = p - y
-                pumpB = IndicatorMath.clamp(pumpB - step * err, -0.4, 0.4)
+                pumpB = IndicatorMath.clamp(pumpB - step * (err + l2Shrink * (pumpB - baseline.pumpWeights.bias)), -0.4, 0.4)
                 for (j in pumpW.indices) {
-                    pumpW[j] = IndicatorMath.clamp(pumpW[j] - step * err * x[j], -1.8, 1.8)
+                    pumpW[j] = IndicatorMath.clamp(pumpW[j] - step * (err * x[j] + l2Shrink * (pumpW[j] - baseline.pumpWeights.weights[j])), -1.8, 1.8)
                 }
             } else if (dir == SignalDirection.SHORT) {
                 val p = predict(LogisticWeights(dumpB, dumpW.toList()), x)
                 val err = p - y
-                dumpB = IndicatorMath.clamp(dumpB - step * err, -0.4, 0.4)
+                dumpB = IndicatorMath.clamp(dumpB - step * (err + l2Shrink * (dumpB - baseline.dumpWeights.bias)), -0.4, 0.4)
                 for (j in dumpW.indices) {
-                    dumpW[j] = IndicatorMath.clamp(dumpW[j] - step * err * x[j], -1.8, 1.8)
+                    dumpW[j] = IndicatorMath.clamp(dumpW[j] - step * (err * x[j] + l2Shrink * (dumpW[j] - baseline.dumpWeights.weights[j])), -1.8, 1.8)
                 }
             }
         }
 
         // Verify candidate weights don't worsen Brier score on this resolved batch before accepting update
-        val prevBrier = resolvedFeatureSamples.map { (dir, y, x) ->
+        val prevBrier = stdSamples.map { (dir, y, x) ->
             val w = if (dir == SignalDirection.SHORT) currentModel.dumpWeights else currentModel.pumpWeights
             val d = predict(w, x) - y
             d * d
         }.average()
         val newPumpLw = LogisticWeights(pumpB, pumpW.toList())
         val newDumpLw = LogisticWeights(dumpB, dumpW.toList())
-        val newBrier = resolvedFeatureSamples.map { (dir, y, x) ->
+        val newBrier = stdSamples.map { (dir, y, x) ->
             val w = if (dir == SignalDirection.SHORT) newDumpLw else newPumpLw
             val d = predict(w, x) - y
             d * d

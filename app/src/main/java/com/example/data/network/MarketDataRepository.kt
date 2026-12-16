@@ -50,7 +50,7 @@ class MarketDataRepository {
         const val MIN_CLOSED_BARS_FOR_ANALYSIS = 30
         const val CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT = 3.0
         val SUPPORTED_SOURCES = listOf("AUTO", "BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN")
-        val SUPPORTED_INTERVALS = listOf("15m", "1h", "4h", "1d")
+        val SUPPORTED_INTERVALS = listOf("15m", "1h", "4h", "1d", "1w")
 
         fun intervalToSeconds(interval: String): Long = when (interval.lowercase()) {
             "1m" -> 60L
@@ -60,6 +60,7 @@ class MarketDataRepository {
             "1h" -> 3600L
             "4h" -> 14400L
             "1d" -> 86400L
+            "1w" -> 604_800L
             else -> 3600L
         }
 
@@ -614,6 +615,7 @@ class MarketDataRepository {
             "15m" -> 20_000L
             "1h" -> 45_000L
             "4h" -> 90_000L
+            "1w" -> 600_000L
             else -> 180_000L
         }
         if (!forceRefresh) {
@@ -749,11 +751,12 @@ class MarketDataRepository {
         rawSymbol: String,
         preferredSource: String = "AUTO"
     ): Map<String, CandleBatch> = coroutineScope {
-        val tfs = listOf("15m", "1h", "4h", "1d")
+        val tfs = listOf("15m", "1h", "4h", "1d", "1w")
         val jobs = tfs.associateWith { tf ->
             async {
                 runCatching {
-                    fetchCandles(rawSymbol, tf, limit = 220, preferredSource = preferredSource)
+                    val lim = if (tf == "1w") 160 else 220
+                    fetchCandles(rawSymbol, tf, limit = lim, preferredSource = preferredSource)
                 }.getOrNull()
             }
         }
@@ -898,6 +901,7 @@ class MarketDataRepository {
             "15m" -> "15m" to (range ?: "5d")
             "1h" -> "60m" to (range ?: "1mo")
             "4h" -> "60m" to (range ?: "3mo")
+            "1w" -> "1wk" to (range ?: "5y")
             else -> "1d" to (range ?: "2y")
         }
         val url = "https://query1.finance.yahoo.com/v8/finance/chart/$ticker?interval=$yInt&range=$yRange"
@@ -1446,6 +1450,7 @@ class MarketDataRepository {
             "1h" -> "1H"
             "4h" -> "4H"
             "1d" -> "1D"
+            "1w" -> "1Wutc"
             else -> "1H"
         }
         val url = "https://www.okx.com/api/v5/market/candles?instId=$instId&bar=$bar&limit=${limit.coerceIn(50, 300)}"
@@ -1476,6 +1481,7 @@ class MarketDataRepository {
             "1h" -> "1hour"
             "4h" -> "4hour"
             "1d" -> "1day"
+            "1w" -> "1week"
             else -> "1hour"
         }
         val url = "https://api.kucoin.com/api/v1/market/candles?symbol=$kSym&type=$type"
@@ -1526,7 +1532,11 @@ class MarketDataRepository {
     }
 
     private suspend fun fetchMexcKlines(symbol: String, interval: String, limit: Int): List<Candle> {
-        val mInt = if (interval == "1h") "60m" else interval
+        val mInt = when (interval) {
+            "1h" -> "60m"
+            "1w" -> "1W"
+            else -> interval
+        }
         val url = "https://api.mexc.com/api/v3/klines?symbol=$symbol&interval=$mInt&limit=${limit.coerceIn(50, 500)}"
         return parseBinanceArray(httpGet(url))
     }
@@ -1539,6 +1549,7 @@ class MarketDataRepository {
             "1h" -> 60
             "4h" -> 240
             "1d" -> 1440
+            "1w" -> 10080
             else -> 60
         }
         val url = "https://api.kraken.com/0/public/OHLC?pair=$pair&interval=$kInt"

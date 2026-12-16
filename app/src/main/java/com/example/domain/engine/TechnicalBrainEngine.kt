@@ -40,7 +40,7 @@ object TechnicalBrainEngine {
 
         val ema20Series = IndicatorMath.ema(closes, 20)
         val ema50Series = IndicatorMath.ema(closes, 50)
-        val ema200Series = IndicatorMath.ema(closes, min(200, max(55, n - 5)))
+        val ema200Series = IndicatorMath.ema(closes, min(200, max(20, n - 5)))
         val vwapSeries = IndicatorMath.rollingVwap(closedBars, min(48, n))
         val rsiSeries = IndicatorMath.rsi(closes, 14)
         val atrSeries = IndicatorMath.atr(closedBars, 14)
@@ -826,7 +826,7 @@ object TechnicalBrainEngine {
         val price = closes.last()
         val ema20 = IndicatorMath.ema(closes, 20).last()
         val ema50 = IndicatorMath.ema(closes, 50).last()
-        val ema200 = IndicatorMath.ema(closes, min(200, closedBars.size - 5)).last()
+        val ema200 = IndicatorMath.ema(closes, min(200, max(20, closedBars.size - 5))).last()
         val rsi = IndicatorMath.rsi(closes, 14).last()
         val adxRes = IndicatorMath.adx(closedBars, 14)
         val adx = adxRes.adx.last()

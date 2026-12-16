@@ -264,9 +264,9 @@ object HistoricalBrainEngine {
     ): HistoricalBrainResult {
         val n = closedBars.size
         val closes = closedBars.map { it.close }
-        val ema20 = IndicatorMath.ema(closes, 20)
-        val ema50 = IndicatorMath.ema(closes, 50)
-        val ema200 = IndicatorMath.ema(closes, min(200, max(55, n - 5)))
+        val ema20 = IndicatorMath.ema(closes, min(20, max(10, n - 5)))
+        val ema50 = IndicatorMath.ema(closes, min(50, max(15, n - 5)))
+        val ema200 = IndicatorMath.ema(closes, min(200, max(20, n - 5)))
         val rsi = IndicatorMath.rsi(closes, 14)
         val atr = IndicatorMath.atr(closedBars, 14)
         val adxRes = IndicatorMath.adx(closedBars, 14)
@@ -279,9 +279,10 @@ object HistoricalBrainEngine {
 
         val idx = n - 1
         val feats = extractFeaturesAt(closedBars, idx, ema20, ema50, ema200, rsi, atr, adxRes, macd.histogram, st.direction, btcRet20)
+        val stdFeats = standardizeFeatures(feats, model.featureMeans, model.featureStds)
 
-        val rawLongProb = applyCalibration(predictLogistic(model.longWeights, feats), model.calibration)
-        val rawShortProb = applyCalibration(predictLogistic(model.shortWeights, feats), model.calibration)
+        val rawLongProb = applyCalibration(predictLogistic(model.longWeights, stdFeats), model.calibration)
+        val rawShortProb = applyCalibration(predictLogistic(model.shortWeights, stdFeats), model.calibration)
 
         val atrPct = (atr[idx] / closedBars[idx].close) * 100.0
         val regimeKey = buildRegimeKey(closedBars[idx].close, ema20[idx], ema50[idx], ema200[idx], atrPct, feats[6])
@@ -304,9 +305,9 @@ object HistoricalBrainEngine {
         }
 
         // Top drivers explanation in Persian
-        val contribs = feats.indices.map { i ->
+        val contribs = stdFeats.indices.map { i ->
             val wDiff = model.longWeights.weights.getOrElse(i) { 0.0 } - model.shortWeights.weights.getOrElse(i) { 0.0 }
-            val cVal = feats[i] * wDiff * 0.5
+            val cVal = stdFeats[i] * wDiff * 0.5
             i to cVal
         }.sortedByDescending { abs(it.second) }.take(3)
 
@@ -333,6 +334,20 @@ object HistoricalBrainEngine {
             topDriversFa = topDriversFa,
             isProbabilityCalibrated = model.metrics.isCalibrated && model.calibration.calibrationSamples >= 25
         )
+    }
+
+    internal fun standardizeFeatures(
+        feats: DoubleArray,
+        means: List<Double>,
+        stds: List<Double>
+    ): DoubleArray {
+        if (means.size != feats.size || stds.size != feats.size) return feats
+        return DoubleArray(feats.size) { j ->
+            val m = means[j]
+            val sd = stds[j].coerceAtLeast(1e-4)
+            if (m == 0.0 && sd == 1.0) feats[j]
+            else ((feats[j] - m) / sd).coerceIn(-4.0, 4.0)
+        }
     }
 
     private fun predictLogistic(lw: LogisticWeights, x: DoubleArray): Double {
@@ -435,6 +450,10 @@ object HistoricalBrainEngine {
         val regimeKey: String,
         val longHit: Boolean,
         val shortHit: Boolean,
+        val longStopped: Boolean,
+        val shortStopped: Boolean,
+        val longBarrierRetPct: Double,
+        val shortBarrierRetPct: Double,
         val forwardRetPct: Double
     )
 
@@ -502,25 +521,84 @@ object HistoricalBrainEngine {
                         else if (b.low <= dnBarrier) shortHit = true
                     }
                 }
-                val fwdRet = ((bars[i + horizon].close - entry) / entry) * 100.0
+                val fwdRet = ((bars[i + horizon].close - entry) / entry.coerceAtLeast(1e-9)) * 100.0
+                val tpPct = ((upBarrier - entry) / entry.coerceAtLeast(1e-9)) * 100.0
+                val slPct = ((entry - slLong) / entry.coerceAtLeast(1e-9)) * 100.0
+                val longBarrierRet = when {
+                    longHit -> tpPct
+                    longStopped -> -slPct
+                    else -> fwdRet
+                }
+                val shortBarrierRet = when {
+                    shortHit -> tpPct
+                    shortStopped -> -slPct
+                    else -> -fwdRet
+                }
                 val btcRet = btcByTime[bars[i].timeSec] ?: 0.0
                 val feats = extractFeaturesAt(bars, i, ema20, ema50, ema200, rsi, atr, adxRes, macd.histogram, st.direction, btcRet)
                 val atrPct = (a / entry) * 100.0
                 val regKey = buildRegimeKey(entry, ema20[i], ema50[i], ema200[i], atrPct, feats[6])
 
-                samples.add(TrainingSample(bars[i].timeSec, feats, regKey, longHit, shortHit, fwdRet))
+                samples.add(
+                    TrainingSample(
+                        timeSec = bars[i].timeSec,
+                        features = feats,
+                        regimeKey = regKey,
+                        longHit = longHit,
+                        shortHit = shortHit,
+                        longStopped = longStopped,
+                        shortStopped = shortStopped,
+                        longBarrierRetPct = longBarrierRet,
+                        shortBarrierRetPct = shortBarrierRet,
+                        forwardRetPct = fwdRet
+                    )
+                )
             }
         }
 
         if (samples.size < 120) return baseline
 
-        // Strictly chronological 3-way Walk-Forward split: 60% Train / 20% Validation / 20% Future OOS Test
+        // Strictly chronological 3-way Walk-Forward split with barrier purge gap: 60% Train / 20% Validation / 20% Future OOS Test
         samples.sortBy { it.timeSec }
-        val trainEnd = (samples.size * 0.60).toInt().coerceIn(60, samples.size - 40)
-        val valEnd = (samples.size * 0.80).toInt().coerceIn(trainEnd + 20, samples.size - 20)
+        val distinctTimes = samples.map { it.timeSec }.distinct().sorted()
+        val medianStepSec = if (distinctTimes.size >= 3) {
+            val diffs = (1 until distinctTimes.size)
+                .map { distinctTimes[it] - distinctTimes[it - 1] }
+                .filter { it > 0L }
+                .sorted()
+            diffs.getOrElse(diffs.size / 2) { 86_400L }
+        } else 86_400L
+        val purgeGapSec = medianStepSec * 7L
+
+        val trainEndTarget = (samples.size * 0.60).toInt().coerceIn(60, samples.size - 40)
+        val trainEndTime = samples[trainEndTarget - 1].timeSec
+        val trainEnd = (samples.indexOfLast { it.timeSec <= trainEndTime } + 1)
+            .coerceIn(60, samples.size - 40)
         val trainSet = samples.subList(0, trainEnd)
-        val valSet = samples.subList(trainEnd, valEnd)
-        val testSet = samples.subList(valEnd, samples.size)
+
+        val purgedValStart = samples.indexOfFirst { it.timeSec >= trainSet.last().timeSec + purgeGapSec }
+        val unpurgedValStart = samples.indexOfFirst { it.timeSec > trainSet.last().timeSec }
+        val valStart = when {
+            purgedValStart in trainEnd..(samples.size - 40) -> purgedValStart
+            unpurgedValStart in trainEnd..(samples.size - 40) -> unpurgedValStart
+            else -> trainEnd
+        }
+
+        val remainingAfterTrain = samples.size - valStart
+        val valEndTarget = (valStart + (remainingAfterTrain * 0.50).toInt()).coerceIn(valStart + 20, samples.size - 20)
+        val valEndTime = samples[valEndTarget - 1].timeSec
+        val valEnd = (samples.indexOfLast { it.timeSec <= valEndTime } + 1)
+            .coerceIn(valStart + 20, samples.size - 20)
+        val valSet = samples.subList(valStart, valEnd)
+
+        val purgedTestStart = samples.indexOfFirst { it.timeSec >= valSet.last().timeSec + purgeGapSec }
+        val unpurgedTestStart = samples.indexOfFirst { it.timeSec > valSet.last().timeSec }
+        val testStart = when {
+            purgedTestStart in valEnd..(samples.size - 20) -> purgedTestStart
+            unpurgedTestStart in valEnd..(samples.size - 20) -> unpurgedTestStart
+            else -> valEnd
+        }
+        val testSet = samples.subList(testStart, samples.size)
 
         // Compute feature distribution strictly from trainSet (zero leakage into validation/test!)
         val dim = 12
@@ -532,21 +610,26 @@ object HistoricalBrainEngine {
             means[j] = m
             stds[j] = sqrt(v).coerceAtLeast(1e-4)
         }
+        val meansList = means.toList()
+        val stdsList = stds.toList()
+        val trainStd = trainSet.map { it.copy(features = standardizeFeatures(it.features, meansList, stdsList)) }
+        val valStd = valSet.map { it.copy(features = standardizeFeatures(it.features, meansList, stdsList)) }
+        val testStd = testSet.map { it.copy(features = standardizeFeatures(it.features, meansList, stdsList)) }
 
         onProgress?.invoke(0.65f, "آموزش رگرسیون متوازن روی ${trainSet.size} نمونه Train...")
         val trainedLong = fitBalancedLogistic(
-            samples = trainSet,
+            samples = trainStd,
             labelOf = { if (it.longHit) 1.0 else 0.0 },
             prior = baseline.longWeights
         )
         val trainedShort = fitBalancedLogistic(
-            samples = trainSet,
+            samples = trainStd,
             labelOf = { if (it.shortHit) 1.0 else 0.0 },
             prior = baseline.shortWeights
         )
 
         onProgress?.invoke(0.78f, "کالیبراسیون احتمال روی ${valSet.size} نمونه Validation (بدون لوک‌اهد)...")
-        val calibrationCfg = fitPlattCalibration(valSet, trainedLong, trainedShort)
+        val calibrationCfg = fitPlattCalibration(valStd, trainedLong, trainedShort)
 
         onProgress?.invoke(0.88f, "ممیزی کامل Out-Of-Sample روی ${testSet.size} نمونه آینده...")
         val regimeMap = LinkedHashMap<String, HistoricalRegimeStat>()
@@ -562,7 +645,7 @@ object HistoricalBrainEngine {
         }
         defaultRegimes().forEach { (k, v) -> regimeMap.putIfAbsent(k, v) }
 
-        // Evaluate strictly on unseen future testSet
+        // Evaluate strictly on unseen future testSet with first-hit SL/TP accounting
         var lPreds = 0; var lCorrect = 0; var lGrossWin = 0.0; var lGrossLoss = 0.0
         var sPreds = 0; var sCorrect = 0; var sGrossWin = 0.0; var sGrossLoss = 0.0
         var actualLongPos = 0; var actualShortPos = 0
@@ -573,7 +656,7 @@ object HistoricalBrainEngine {
         var maxDdPct = 0.0
         val tradeRets = mutableListOf<Double>()
 
-        for (s in testSet) {
+        for (s in testStd) {
             if (s.longHit) actualLongPos++
             if (s.shortHit) actualShortPos++
             val pL = applyCalibration(predictLogistic(trainedLong, s.features), calibrationCfg)
@@ -587,9 +670,9 @@ object HistoricalBrainEngine {
             val edge = pL - pS
             if (edge >= 0.08 && pL >= 0.53) {
                 lPreds++
-                val won = s.longHit || s.forwardRetPct > 0.0
+                val won = s.longHit || (!s.longStopped && s.forwardRetPct > 0.0)
                 if (won) lCorrect++
-                val net = s.forwardRetPct - 0.16
+                val net = s.longBarrierRetPct - 0.16
                 tradeRets.add(net)
                 equity *= (1.0 + net / 100.0).coerceAtLeast(0.1)
                 if (equity > peakEq) peakEq = equity
@@ -597,9 +680,9 @@ object HistoricalBrainEngine {
                 if (net > 0.0) lGrossWin += net else lGrossLoss += abs(net)
             } else if (edge <= -0.08 && pS >= 0.53) {
                 sPreds++
-                val won = s.shortHit || s.forwardRetPct < 0.0
+                val won = s.shortHit || (!s.shortStopped && s.forwardRetPct < 0.0)
                 if (won) sCorrect++
-                val net = -s.forwardRetPct - 0.16
+                val net = s.shortBarrierRetPct - 0.16
                 tradeRets.add(net)
                 equity *= (1.0 + net / 100.0).coerceAtLeast(0.1)
                 if (equity > peakEq) peakEq = equity
@@ -628,7 +711,7 @@ object HistoricalBrainEngine {
             shortWeights = trainedShort,
             regimes = regimeMap,
             metrics = HistoricalMetrics(
-                totalSamples = samples.size,
+                totalSamples = trainSet.size + valSet.size + testSet.size,
                 symbolsTrained = trainedSymbols,
                 oosLongPrecision = lPrec,
                 oosShortPrecision = sPrec,
@@ -655,8 +738,8 @@ object HistoricalBrainEngine {
                 championPromoted = true,
                 evaluationSummaryFa = "Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)}"
             ),
-            featureMeans = means.toList(),
-            featureStds = stds.toList(),
+            featureMeans = meansList,
+            featureStds = stdsList,
             calibration = calibrationCfg,
             isChampion = true
         )

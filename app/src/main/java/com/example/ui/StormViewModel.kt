@@ -89,10 +89,20 @@ data class StormUiState(
     val isSearchingCoins: Boolean = false,
     val marketCatalogSize: Int = 0,
     val canRollbackHistorical: Boolean = false,
+    val canRollbackRadar: Boolean = false,
     val statusBannerFa: String? = null
 )
 
 class StormViewModel(application: Application) : AndroidViewModel(application) {
+
+    companion object {
+        fun resolveBtcReferenceBars(
+            canonicalSymbol: String,
+            primaryClosedBars: List<com.example.domain.model.Candle>,
+            fetchedBtcClosedBars: List<com.example.domain.model.Candle>?
+        ): List<com.example.domain.model.Candle>? =
+            if (canonicalSymbol == "BTCUSDT") primaryClosedBars else fetchedBtcClosedBars
+    }
 
     private val db = StormDatabase.getInstance(application)
     private val dao = db.stormDao()
@@ -289,13 +299,16 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             RadarLearningEngine.defaultModelState()
         }
 
-        val backups = dao.getBackupsForModel(KEY_HIST_MODEL)
-        val hasRollback = backups.any { it.createdAtMs != hist.metrics.trainedAtMs }
+        val histBackups = dao.getBackupsForModel(KEY_HIST_MODEL)
+        val hasHistRollback = histBackups.any { it.createdAtMs != hist.metrics.trainedAtMs }
+        val radarBackups = dao.getBackupsForModel(KEY_RADAR_MODEL)
+        val hasRadarRollback = radarBackups.any { it.createdAtMs != radar.metrics.trainedAtMs }
         _uiState.update {
             it.copy(
                 historicalModel = hist,
                 radarModel = radar,
-                canRollbackHistorical = hasRollback,
+                canRollbackHistorical = hasHistRollback,
+                canRollbackRadar = hasRadarRollback,
                 statusBannerFa = recoveryNotice ?: it.statusBannerFa
             )
         }
@@ -323,11 +336,42 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     historicalModel = restored,
-                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).size >= 2,
+                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).any { b -> b.createdAtMs != restored.metrics.trainedAtMs },
                     statusBannerFa = "مدل تاریخی به نسخه قهرمان قبلی (${restored.version}) بازگردانده شد."
                 )
             }
             analyzeSymbol(forceRefresh = false)
+        }
+    }
+
+    fun rollbackRadarToPreviousChampion() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = _uiState.value.radarModel
+            val candidateBackup = dao.getBackupsForModel(KEY_RADAR_MODEL)
+                .firstOrNull { it.createdAtMs != current.metrics.trainedAtMs && it.isChampion }
+                ?: dao.getBackupsForModel(KEY_RADAR_MODEL).firstOrNull { it.createdAtMs != current.metrics.trainedAtMs }
+            if (candidateBackup == null) {
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی رادار برای بازگشت (Rollback) یافت نشد.") }
+                return@launch
+            }
+            val decoded = ModelJsonSerializer.decodeRadarChecked(
+                candidateBackup.jsonPayload,
+                candidateBackup.checksumSha256
+            )
+            if (!decoded.isValid) {
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی رادار دارای خطای سلامت داده (SHA-256) است.") }
+                return@launch
+            }
+            val restored = decoded.value.copy(isChampion = true)
+            persistPromotedRadar(restored, restored.metrics.trainedAtMs)
+            _uiState.update {
+                it.copy(
+                    radarModel = restored,
+                    canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != restored.metrics.trainedAtMs },
+                    statusBannerFa = "مدل رادار به نسخه قهرمان قبلی (${restored.version}) بازگردانده شد."
+                )
+            }
+            runRadarScan()
         }
     }
 
@@ -455,14 +499,18 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
                         val batch = primaryJob.await()
                         val mtfBatches = mtfJob.await()
-                        val btcBars = btcJob.await()?.closedBars ?: batch.closedBars
+                        val btcBars = resolveBtcReferenceBars(
+                            canonicalSymbol = canonical,
+                            primaryClosedBars = batch.closedBars,
+                            fetchedBtcClosedBars = btcJob.await()?.closedBars
+                        )
                         val news = newsJob.await()
 
                         // All 3 brains strictly run on CLOSED bars (non-repainting!)
                         val closed = batch.closedBars
                         val tech = TechnicalBrainEngine.analyze(closed)
 
-                        val mtfAlignments = listOf("15m", "1h", "4h", "1d").map { tf ->
+                        val mtfAlignments = listOf("15m", "1h", "4h", "1d", "1w").map { tf ->
                             val tfBatch = mtfBatches[tf] ?: if (tf == interval) batch else null
                             if (tfBatch != null && tfBatch.closedBars.size >= 35) {
                                 TechnicalBrainEngine.evaluateTimeframe(tf, tfBatch.closedBars)
@@ -512,11 +560,22 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         val backtest = TechnicalBrainEngine.runWalkForwardBacktest(closed)
 
                         val livePrice = batch.bars.last().close
-                        val lookback24hBars = (86400L / MarketDataRepository.intervalToSeconds(interval)).toInt()
-                            .coerceIn(1, batch.bars.lastIndex.coerceAtLeast(1))
-                        val refIdx = (batch.bars.lastIndex - lookback24hBars).coerceAtLeast(0)
-                        val ref24 = batch.bars[refIdx].close
-                        val chg24 = if (ref24 > 0.0) ((livePrice - ref24) / ref24) * 100.0 else 0.0
+                        val chg24 = if (interval == "1w") {
+                            val dBars = mtfBatches["1d"]?.bars
+                            if (dBars != null && dBars.size >= 2) {
+                                val prevD = dBars[dBars.lastIndex - 1].close
+                                if (prevD > 0.0) ((livePrice - prevD) / prevD) * 100.0 else 0.0
+                            } else {
+                                val prevW = batch.bars[(batch.bars.lastIndex - 1).coerceAtLeast(0)].close
+                                if (prevW > 0.0) ((livePrice - prevW) / prevW) * 100.0 else 0.0
+                            }
+                        } else {
+                            val lookback24hBars = (86400L / MarketDataRepository.intervalToSeconds(interval)).toInt()
+                                .coerceIn(1, batch.bars.lastIndex.coerceAtLeast(1))
+                            val refIdx = (batch.bars.lastIndex - lookback24hBars).coerceAtLeast(0)
+                            val ref24 = batch.bars[refIdx].close
+                            if (ref24 > 0.0) ((livePrice - ref24) / ref24) * 100.0 else 0.0
+                        }
 
                         val analysis = UnifiedAnalysisResult(
                             symbol = rawSymbol,
@@ -771,22 +830,38 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             .associate { it.symbol to it.price }
             .toMutableMap()
 
-        // Fallback fetch for any symbol missing from USDT ticker list (e.g. XAGUSD / GOLD)
-        openEntities.map { it.symbol }.distinct().forEach { sym ->
-            if (sym !in priceMap) {
-                runCatching {
-                    marketRepo.fetchCandles(sym, "1h", limit = 6)
-                }.getOrNull()?.bars?.lastOrNull()?.close?.let { price ->
-                    if (price > 0.0) priceMap[sym] = price
+        // Fetch intra-period high/low window for open symbols (also serves as fallback price for XAGUSD/GOLD)
+        val extremesMap = ConcurrentHashMap<String, Pair<Double, Double>>()
+        val earliestOpenSecBySymbol = openEntities.groupBy { it.symbol }
+            .mapValues { (_, list) -> (list.minOf { it.openedAtMs } / 1000L) - 3600L }
+        val extremesGate = Semaphore(4)
+        coroutineScope {
+            earliestOpenSecBySymbol.entries.take(24).map { (sym, earliestSec) ->
+                async {
+                    extremesGate.withPermit {
+                        runCatching {
+                            val b = marketRepo.fetchCandles(sym, "1h", limit = 48)
+                            b.bars.lastOrNull()?.close?.let { price ->
+                                if (price > 0.0 && sym !in priceMap) priceMap[sym] = price
+                            }
+                            val window = b.bars.filter { it.timeSec >= earliestSec }
+                            if (window.isNotEmpty()) {
+                                val lo = window.minOf { it.low }
+                                val hi = window.maxOf { it.high }
+                                if (lo > 0.0 && hi >= lo) extremesMap[sym] = lo to hi
+                            }
+                        }
+                    }
                 }
-            }
+            }.awaitAll()
         }
 
         val openModels = openEntities.map(::entityToDomain)
         val (checked, updatedModel) = RadarLearningEngine.resolveAndSelfLearn(
             openEpisodes = openModels,
             livePriceMap = priceMap,
-            currentModel = _uiState.value.radarModel
+            currentModel = _uiState.value.radarModel,
+            barExtremesMap = extremesMap
         )
 
         if (checked.isNotEmpty()) {
@@ -797,7 +872,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         val resolvedCount = checked.count { it.outcome != "OPEN" }
         if (resolvedCount > 0 && updatedModel !== _uiState.value.radarModel) {
             persistPromotedRadar(updatedModel, nowMs)
-            _uiState.update { it.copy(radarModel = updatedModel) }
+            val hasRadarRb = dao.getBackupsForModel(KEY_RADAR_MODEL).any { it.createdAtMs != updatedModel.metrics.trainedAtMs }
+            _uiState.update { it.copy(radarModel = updatedModel, canRollbackRadar = hasRadarRb) }
         }
 
         if (showBanner) {
@@ -1038,6 +1114,19 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 withContext(Dispatchers.IO) {
                     if (trained.metrics.championPromoted) {
                         persistPromotedRadar(trained, nowMs)
+                    } else {
+                        val json = ModelJsonSerializer.encodeRadar(trained.copy(isChampion = false))
+                        dao.upsertModelBackup(
+                            ModelBackupEntity(
+                                backupKey = "${KEY_RADAR_MODEL}_challenger_$nowMs",
+                                modelKey = KEY_RADAR_MODEL,
+                                jsonPayload = json,
+                                checksumSha256 = ModelJsonSerializer.sha256Hex(json),
+                                schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+                                createdAtMs = nowMs,
+                                isChampion = false
+                            )
+                        )
                     }
                     dao.deleteCheckpoint("radar_fetch")
                 }
@@ -1046,6 +1135,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     _uiState.update {
                         it.copy(
                             radarModel = trained,
+                            canRollbackRadar = true,
                             statusBannerFa = "رادار V7.1 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (Brier=${"%.3f".format(trained.metrics.brierScore)} | پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}%)"
                         )
                     }
@@ -1108,6 +1198,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         historicalModel = hist,
                         radarModel = radar,
                         canRollbackHistorical = true,
+                        canRollbackRadar = true,
                         statusBannerFa = "هر دو مدل روی ${candles.size} کندل از فایل $fileName آموزش و کالیبره شدند."
                     )
                 }
@@ -1135,7 +1226,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     historicalModel = h,
                     radarModel = r,
-                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).size >= 2,
+                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).any { b -> b.createdAtMs != nowMs },
+                    canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != nowMs + 1L },
                     statusBannerFa = "مدل‌ها به کالیبراسیون پیش‌آموزش‌دیده عمیق (رادار ۱۳۲ ارز V7.0 و تاریخی ۴۵ ارز V4.0) بازنشانی شدند."
                 )
             }

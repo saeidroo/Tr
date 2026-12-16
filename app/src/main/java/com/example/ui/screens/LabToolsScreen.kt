@@ -102,6 +102,7 @@ fun LabToolsScreen(
     onImportHistoryText: (rawText: String, fileName: String) -> Unit,
     onResetModels: () -> Unit,
     onRollbackHistorical: () -> Unit = {},
+    onRollbackRadar: () -> Unit = {},
     onClearHistory: () -> Unit,
     onBuildAuditJson: () -> String,
     onOpenSymbol: (String) -> Unit
@@ -317,13 +318,13 @@ fun LabToolsScreen(
                 item {
                     SectionHeader(
                         title = "فرمول رادار (ATR-Normalized) و خودآموزی روزانه",
-                        subtitle = "تمام آستانه‌ها نرمال‌شده با ATR برای دقت یکسان در 15m تا 1d"
+                        subtitle = "تمام آستانه‌ها نرمال‌شده با ATR برای دقت یکسان در 15m تا 1w"
                     )
                     Spacer(Modifier.height(4.dp))
                     StormCard {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text(
-                                text = "نسخه ${rm.version} · آموزش‌دیده روی ${rm.metrics.symbolsTrained} ارز متنوع (${rm.metrics.totalSamples} نمونه 4h)",
+                                text = "نسخه ${rm.version} · آموزش‌دیده روی ${rm.metrics.symbolsTrained} ارز متنوع (${rm.metrics.totalSamples} نمونه)",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AccentCyan
                             )
@@ -332,6 +333,12 @@ fun LabToolsScreen(
                                 MetricBadge("دقت دامپ OOS", "${(rm.metrics.oosDumpPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
                                 MetricBadge("Brier / ECE", "${"%.3f".format(rm.metrics.brierScore)} / ${"%.3f".format(rm.metrics.calibrationErrorEce)}", AccentCyan, Modifier.weight(1f))
                             }
+                            val radarTrainSamples = (rm.metrics.totalSamples - rm.metrics.validationSamples - rm.metrics.testSamples).coerceAtLeast(0)
+                            Text(
+                                text = "تفکیک زمانی: Train=$radarTrainSamples · Val=${rm.metrics.validationSamples} · Test=${rm.metrics.testSamples} · ${if (rm.isChampion) "Champion فعال" else "Challenger"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StormTextSecondary
+                            )
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = onTrainRadarLive,
@@ -355,6 +362,19 @@ fun LabToolsScreen(
                                     Icon(Icons.Rounded.Sync, contentDescription = null, tint = BullEmeraldGlow, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text(stringResource(R.string.action_daily_self_learn), color = BullEmeraldGlow, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                            if (state.canRollbackRadar) {
+                                OutlinedButton(
+                                    onClick = onRollbackRadar,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("rollback_radar_button"),
+                                    border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.65f))
+                                ) {
+                                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = WarnAmberGlow, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("بازگشت به مدل Champion قبلی رادار (Rollback)", color = WarnAmberGlow, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }

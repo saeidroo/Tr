@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -415,17 +416,22 @@ fun AnalyzeScreen(
                         }
                     }
 
-                    // Timeframes + Exchange Source Row
-                    Row(
+                    // Timeframes + Exchange Source Row (scrollable for all 5 timeframes: 15m..1w)
+                    LazyRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        MarketDataRepository.SUPPORTED_INTERVALS.forEach { tf ->
+                        items(MarketDataRepository.SUPPORTED_INTERVALS) { tf ->
                             FilterChip(
                                 selected = state.selectedInterval == tf,
                                 onClick = { onAnalyze(state.selectedSymbol, tf, state.selectedSource) },
-                                label = { Text(tf, style = MonoNumberStyle.copy(fontSize = 11.sp)) },
+                                label = {
+                                    Text(
+                                        text = if (tf == "1w") "1w (هفتگی)" else tf,
+                                        style = MonoNumberStyle.copy(fontSize = 11.sp)
+                                    )
+                                },
                                 modifier = Modifier.testTag("tf_chip_$tf"),
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = AccentCyanSoft,
@@ -635,51 +641,34 @@ fun AnalyzeScreen(
             }
         }
 
-        // Real Multi-Timeframe Alignment Matrix (15m / 1h / 4h / 1d)
+        // Real Multi-Timeframe Alignment Matrix (15m / 1h / 4h / 1d / 1w)
         item {
             SectionHeader(
                 title = stringResource(R.string.section_mtf),
-                subtitle = "دریافت مستقیم کندل واقعی هر تایم‌فریم و ارزیابی هم‌راستایی روند",
+                subtitle = "دریافت مستقیم کندل واقعی هر ۵ تایم‌فریم (15m تا 1w) و ارزیابی هم‌راستایی روند",
                 accentColor = NeonCyan
             )
             Spacer(Modifier.height(4.dp))
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                analysis.mtfAlignments.forEach { tf ->
-                    val col = when (tf.direction) {
-                        SignalDirection.LONG -> NeonEmerald
-                        SignalDirection.SHORT -> NeonMagenta
-                        SignalDirection.NEUTRAL -> NeonGold
-                    }
-                    Surface(
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(14.dp),
-                        color = Color.Transparent,
-                        border = BorderStroke(1.1.dp, col.copy(alpha = 0.52f))
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(col.copy(alpha = 0.14f), StormSurfaceElevated.copy(alpha = 0.92f))
-                                    )
-                                )
-                                .padding(vertical = 10.dp, horizontal = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val rows = if (maxWidth < 480.dp) {
+                    analysis.mtfAlignments.chunked(3)
+                } else {
+                    listOf(analysis.mtfAlignments)
+                }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(tf.timeframe, style = MonoNumberStyle.withNeonGlow(NeonCyan, 6f, 0.35f), color = StormTextPrimary)
-                            Text(
-                                text = when (tf.direction) {
-                                    SignalDirection.LONG -> "صعودی"
-                                    SignalDirection.SHORT -> "نزولی"
-                                    SignalDirection.NEUTRAL -> "خنثی"
-                                },
-                                style = MaterialTheme.typography.labelMedium.withNeonGlow(col, 9f, 0.55f),
-                                color = col,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text("RSI ${"%.0f".format(tf.rsi)}", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextSecondary)
-                            Text("ADX ${"%.0f".format(tf.adx)}", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
+                            rowItems.forEach { tf ->
+                                MtfAlignmentTile(tf = tf, modifier = Modifier.weight(1f))
+                            }
+                            if (rowItems.size < 3 && rows.size > 1) {
+                                repeat(3 - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         }
                     }
                 }
@@ -989,5 +978,72 @@ fun AnalyzeScreen(
         }
 
         item { Spacer(Modifier.height(16.dp)) }
+    }
+}
+
+@Composable
+private fun MtfAlignmentTile(
+    tf: com.example.domain.model.TimeframeAlignment,
+    modifier: Modifier = Modifier
+) {
+    val col = when (tf.direction) {
+        SignalDirection.LONG -> NeonEmerald
+        SignalDirection.SHORT -> NeonMagenta
+        SignalDirection.NEUTRAL -> NeonGold
+    }
+    val isMacro = tf.timeframe.equals("1w", ignoreCase = true)
+    Surface(
+        modifier = modifier.testTag("mtf_tile_${tf.timeframe}"),
+        shape = RoundedCornerShape(14.dp),
+        color = Color.Transparent,
+        border = BorderStroke(
+            width = if (isMacro) 1.5.dp else 1.1.dp,
+            color = col.copy(alpha = if (isMacro) 0.72f else 0.52f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .background(
+                    Brush.verticalGradient(
+                        listOf(col.copy(alpha = if (isMacro) 0.18f else 0.14f), StormSurfaceElevated.copy(alpha = 0.92f))
+                    )
+                )
+                .padding(vertical = 10.dp, horizontal = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = tf.timeframe,
+                    style = MonoNumberStyle.withNeonGlow(NeonCyan, 6f, 0.35f),
+                    color = StormTextPrimary,
+                    maxLines = 1
+                )
+                if (isMacro) {
+                    Text(
+                        text = "کلان",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                        color = NeonCyan,
+                        maxLines = 1
+                    )
+                }
+            }
+            Text(
+                text = when (tf.direction) {
+                    SignalDirection.LONG -> "صعودی"
+                    SignalDirection.SHORT -> "نزولی"
+                    SignalDirection.NEUTRAL -> "خنثی"
+                },
+                style = MaterialTheme.typography.labelMedium.withNeonGlow(col, 9f, 0.55f),
+                color = col,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            Text("RSI ${"%.0f".format(tf.rsi)}", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextSecondary, maxLines = 1)
+            Text("ADX ${"%.0f".format(tf.adx)}", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted, maxLines = 1)
+        }
     }
 }

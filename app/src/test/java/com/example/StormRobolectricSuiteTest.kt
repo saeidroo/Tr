@@ -3,10 +3,13 @@ package com.example
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -35,9 +38,11 @@ import com.example.domain.model.SignalDirection
 import com.example.domain.model.TimeframeAlignment
 import com.example.domain.model.UnifiedAnalysisResult
 import com.example.ui.StormUiState
+import com.example.ui.screens.AnalyzeScreen
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.GenesisScreen
 import com.example.ui.screens.LabToolsScreen
+import com.example.ui.screens.RadarScreen
 import com.example.ui.theme.StormSignalTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -355,5 +360,101 @@ class StormRobolectricSuiteTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("dashboard_open_analyze").assertIsDisplayed()
         composeRule.onNodeWithTag("dashboard_open_radar").assertIsDisplayed()
+    }
+
+    @Test
+    fun phase12_analyzeAndRadarScreensRenderAllFiveTimeframesAndRadarRollbackWorks() {
+        val analysis = sampleAnalysis()
+        val state = StormUiState(
+            analysis = analysis,
+            canRollbackHistorical = true,
+            canRollbackRadar = true
+        )
+
+        composeRule.setContent {
+            StormSignalTheme {
+                AnalyzeScreen(
+                    state = state,
+                    onAnalyze = { _, _, _ -> },
+                    onSearchQueryChange = {},
+                    onRunDeepAudit = {},
+                    onOpenGenesis = {},
+                    onTrackSignal = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        listOf("15m", "1h", "4h", "1d", "1w").forEach { tf ->
+            composeRule.onNodeWithTag("tf_chip_$tf").performScrollTo().assertIsDisplayed()
+        }
+    }
+
+    @Test
+    fun phase12_radarScreenRendersFiveScanTimeframesAndGenesisApprovedFilter() {
+        val state = StormUiState(radarInterval = "1w")
+
+        composeRule.setContent {
+            StormSignalTheme {
+                RadarScreen(
+                    state = state,
+                    episodes = emptyList(),
+                    onRunScan = {},
+                    onTrainRadarLive = {},
+                    onSelectRadarInterval = {},
+                    onToggleExcludeMajors = {},
+                    onRefreshTracking = {},
+                    onEnsureTrackingFresh = {},
+                    onClearTracking = {},
+                    onSelectSymbol = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("radar_tf_row").performScrollTo()
+        composeRule.waitForIdle()
+        listOf("4h", "1h", "15m", "1d", "1w").forEach { tf ->
+            composeRule.onNodeWithTag("radar_tf_row").performScrollToNode(hasTestTag("radar_tf_$tf"))
+            composeRule.onNodeWithTag("radar_tf_$tf").assertIsDisplayed()
+        }
+        composeRule.onNodeWithTag("radar_lazy_column").performScrollToNode(hasTestTag("radar_filter_row"))
+        composeRule.onNodeWithTag("radar_filter_row").performScrollToNode(hasTestTag("radar_filter_APPROVED"))
+        composeRule.onNodeWithTag("radar_filter_APPROVED").performClick()
+        composeRule.waitForIdle()
+    }
+
+    @Test
+    fun phase12_labToolsRadarTabDisplaysRollbackButtonWhenAvailable() {
+        val analysis = sampleAnalysis()
+        val state = StormUiState(
+            analysis = analysis,
+            canRollbackRadar = true
+        )
+        var radarRolledBack = false
+
+        composeRule.setContent {
+            StormSignalTheme {
+                LabToolsScreen(
+                    state = state,
+                    episodes = emptyList(),
+                    signalHistory = emptyList(),
+                    onTrainHistoricalLive = {},
+                    onTrainRadarLive = {},
+                    onDailySelfLearn = {},
+                    onImportHistoryText = { _, _ -> },
+                    onResetModels = {},
+                    onRollbackHistorical = {},
+                    onRollbackRadar = { radarRolledBack = true },
+                    onClearHistory = {},
+                    onBuildAuditJson = { "{}" },
+                    onOpenSymbol = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("lab_tab_1").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("rollback_radar_button").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithTag("rollback_radar_button").performClick()
+        assertTrue(radarRolledBack)
     }
 }

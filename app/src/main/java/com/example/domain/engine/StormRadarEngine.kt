@@ -132,7 +132,9 @@ class StormRadarEngine(
             btcTrend: Double = 0.0,
             btcRet6Pct: Double = 0.0,
             precomputedTech: com.example.domain.model.TechnicalBrainResult? = null,
-            precomputedHist: com.example.domain.model.HistoricalBrainResult? = null
+            precomputedHist: com.example.domain.model.HistoricalBrainResult? = null,
+            mtfAlignments: List<TimeframeAlignment>? = null,
+            dailyClosedBars: List<com.example.domain.model.Candle>? = null
         ): RadarCandidate? {
             if (closed.size < 45) return null
             val tech = precomputedTech ?: TechnicalBrainEngine.analyze(closed)
@@ -217,7 +219,11 @@ class StormRadarEngine(
                 erOk && chopOk && momentumThrustOk && kijunOk &&
                 triggerCandleOk && frontierEdgeOk && notClimaxOk && !opposingFakeout
 
-            val structureAgrees = eliteRadarShieldOk && if (isLong) {
+            val validHtf = mtfAlignments?.filter { it.available && it.timeframe != interval } ?: emptyList()
+            val strongHtfConflict = validHtf.any {
+                it.direction != SignalDirection.NEUTRAL && it.direction != rawDir && it.adx >= 22.0 && it.trendStrength >= 0.45
+            }
+            val structureAgrees = eliteRadarShieldOk && !strongHtfConflict && if (isLong) {
                 tech.direction == SignalDirection.LONG && hist.direction == SignalDirection.LONG &&
                     tech.score0To10 >= 5.65 && hist.netEdge >= 0.04
             } else {
@@ -312,21 +318,13 @@ class StormRadarEngine(
                     !erOk -> append("ER پایین")
                     !triggerCandleOk -> append("کندل ماشه ضعیف")
                     !frontierEdgeOk -> append("میانه رنج")
+                    strongHtfConflict -> append("تضاد تایم‌فریم بالاتر (HTF)")
                     !structureAgrees -> append("عدم هم‌راستایی ساختار")
                     else -> append(tech.bosChochFa)
                 }
             }
 
-            val lifecycle = when {
-                closed.size < 45 -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
-                opposingFakeout || !triggerCandleOk -> OpportunityLifecycle.FAILED
-                parabolicChase || !notClimaxOk -> OpportunityLifecycle.LATE
-                structureAgrees && isFreshIgnition -> OpportunityLifecycle.EARLY
-                structureAgrees -> OpportunityLifecycle.CONFIRMED
-                else -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
-            }
-
-            // Independent Genesis Candidate Audit (does NOT alter Radar membership or ranking!)
+            // Mandatory Genesis 64 Candidate Audit before final CONFIRMED lifecycle assignment
             val genesisAudit = evaluateGenesisAudit(
                 closed = closed,
                 tech = tech,
@@ -334,8 +332,23 @@ class StormRadarEngine(
                 source = source,
                 candidateDir = finalDir,
                 btcClosed = btcClosed,
-                ticker = ticker
+                ticker = ticker,
+                mtfAlignments = mtfAlignments,
+                dailyClosedBars = dailyClosedBars
             )
+
+            val lifecycle = when {
+                closed.size < 45 -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
+                opposingFakeout || !triggerCandleOk -> OpportunityLifecycle.FAILED
+                parabolicChase || !notClimaxOk -> OpportunityLifecycle.LATE
+                finalDir != SignalDirection.NEUTRAL && genesisAudit.approvalStatus == GenesisApprovalStatus.REJECTED ->
+                    OpportunityLifecycle.FAILED
+                structureAgrees && isFreshIgnition && genesisAudit.approvalStatus != GenesisApprovalStatus.REJECTED ->
+                    OpportunityLifecycle.EARLY
+                structureAgrees && genesisAudit.approvalStatus == GenesisApprovalStatus.APPROVED ->
+                    OpportunityLifecycle.CONFIRMED
+                else -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
+            }
 
             return RadarCandidate(
                 symbol = ticker.symbol,
@@ -379,7 +392,9 @@ class StormRadarEngine(
             source: String,
             candidateDir: SignalDirection,
             btcClosed: List<com.example.domain.model.Candle>?,
-            ticker: MarketTicker
+            ticker: MarketTicker,
+            mtfAlignments: List<TimeframeAlignment>? = null,
+            dailyClosedBars: List<com.example.domain.model.Candle>? = null
         ): GenesisCandidateAudit {
             val nowMs = System.currentTimeMillis()
             if (closed.size < 30) {
@@ -406,11 +421,23 @@ class StormRadarEngine(
                 fetchedAtMs = nowMs,
                 crossExchangeSpreadPct = ticker.crossExchangeSpreadPct
             )
-            val mtfSingle = listOf(
-                TimeframeAlignment(interval, tech.direction, (tech.adx14 / 40.0).coerceIn(0.0, 1.0), tech.bosChochFa, tech.rsi14, tech.adx14, true)
-            )
+            val mtfUsed = if (!mtfAlignments.isNullOrEmpty()) {
+                mtfAlignments
+            } else {
+                listOf(
+                    TimeframeAlignment(interval, tech.direction, (tech.adx14 / 40.0).coerceIn(0.0, 1.0), tech.bosChochFa, tech.rsi14, tech.adx14, true)
+                )
+            }
             val emptyNews = NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "NONE", nowMs)
-            val genesis = Genesis64Engine.evaluate(closed, tech, contract, mtfSingle, emptyNews, btcClosed)
+            val genesis = Genesis64Engine.evaluate(
+                closedBars = closed,
+                tech = tech,
+                contract = contract,
+                mtfAlignments = mtfUsed,
+                news = emptyNews,
+                btcBars = btcClosed,
+                dailyClosedBars = dailyClosedBars
+            )
 
             val positives = genesis.domains.filter { !it.isQualityDomain && it.stance == candidateDir && candidateDir != SignalDirection.NEUTRAL }
                 .map { "${it.nameFa}: ${"%.1f".format(it.directionalAvg)}/10" }
@@ -421,7 +448,11 @@ class StormRadarEngine(
                 negatives.add("اختلاف قیمت بین‌صرافی (${"%.2f".format(ticker.crossExchangeSpreadPct ?: 0.0)}%)")
             }
             val missing = mutableListOf<String>()
-            missing.add("اخبار و MTF کامل در اسکن سریع موجود نیست (توصیه: تحلیل کامل)")
+            if (mtfAlignments.isNullOrEmpty() || mtfAlignments.count { it.available } < 2) {
+                missing.add("اخبار و MTF کامل در اسکن سریع محدود است (توصیه: تحلیل کامل)")
+            } else {
+                missing.add("داده خبر زنده در اسکن سریع لحاظ نشده است")
+            }
             if (genesis.previousDaySummary?.available != true) {
                 missing.add("کندل روزانه کامل برای روز قبل ضمیمه نیست")
             }
@@ -513,13 +544,51 @@ class StormRadarEngine(
             ((btcClosed.last().close - base) / base) * 100.0
         } else 0.0
 
-        val semaphore = Semaphore(10)
+        val htfInterval = when (interval.lowercase()) {
+            "15m" -> "1h"
+            "1h" -> "4h"
+            "4h" -> "1d"
+            "1d" -> "1w"
+            else -> "1w"
+        }
+
+        val semaphore = Semaphore(8)
         val candidates = targets.map { ticker ->
             async {
                 semaphore.withPermit {
                     runCatching {
                         val batch = if (ticker.symbol == "BTCUSDT" && btcBatch != null) btcBatch
                         else marketRepo.fetchCandles(ticker.symbol, interval, 120)
+                        val htfBatch = if (htfInterval != interval) {
+                            runCatching { marketRepo.fetchCandles(ticker.symbol, htfInterval, 120) }.getOrNull()
+                        } else null
+                        val dailyBatch = when {
+                            interval == "1d" -> batch
+                            htfInterval == "1d" -> htfBatch
+                            else -> runCatching { marketRepo.fetchCandles(ticker.symbol, "1d", 60) }.getOrNull()
+                        }
+                        val techLocal = if (batch.closedBars.size >= 45) TechnicalBrainEngine.analyze(batch.closedBars) else null
+                        val mtfList = buildList {
+                            if (techLocal != null) {
+                                add(
+                                    TimeframeAlignment(
+                                        interval,
+                                        techLocal.direction,
+                                        (techLocal.adx14 / 40.0).coerceIn(0.0, 1.0),
+                                        techLocal.bosChochFa,
+                                        techLocal.rsi14,
+                                        techLocal.adx14,
+                                        true
+                                    )
+                                )
+                            }
+                            if (htfBatch != null && htfBatch.closedBars.size >= 35) {
+                                add(TechnicalBrainEngine.evaluateTimeframe(htfInterval, htfBatch.closedBars))
+                            }
+                            if (dailyBatch != null && dailyBatch !== htfBatch && dailyBatch !== batch && dailyBatch.closedBars.size >= 35) {
+                                add(TechnicalBrainEngine.evaluateTimeframe("1d", dailyBatch.closedBars))
+                            }
+                        }
                         evaluateCandidate(
                             ticker = ticker,
                             closed = batch.closedBars,
@@ -530,7 +599,10 @@ class StormRadarEngine(
                             source = batch.source,
                             marketTrend = marketTrend,
                             btcTrend = btcTrend,
-                            btcRet6Pct = btcRet6Pct
+                            btcRet6Pct = btcRet6Pct,
+                            precomputedTech = techLocal,
+                            mtfAlignments = mtfList,
+                            dailyClosedBars = dailyBatch?.closedBars
                         )
                     }.getOrNull()
                 }

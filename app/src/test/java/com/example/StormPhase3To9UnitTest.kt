@@ -21,6 +21,7 @@ import com.example.domain.model.RadarEpisode
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.SignalVerdict
 import com.example.domain.model.TimeframeAlignment
+import com.example.ui.StormViewModel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -572,5 +573,124 @@ class StormPhase3To9UnitTest {
         )
         assertEquals(12, res12.size)
         assertTrue(updatedModel.pumpWeights.weights.all { it.isFinite() })
+    }
+
+    @Test
+    fun phase3_weeklyTimeframeAndNonBtcReferenceSafety() {
+        assertEquals(listOf("15m", "1h", "4h", "1d", "1w"), MarketDataRepository.SUPPORTED_INTERVALS)
+        assertEquals(604_800L, MarketDataRepository.intervalToSeconds("1w"))
+
+        val repo = MarketDataRepository()
+        val weeklyBars = generateBars(45, intervalSec = 604_800L, startTimeSec = 1_728_000_000L)
+        val formingNow = weeklyBars.last().timeSec + 86_400L
+        val batch = repo.buildAuditedBatch("BTC", "BTCUSDT", "1w", "BINANCE", weeklyBars, nowSecOverride = formingNow)
+        assertTrue(batch.contract.droppedFormingBar)
+        assertEquals(44, batch.closedBars.size)
+        assertFalse(batch.contract.insufficientData)
+
+        // BTC reference must NEVER fall back to an altcoin's own bars
+        assertNull(StormViewModel.resolveBtcReferenceBars("SOLUSDT", weeklyBars, null))
+        assertTrue(StormViewModel.resolveBtcReferenceBars("BTCUSDT", weeklyBars, null) === weeklyBars)
+    }
+
+    @Test
+    fun phase4And6_shortSeriesWarmupAndFeatureStandardization() {
+        val shortValid = generateBars(35, driftPerBar = 0.003)
+        val tech = TechnicalBrainEngine.analyze(shortValid)
+        val hist = HistoricalBrainEngine.evaluate(shortValid, HistoricalBrainEngine.defaultModelState(), null)
+        val radar = RadarLearningEngine.scoreLatest(shortValid, RadarLearningEngine.defaultModelState(), 0.0)
+
+        assertTrue(tech.ema200.isFinite() && tech.score0To10.isFinite())
+        assertTrue(hist.longProb.isFinite() && hist.shortProb.isFinite())
+        assertTrue(radar.pumpProb.isFinite() && radar.dumpProb.isFinite())
+
+        val feats = doubleArrayOf(0.5, -0.5, 0.25, 0.8, 0.1, -0.1, 0.3, -0.2, 0.4, 0.0, 1.0, -0.3)
+        val id = HistoricalBrainEngine.standardizeFeatures(feats, List(12) { 0.0 }, List(12) { 1.0 })
+        for (i in feats.indices) assertEquals(feats[i], id[i], 1e-9)
+
+        val shifted = HistoricalBrainEngine.standardizeFeatures(feats, List(12) { 0.5 }, List(12) { 0.25 })
+        assertEquals(0.0, shifted[0], 1e-9)
+        assertEquals(-4.0, shifted[1], 1e-9)
+    }
+
+    @Test
+    fun phase8And9_mandatoryGenesisApprovalIntraBarSlAndWalkForwardSplits() {
+        val bullBars = generateBars(120, startPrice = 2.0, driftPerBar = +0.006)
+        val poisonedTicker = MarketTicker(
+            symbol = "FETUSDT",
+            baseAsset = "FET",
+            price = bullBars.last().close,
+            change24hPct = 4.2,
+            quoteVolume24h = 45_000_000.0,
+            high24h = bullBars.last().high,
+            low24h = bullBars.last().low,
+            source = "BINANCE+OKX",
+            crossExchangeSpreadPct = 4.5,
+            priceDiscrepancyFlag = true
+        )
+        val cand = StormRadarEngine.evaluateCandidate(
+            ticker = poisonedTicker,
+            closed = bullBars,
+            btcClosed = bullBars,
+            radarModel = RadarLearningEngine.defaultModelState(),
+            histModel = HistoricalBrainEngine.defaultModelState(),
+            interval = "4h",
+            source = "BINANCE",
+            btcTrend = 0.015,
+            btcRet6Pct = 1.5
+        )
+        assertNotNull(cand)
+        assertTrue(cand!!.lifecycle != OpportunityLifecycle.CONFIRMED)
+        if (cand.direction != SignalDirection.NEUTRAL &&
+            cand.genesisAudit?.approvalStatus == com.example.domain.model.GenesisApprovalStatus.REJECTED
+        ) {
+            assertEquals(OpportunityLifecycle.FAILED, cand.lifecycle)
+        }
+
+        // Interval-aware expiry mapping
+        assertEquals(12.0, RadarLearningEngine.inferExpiryHoursFromBucket("SOL|LONG|15M"), 1e-6)
+        assertEquals(24.0, RadarLearningEngine.inferExpiryHoursFromBucket("SOL|LONG|1H"), 1e-6)
+        assertEquals(48.0, RadarLearningEngine.inferExpiryHoursFromBucket("SOL|LONG|4H"), 1e-6)
+        assertEquals(120.0, RadarLearningEngine.inferExpiryHoursFromBucket("SOL|LONG|1D"), 1e-6)
+        assertEquals(336.0, RadarLearningEngine.inferExpiryHoursFromBucket("SOL|LONG|1W"), 1e-6)
+        assertEquals(36.0, RadarLearningEngine.inferExpiryHoursFromBucket("EARLY_IGNITION"), 1e-6)
+
+        // Intra-period SL hits BEFORE TP when bar low breached SL even if live close recovered above TP
+        val now = 1_765_000_000_000L
+        val ep = RadarEpisode(
+            episodeKey = "SOLUSDT|LONG|4H",
+            symbol = "SOLUSDT",
+            direction = SignalDirection.LONG,
+            bucket = "EARLY_IGNITION",
+            entryPrice = 100.0,
+            scoreAtEntry = 76.0,
+            atrPctAtEntry = 2.0,
+            featuresCsv = List(10) { "0.1" }.joinToString(","),
+            openedAtMs = now - 3_600_000L,
+            targetPrice = 105.0,
+            tp2Price = 109.0,
+            stopPrice = 96.0
+        )
+        val (resolved, _) = RadarLearningEngine.resolveAndSelfLearn(
+            openEpisodes = listOf(ep),
+            livePriceMap = mapOf("SOLUSDT" to 107.0),
+            currentModel = RadarLearningEngine.defaultModelState(),
+            nowMs = now,
+            minResolvedForUpdate = 10,
+            barExtremesMap = mapOf("SOLUSDT" to (95.0 to 108.0))
+        )
+        assertEquals(1, resolved.size)
+        assertEquals("MISS", resolved[0].outcome)
+        assertEquals("SL_HIT", resolved[0].resolutionReason)
+
+        // Walk-forward Radar training preserves disjoint Val & Test splits
+        val symMap = mapOf(
+            "ALGOUSDT" to generateBars(320, 1.0, +0.0025, intervalSec = 14400L),
+            "BETAUSDT" to generateBars(320, 2.0, -0.0022, intervalSec = 14400L)
+        )
+        val trained = RadarLearningEngine.trainWalkForward(symMap, symMap["ALGOUSDT"])
+        assertTrue(trained.metrics.validationSamples > 0)
+        assertTrue(trained.metrics.testSamples > 0)
+        assertTrue(trained.metrics.totalSamples > trained.metrics.validationSamples + trained.metrics.testSamples)
     }
 }
