@@ -37,7 +37,11 @@ import kotlin.math.roundToInt
  * 6-Exchange Resilient Market Data Engine (Binance Vision -> OKX -> KuCoin -> Gate -> MEXC -> Kraken)
  * + Yahoo/Stooq Commodity feeds (Silver properly separated from Gold!)
  * + 4-Source Live News & Alternative.me Fear/Greed
- * + Strict Closed-Candle Separation & Real OHLCV Gap Audit
+ * + Strict Closed-Candle Separation, Cross-Exchange Spread Discrepancy Audit & Real OHLCV Gap Audit
+ *
+ * Provenance design:
+ * - Spot tickers & catalog are concurrently aggregated across all 6 exchanges to compute cross-exchange median spreads.
+ * - OHLCV candles use prioritized single-provider failover (never silently stitching bars from different exchanges into one series).
  */
 class MarketDataRepository {
 
@@ -368,11 +372,30 @@ class MarketDataRepository {
     }
 
     private val candleCache = ConcurrentHashMap<String, Pair<Long, CandleBatch>>()
+    private val spreadCache = ConcurrentHashMap<String, Pair<Long, Double>>()
     private val catalogMutex = Mutex()
     @Volatile
     private var cachedMarketCatalog: List<MarketSearchResult> = emptyList()
     @Volatile
     private var catalogFetchedAtMs: Long = 0L
+
+    internal fun updateSpreadCache(
+        symbol: String,
+        spreadPct: Double,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (!spreadPct.isFinite() || spreadPct < 0.0) return
+        spreadCache[normalizeSymbol(symbol)] = nowMs to spreadPct
+    }
+
+    internal fun getCachedSpreadPct(
+        symbol: String,
+        nowMs: Long = System.currentTimeMillis(),
+        ttlMs: Long = 300_000L
+    ): Double? {
+        val entry = spreadCache[normalizeSymbol(symbol)] ?: return null
+        return if ((nowMs - entry.first) in 0L..ttlMs) entry.second else null
+    }
 
     fun getExchangeHealthList(): List<ExchangeHealth> =
         listOf("BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN").mapNotNull { healthMap[it] }
@@ -503,13 +526,13 @@ class MarketDataRepository {
             }
         }
 
-        // Daily UTC boundary verification for 24/7 crypto feeds
+        // Daily UTC boundary verification for 24/7 crypto feeds (must align exactly to 00:00:00 UTC)
         var dailyBoundaryOk = true
         if (interval == "1d" && !isCommodityFeed && cleaned.isNotEmpty()) {
             val misaligned = cleaned.count { it.timeSec % 86400L != 0L }
-            if (misaligned > cleaned.size / 10) {
+            if (misaligned > 0) {
                 dailyBoundaryOk = false
-                notes.add("عدم انطباق مرز UTC در برخی کندل‌های روزانه ($misaligned)")
+                notes.add("عدم انطباق مرز UTC در $misaligned کندل روزانه")
             }
         }
 
@@ -612,11 +635,11 @@ class MarketDataRepository {
             listOf("BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN")
         }
 
-        val knownSpreadPct = cachedMarketCatalog.firstOrNull { it.symbol == canonical }?.let { null }
-            ?: run { null }
+        val knownSpreadPct = getCachedSpreadPct(canonical) ?: fetchQuickCrossExchangeSpreadPct(canonical)
 
         val errors = mutableListOf<String>()
         var bestInsufficientBatch: CandleBatch? = null
+        var bestMisalignedBatch: CandleBatch? = null
         for (src in order) {
             val start = System.currentTimeMillis()
             try {
@@ -631,10 +654,21 @@ class MarketDataRepository {
                 }
                 val lat = System.currentTimeMillis() - start
                 val batch = buildAuditedBatch(rawSymbol, canonical, interval, src, raw, crossExchangeSpreadPct = knownSpreadPct)
-                if (!batch.contract.insufficientData && batch.closedBars.size >= MIN_CLOSED_BARS_FOR_ANALYSIS) {
+                val misalignedDailyCount = if (interval == "1d" && !isGoldSymbol(canonical) && !isSilverSymbol(canonical)) {
+                    batch.closedBars.count { it.timeSec % 86400L != 0L }
+                } else 0
+                val systematicallyMisalignedDaily = misalignedDailyCount > max(1, batch.closedBars.size / 4)
+
+                if (!batch.contract.insufficientData && batch.closedBars.size >= MIN_CLOSED_BARS_FOR_ANALYSIS && !systematicallyMisalignedDaily) {
                     recordHealth(src, true, lat)
                     candleCache[cacheKey] = System.currentTimeMillis() to batch
                     return batch
+                } else if (systematicallyMisalignedDaily && !batch.contract.insufficientData) {
+                    recordHealth(src, false, lat, "Daily UTC boundary misaligned ($misalignedDailyCount bars)")
+                    if (bestMisalignedBatch == null || misalignedDailyCount < bestMisalignedBatch.closedBars.count { it.timeSec % 86400L != 0L }) {
+                        bestMisalignedBatch = batch
+                    }
+                    errors.add("$src: daily UTC boundary misaligned ($misalignedDailyCount bars)")
                 } else {
                     recordHealth(src, false, lat, "Too few closed bars (${batch.closedBars.size})")
                     if (bestInsufficientBatch == null || batch.closedBars.size > bestInsufficientBatch.closedBars.size) {
@@ -649,11 +683,17 @@ class MarketDataRepository {
             }
         }
 
+        // If every exchange had misaligned daily boundaries on 1d, return the least-affected audited batch with warning intact
+        bestMisalignedBatch?.let { degraded ->
+            candleCache[cacheKey] = System.currentTimeMillis() to degraded
+            return degraded
+        }
+
         // Gold fallback to Yahoo Finance GC=F if crypto PAXG fails on all exchanges
         if (isGoldSymbol(canonical)) {
             try {
                 val raw = fetchYahooChart("GC=F", interval)
-                val batch = buildAuditedBatch(rawSymbol, "XAUUSD", interval, "YAHOO_COMMODITY", raw)
+                val batch = buildAuditedBatch(rawSymbol, "XAUUSD", interval, "YAHOO_COMMODITY", raw, crossExchangeSpreadPct = knownSpreadPct)
                 if (!batch.contract.insufficientData) {
                     candleCache[cacheKey] = System.currentTimeMillis() to batch
                     return batch
@@ -664,6 +704,42 @@ class MarketDataRepository {
         }
 
         throw IllegalStateException("داده کافی یا سالم برای $canonical یافت نشد (${errors.take(3).joinToString(" | ")})")
+    }
+
+    /**
+     * Fast single-symbol cross-exchange spot spread check (Binance / OKX / Gate) used when
+     * spreadCache has no recent multi-exchange entry yet. Never fails fetchCandles if offline.
+     */
+    private suspend fun fetchQuickCrossExchangeSpreadPct(canonical: String): Double? {
+        if (!canonical.endsWith("USDT") || isSilverSymbol(canonical)) return null
+        return runCatching {
+            coroutineScope {
+                val binJob = async {
+                    runCatching {
+                        val root = JSONObject(httpGet("https://data-api.binance.vision/api/v3/ticker/price?symbol=$canonical", 3_500L))
+                        parseFinitePositive(root.optString("price"))
+                    }.getOrNull()
+                }
+                val okxJob = async {
+                    runCatching {
+                        val inst = "${canonical.removeSuffix("USDT")}-USDT"
+                        val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/ticker?instId=$inst", 3_500L))
+                        parseFinitePositive(root.optJSONArray("data")?.optJSONObject(0)?.optString("last"))
+                    }.getOrNull()
+                }
+                val gateJob = async {
+                    runCatching {
+                        val pair = "${canonical.removeSuffix("USDT")}_USDT"
+                        val arr = JSONArray(httpGet("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=$pair", 3_500L))
+                        parseFinitePositive(arr.optJSONObject(0)?.optString("last"))
+                    }.getOrNull()
+                }
+                val prices = listOfNotNull(binJob.await(), okxJob.await(), gateJob.await())
+                val spread = computeCrossExchangeSpreadPct(prices)
+                if (spread != null) updateSpreadCache(canonical, spread)
+                spread
+            }
+        }.getOrNull()
     }
 
     /**
@@ -900,12 +976,20 @@ class MarketDataRepository {
             }
         }
         val lists = jobs.map { it.await() }.filter { it.isNotEmpty() }
-        mergeExchangeTickers(lists)
+        val nowMs = System.currentTimeMillis()
+        val merged = mergeExchangeTickers(lists, nowMs = nowMs)
+        for (ticker in merged) {
+            ticker.crossExchangeSpreadPct?.let { spread ->
+                updateSpreadCache(ticker.symbol, spread, nowMs)
+            }
+        }
+        merged
     }
 
     /**
      * Preloads and merges full USDT spot coin catalogs across Binance, OKX, KuCoin, Gate, MEXC & Kraken
-     * (plus Gold & Silver commodities) for instant first-letter autocomplete across the whole market.
+     * (plus Gold & Silver commodities) for instant first-letter autocomplete across the whole market
+     * and populates the per-symbol cross-exchange spread cache.
      */
     suspend fun preloadMarketCatalog(forceRefresh: Boolean = false): List<MarketSearchResult> = catalogMutex.withLock {
         val now = System.currentTimeMillis()
@@ -930,8 +1014,12 @@ class MarketDataRepository {
                 krakenJob.await()
             )
             val bySymbol = LinkedHashMap<String, MarketSearchResult>()
+            val priceBuckets = HashMap<String, MutableList<Double>>()
             for (list in allLists) {
                 for (t in list) {
+                    if (t.price.isFinite() && t.price > 0.0) {
+                        priceBuckets.getOrPut(t.symbol) { mutableListOf() }.add(t.price)
+                    }
                     val prev = bySymbol[t.symbol]
                     val meta = KNOWN_BY_SYMBOL[t.symbol]
                     if (prev == null) {
@@ -953,6 +1041,12 @@ class MarketDataRepository {
                             sources = (prev.sources + t.source).distinct()
                         )
                     }
+                }
+            }
+            val updatedAt = System.currentTimeMillis()
+            for ((sym, prices) in priceBuckets) {
+                computeCrossExchangeSpreadPct(prices)?.let { spread ->
+                    updateSpreadCache(sym, spread, updatedAt)
                 }
             }
             silverJob.await()?.let { sil ->

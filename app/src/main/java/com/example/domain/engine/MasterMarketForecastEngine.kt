@@ -271,7 +271,7 @@ object MasterMarketForecastEngine {
         }
         val ppoAligned = (dominantDirection == SignalDirection.LONG && tech.ppoLine > 0.0 && tech.ppoHist >= -0.18) ||
             (dominantDirection == SignalDirection.SHORT && tech.ppoLine < 0.0 && tech.ppoHist <= 0.18)
-        val activeImpulseOk = signedRet3Atr >= 0.25 && signedEma20Dist >= 0.55 && dirRsi >= 53.0
+        val activeImpulseOk = signedRet3Atr >= 0.32 && signedEma20Dist >= 0.55 && dirRsi >= 54.0
         val adxTrendOk = tech.adx14 >= 20.0 && (tech.adx14 <= 36.0 || tech.priceAction.efficiencyRatio >= 0.62)
         val triggerCandleOk = dirClosePos >= 0.45
         val channelEdgeOk = distToBoundary <= 0.70
@@ -280,7 +280,7 @@ object MasterMarketForecastEngine {
         val cleanEfficiencyS = tech.priceAction.efficiencyRatio >= 0.35
         val cleanEfficiencyA = tech.priceAction.efficiencyRatio >= 0.32
         val lowChopS = tech.priceAction.choppinessIndex <= 47.0
-        val lowChopA = tech.priceAction.choppinessIndex <= 49.0
+        val lowChopA = tech.priceAction.choppinessIndex <= 48.0
         val analogConfirmsS = analog.matchedCount < 5 ||
             (dominantDirection == SignalDirection.LONG && analog.bullishWinRatePct >= 42) ||
             (dominantDirection == SignalDirection.SHORT && analog.bullishWinRatePct <= 58)

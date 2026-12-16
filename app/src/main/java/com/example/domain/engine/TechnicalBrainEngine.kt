@@ -539,7 +539,7 @@ object TechnicalBrainEngine {
         if (priceActionSnap.efficiencyRatio < 0.32) {
             tradeGradeFactor *= 0.64 // Low Kaufman trend efficiency (multi-cycle zig-zag noise regime)
         }
-        if (priceActionSnap.choppinessIndex > 49.0) {
+        if (priceActionSnap.choppinessIndex > 48.0) {
             tradeGradeFactor *= 0.66 // Multi-week sideways chop regime where breakouts mean-revert
         }
         if (adx14 < 20.0) {
@@ -567,10 +567,10 @@ object TechnicalBrainEngine {
         if (analogOpposes) {
             tradeGradeFactor *= 0.74 // Strong statistical analog conflict (>=5 matches, <35% win rate)
         }
-        if (dirRsi < 53.0) {
+        if (dirRsi < 54.0) {
             tradeGradeFactor *= 0.76 // Cardwell RSI regime: weak range momentum lacks follow-through
         }
-        if (signedRet3Atr < 0.25) {
+        if (signedRet3Atr < 0.32) {
             tradeGradeFactor *= 0.76 // Stalled/fading move without active 3-bar breakout expansion
         }
         if (signedEma20DistAtr < 0.55) {
@@ -632,7 +632,7 @@ object TechnicalBrainEngine {
         val score100 = score10 * 10.0
 
         val techCleanRegime = priceActionSnap.efficiencyRatio >= 0.32 &&
-            priceActionSnap.choppinessIndex <= 49.0 &&
+            priceActionSnap.choppinessIndex <= 48.0 &&
             adx14 >= 20.0 &&
             !adxExhausted &&
             !climaxOverextended &&
@@ -643,8 +643,8 @@ object TechnicalBrainEngine {
             (!cmfOpposes || bosConfirmed) &&
             !ppoOpposes &&
             !analogOpposes &&
-            dirRsi >= 53.0 &&
-            signedRet3Atr >= 0.25 &&
+            dirRsi >= 54.0 &&
+            signedRet3Atr >= 0.32 &&
             signedEma20DistAtr >= 0.55 &&
             signedKijunDistAtr >= 0.40 &&
             distToBoundaryAtr <= 0.70 &&

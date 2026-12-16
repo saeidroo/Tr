@@ -204,9 +204,9 @@ fun AnalyzeScreen(
 
                     Text(
                         text = if (state.marketCatalogSize > 0) {
-                            "جستجوی زنده در ${state.marketCatalogSize}+ ارز صرافی‌ها (Binance, OKX, KuCoin, Gate, MEXC) و CoinGecko"
+                            "جستجوی زنده در ${state.marketCatalogSize}+ ارز ۶ صرافی (Binance, OKX, KuCoin, Gate, MEXC, Kraken) و CoinGecko"
                         } else {
-                            "با نوشتن چند حرف اول نام انگلیسی، نماد یا نام فارسی، ارز از صرافی‌ها و CoinGecko پیشنهاد می‌شود"
+                            "با نوشتن چند حرف اول نام انگلیسی، نماد یا نام فارسی، ارز از ۶ صرافی و CoinGecko پیشنهاد می‌شود"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = StormTextMuted
@@ -266,12 +266,13 @@ fun AnalyzeScreen(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .minimumInteractiveComponentSize()
                                                 .clickable {
                                                     symbolInput = item.symbol
                                                     showSuggestions = false
                                                     onAnalyze(item.symbol, state.selectedInterval, state.selectedSource)
                                                 }
-                                                .padding(horizontal = 10.dp, vertical = 9.dp)
+                                                .padding(horizontal = 10.dp, vertical = 10.dp)
                                                 .testTag("search_suggestion_${item.symbol}"),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
@@ -343,12 +344,13 @@ fun AnalyzeScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .minimumInteractiveComponentSize()
                                             .clickable {
                                                 symbolInput = typedCanonical
                                                 showSuggestions = false
                                                 onAnalyze(typedCanonical, state.selectedInterval, state.selectedSource)
                                             }
-                                            .padding(horizontal = 10.dp, vertical = 10.dp)
+                                            .padding(horizontal = 10.dp, vertical = 12.dp)
                                             .testTag("search_direct_analyze"),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically

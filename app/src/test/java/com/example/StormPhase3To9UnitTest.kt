@@ -205,6 +205,68 @@ class StormPhase3To9UnitTest {
         assertTrue((merged[0].crossExchangeSpreadPct ?: 0.0) > 3.0)
     }
 
+    @Test
+    fun phase3_datasetSizes1_29_30_31_100_260AlwaysDropFormingAndRespectMinThreshold() {
+        val repo = MarketDataRepository()
+        val intervalSec = 3600L
+        val t0 = 1_728_000_000L
+        val sizes = listOf(1, 29, 30, 31, 100, 260)
+
+        for (size in sizes) {
+            val bars = generateBars(size, intervalSec = intervalSec, startTimeSec = t0)
+            // Case A: last bar is STILL FORMING (nowSec is half-way through the last candle)
+            val formingNow = bars.last().timeSec + (intervalSec / 2L)
+            val formingBatch = repo.buildAuditedBatch("BTC", "BTCUSDT", "1h", "BINANCE", bars, nowSecOverride = formingNow)
+
+            assertTrue("Size $size: forming bar must ALWAYS be dropped", formingBatch.contract.droppedFormingBar)
+            assertNotNull("Size $size: formingBar must be preserved separately", formingBatch.formingBar)
+            assertEquals("Size $size: closedBars count must be ${size - 1}", size - 1, formingBatch.closedBars.size)
+            assertEquals("Size $size: insufficientData must match closedBars < 30", (size - 1) < 30, formingBatch.contract.insufficientData)
+
+            // Case B: last bar is ALREADY CLOSED (nowSec >= last.timeSec + intervalSec)
+            val closedNow = bars.last().timeSec + intervalSec
+            val closedBatch = repo.buildAuditedBatch("BTC", "BTCUSDT", "1h", "BINANCE", bars, nowSecOverride = closedNow)
+
+            assertFalse("Size $size closed: droppedFormingBar must be false", closedBatch.contract.droppedFormingBar)
+            assertNull("Size $size closed: formingBar must be null", closedBatch.formingBar)
+            assertEquals("Size $size closed: all $size bars must be closedBars", size, closedBatch.closedBars.size)
+            assertEquals("Size $size closed: insufficientData must match size < 30", size < 30, closedBatch.contract.insufficientData)
+        }
+    }
+
+    @Test
+    fun phase3_singleMisalignedDailyCandleAndSpreadCachePropagateToDataContract() {
+        val repo = MarketDataRepository()
+        val baseDay = 1_728_000_000L // UTC 00:00:00
+        // 40 daily bars where ONLY 1 candle is misaligned off UTC 00:00:00 (must NOT be silently tolerated!)
+        val bars = (0 until 40).map { idx ->
+            val offset = if (idx == 20) 3600L else 0L
+            Candle(baseDay + idx * 86400L + offset, 100.0, 102.0, 99.0, 101.0, 1000.0)
+        }
+        val nowSec = bars.last().timeSec + 86400L
+        repo.updateSpreadCache("SOL", 4.75, nowMs = nowSec * 1000L)
+        val cachedSpread = repo.getCachedSpreadPct("SOLUSDT", nowMs = nowSec * 1000L)
+        assertNotNull("Spread cache must normalize symbol SOL -> SOLUSDT", cachedSpread)
+        assertEquals(4.75, cachedSpread!!, 1e-6)
+
+        val batch = repo.buildAuditedBatch(
+            requestedSymbol = "SOL",
+            canonicalSymbol = "SOLUSDT",
+            interval = "1d",
+            source = "OKX",
+            rawCandles = bars,
+            nowSecOverride = nowSec,
+            crossExchangeSpreadPct = cachedSpread
+        )
+        assertFalse("Even a single misaligned daily crypto candle must flag dailyBoundaryOk=false", batch.contract.dailyBoundaryOk)
+        assertEquals(4.75, batch.contract.crossExchangeSpreadPct!!, 1e-6)
+        assertTrue(batch.contract.providerNotes.any { it.contains("UTC") })
+        assertTrue(batch.contract.providerNotes.any { it.contains("اختلاف قیمت") })
+
+        // Expired cache entry returns null cleanly
+        assertNull(repo.getCachedSpreadPct("SOLUSDT", nowMs = nowSec * 1000L + 600_000L, ttlMs = 300_000L))
+    }
+
     // ---------------- PHASE 4: INDICATOR MATH & TECHNICAL BRAIN ----------------
 
     @Test

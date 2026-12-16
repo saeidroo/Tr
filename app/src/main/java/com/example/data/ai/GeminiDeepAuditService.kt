@@ -26,8 +26,8 @@ import java.io.IOException
 import java.net.UnknownHostException
 
 private const val TAG = "GeminiDeepAudit"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val DEFAULT_PRIMARY_TIMEOUT_MS = 25_000L
+private const val DEFAULT_FALLBACK_TIMEOUT_MS = 35_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -53,10 +53,15 @@ sealed interface DeepAuditUiState {
 
 /**
  * Gemini Deep Institutional Signal Auditor powered by Firebase AI Logic (no API key).
- * Uses gemini-4-hydrogen with ThinkingLevel.LOW (25s budget) paired with automatic
- * failover to gemini-3.5-flash-lite (35s budget, total <= 60s).
+ * Uses gemini-4-hydrogen with configurable ThinkingLevel (default LOW, 25s budget)
+ * paired with automatic failover to gemini-3.5-flash-lite (default MINIMAL, 35s budget).
  */
-class GeminiDeepAuditService {
+class GeminiDeepAuditService(
+    private val primaryTimeoutMs: Long = DEFAULT_PRIMARY_TIMEOUT_MS,
+    private val fallbackTimeoutMs: Long = DEFAULT_FALLBACK_TIMEOUT_MS,
+    private val primaryThinkingLevel: ThinkingLevel = ThinkingLevel.LOW,
+    private val fallbackThinkingLevel: ThinkingLevel = ThinkingLevel.MINIMAL
+) {
 
     companion object {
         internal fun classifyErrorFa(e: Throwable): String {
@@ -113,7 +118,7 @@ class GeminiDeepAuditService {
             systemInstruction = systemPrompt,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.LOW
+                    thinkingLevel = primaryThinkingLevel
                 }
             }
         )
@@ -125,7 +130,7 @@ class GeminiDeepAuditService {
             systemInstruction = systemPrompt,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.MINIMAL
+                    thinkingLevel = fallbackThinkingLevel
                 }
             }
         )
@@ -159,7 +164,7 @@ class GeminiDeepAuditService {
             val text = streamFromModel(
                 primaryModel,
                 "gemini-4-hydrogen (Low Thinking)",
-                PRIMARY_TIMEOUT_MS,
+                primaryTimeoutMs,
                 prompt
             ) { partial ->
                 emit(DeepAuditUiState.Streaming(partial, "gemini-4-hydrogen (Low Thinking)"))
@@ -195,7 +200,7 @@ class GeminiDeepAuditService {
             val text = streamFromModel(
                 fallbackModel,
                 "gemini-3.5-flash-lite (Failover)",
-                FALLBACK_TIMEOUT_MS,
+                fallbackTimeoutMs,
                 prompt
             ) { partial ->
                 emitter(DeepAuditUiState.Streaming(partial, "gemini-3.5-flash-lite (Failover)"))

@@ -135,7 +135,7 @@ object TriBrainConsensusEngine {
             tech.priceAction.efficiencyRatio < 0.32
 
         val highChopTrap = candidateDir != SignalDirection.NEUTRAL &&
-            tech.priceAction.choppinessIndex > 49.0
+            tech.priceAction.choppinessIndex > 48.0
 
         // Scale-Invariant PPO Trend & Histogram Alignment (immune to bear-market dollar decay & flat-trend noise)
         val macdOpposingTrap = candidateDir != SignalDirection.NEUTRAL && (
@@ -145,8 +145,8 @@ object TriBrainConsensusEngine {
 
         // Active Momentum Expansion & Cardwell RSI Regime Guard (blocks stalled EMA-hugging fakeouts)
         val weakMomentumStallTrap = candidateDir != SignalDirection.NEUTRAL && (
-            dirRsi < 53.0 ||
-                signedRet3Atr < 0.25 ||
+            dirRsi < 54.0 ||
+                signedRet3Atr < 0.32 ||
                 signedEma20DistAtr < 0.55
             )
 

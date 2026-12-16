@@ -357,7 +357,7 @@ object Genesis64Engine {
         var genStructFactor = 1.0
         if (tech.ichimoku.priceVsCloud == "INSIDE") genStructFactor *= 0.65
         if (tech.priceAction.efficiencyRatio < 0.32) genStructFactor *= 0.66
-        if (tech.priceAction.choppinessIndex > 49.0) genStructFactor *= 0.66
+        if (tech.priceAction.choppinessIndex > 48.0) genStructFactor *= 0.66
         if (tech.adx14 < 20.0) genStructFactor *= 0.72
         if (adxExhausted) genStructFactor *= 0.70
         if (!tech.ichimoku.chikouOpenSpace) genStructFactor *= 0.74
@@ -366,8 +366,8 @@ object Genesis64Engine {
         if (futureKumoOpposes) genStructFactor *= 0.94
         if (ppoOpposes) genStructFactor *= 0.72
         if (analogOpposes) genStructFactor *= 0.74
-        if (dirRsi < 53.0) genStructFactor *= 0.76
-        if (signedRet3Atr < 0.25) genStructFactor *= 0.76
+        if (dirRsi < 54.0) genStructFactor *= 0.76
+        if (signedRet3Atr < 0.32) genStructFactor *= 0.76
         if (signedEma20DistAtr < 0.55) genStructFactor *= 0.80
         if (signedKijunDistAtr < 0.40) genStructFactor *= 0.84
         if (dirClosePos < 0.45) genStructFactor *= 0.74
@@ -402,7 +402,7 @@ object Genesis64Engine {
         }
 
         val genCleanRegime = tech.priceAction.efficiencyRatio >= 0.32 &&
-            tech.priceAction.choppinessIndex <= 49.0 &&
+            tech.priceAction.choppinessIndex <= 48.0 &&
             tech.adx14 >= 20.0 &&
             !adxExhausted &&
             !climaxOverextended &&
@@ -413,8 +413,8 @@ object Genesis64Engine {
             (!cmfOpposes || bosConfirmed) &&
             !ppoOpposes &&
             !analogOpposes &&
-            dirRsi >= 53.0 &&
-            signedRet3Atr >= 0.25 &&
+            dirRsi >= 54.0 &&
+            signedRet3Atr >= 0.32 &&
             signedEma20DistAtr >= 0.55 &&
             signedKijunDistAtr >= 0.40 &&
             distToBoundaryAtr <= 0.70 &&
