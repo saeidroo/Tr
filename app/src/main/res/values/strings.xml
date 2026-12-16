@@ -27,7 +27,7 @@
     <string name="section_tech_engines">۱۶ موتور پرفسور تکنیکال</string>
     <string name="section_backtest">بک‌تست Walk-Forward روی نمودار</string>
     <string name="section_news">اخبار زنده و شاخص ترس و طمع</string>
-    <string name="section_gemini_audit">ممیزی عمیق هوش مصنوعی (High Thinking)</string>
+    <string name="section_gemini_audit">ممیزی عمیق هوش مصنوعی (Low Thinking)</string>
 
     <string name="badge_no_autopilot">حالت تحلیلی خالص (بدون اتوپایلوت)</string>
     <string name="label_signal_long">سیگنال خرید (LONG)</string>

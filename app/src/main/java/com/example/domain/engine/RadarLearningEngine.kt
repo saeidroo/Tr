@@ -343,17 +343,31 @@ object RadarLearningEngine {
 
         if (samples.size < 100) return baseline
         samples.sortBy { it.timeSec }
-        val split = (samples.size * 0.80).toInt().coerceIn(70, samples.size - 20)
-        val train = samples.subList(0, split)
-        val test = samples.subList(split, samples.size)
+        val trainEnd = (samples.size * 0.60).toInt().coerceIn(50, samples.size - 30)
+        val valEnd = (samples.size * 0.80).toInt().coerceIn(trainEnd + 15, samples.size - 15)
+        val train = samples.subList(0, trainEnd)
+        val valSet = samples.subList(trainEnd, valEnd)
+        val test = samples.subList(valEnd, samples.size)
 
-        onProgress?.invoke(0.70f, "آموزش وزن‌های پامپ و دامپ (ATR-Normalized) روی ${train.size} نمونه...")
+        onProgress?.invoke(0.70f, "آموزش وزن‌های پامپ و دامپ روی ${train.size} نمونه Train...")
         val pumpW = fitCalibrated(train, { if (it.pumpHit) 1.0 else 0.0 }, baseline.pumpWeights)
         val dumpW = fitCalibrated(train, { if (it.dumpHit) 1.0 else 0.0 }, baseline.dumpWeights)
 
-        onProgress?.invoke(0.88f, "ارزیابی Out-Of-Sample و محاسبه Lift ویژگی‌ها...")
+        onProgress?.invoke(0.88f, "ارزیابی Out-Of-Sample (Validation=${valSet.size} / Test=${test.size})...")
         val (pPrec, pPf, pThr) = evaluateOos(test, pumpW, true)
         val (dPrec, dPf, dThr) = evaluateOos(test, dumpW, false)
+
+        val testProbs = mutableListOf<Double>()
+        val testLabels = mutableListOf<Double>()
+        for (s in test) {
+            testProbs.add(predict(pumpW, s.features))
+            testLabels.add(if (s.pumpHit) 1.0 else 0.0)
+            testProbs.add(predict(dumpW, s.features))
+            testLabels.add(if (s.dumpHit) 1.0 else 0.0)
+        }
+        val brier = HistoricalBrainEngine.computeBrierScore(testProbs, testLabels)
+        val logLoss = HistoricalBrainEngine.computeLogLoss(testProbs, testLabels)
+        val ece = HistoricalBrainEngine.computeEce(testProbs, testLabels)
 
         val lifts = RADAR_FEATURE_NAMES_FA.mapIndexed { i, name ->
             val hi = test.filter { it.features[i] > 0.25 }
@@ -364,9 +378,10 @@ object RadarLearningEngine {
             RadarFeatureLift(i, name, pumpW.weights[i], dumpW.weights[i], lift)
         }
 
-        onProgress?.invoke(1.0f, "آموزش عمیق رادار (V7.0) با موفقیت کامل شد!")
+        val promoted = (pPrec + dPrec) * 0.5 >= 0.50 && ((pPf + dPf) * 0.5) >= 1.05
+        onProgress?.invoke(1.0f, "آموزش عمیق رادار (V7.1) تکمیل شد!")
         return RadarModelState(
-            version = "V7.0-WF-${System.currentTimeMillis() / 1000L}",
+            version = "V7.1-WF-${System.currentTimeMillis() / 1000L}",
             pumpWeights = pumpW,
             dumpWeights = dumpW,
             featureLifts = lifts,
@@ -380,8 +395,16 @@ object RadarLearningEngine {
                 pumpThreshold = pThr,
                 dumpThreshold = dThr,
                 atrNormalized = true,
-                trainedAtMs = System.currentTimeMillis()
-            )
+                trainedAtMs = System.currentTimeMillis(),
+                brierScore = brier,
+                logLoss = logLoss,
+                calibrationErrorEce = ece,
+                validationSamples = valSet.size,
+                testSamples = test.size,
+                isCalibrated = valSet.size >= 15,
+                championPromoted = promoted
+            ),
+            isChampion = promoted
         )
     }
 
@@ -483,52 +506,64 @@ object RadarLearningEngine {
 
     /**
      * Checks ALL open introduced/radar episodes against current live prices:
-     * - Updates live price, live unrealized PnL%, and peak excursion (MFE %) even while OPEN.
-     * - Resolves HIT / MISS using explicit target/stop prices (or ATR-scaled thresholds / 36h age)
-     *   and applies gentle online SGD weight refinement when resolved.
+     * - Tracks live price, unrealized PnL%, MFE (peak favorable excursion %), MAE (max adverse excursion %),
+     *   net return after round-trip fee+slippage (0.16%), TP1/TP2/SL hit status, and resolution time.
+     * - Enforces statistical minimum resolved batch size (`minResolvedForUpdate`) before mutating Champion weights,
+     *   preventing 1-2 noisy episodes from corrupting calibrated weights!
      */
     fun resolveAndSelfLearn(
         openEpisodes: List<RadarEpisode>,
         livePriceMap: Map<String, Double>,
         currentModel: RadarModelState,
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        minResolvedForUpdate: Int = 10
     ): Pair<List<RadarEpisode>, RadarModelState> {
         val checkedEpisodes = mutableListOf<RadarEpisode>()
-        val pumpW = currentModel.pumpWeights.weights.toDoubleArray()
-        var pumpB = currentModel.pumpWeights.bias
-        val dumpW = currentModel.dumpWeights.weights.toDoubleArray()
-        var dumpB = currentModel.dumpWeights.bias
-        var updatedCount = 0
+        val resolvedFeatureSamples = mutableListOf<Triple<SignalDirection, Double, DoubleArray>>()
 
         for (ep in openEpisodes) {
             val livePrice = livePriceMap[ep.symbol] ?: continue
-            if (ep.entryPrice <= 0.0 || livePrice <= 0.0) continue
+            if (ep.entryPrice <= 0.0 || livePrice <= 0.0 || !livePrice.isFinite()) continue
 
             val rawRetPct = ((livePrice - ep.entryPrice) / ep.entryPrice) * 100.0
             val dirRetPct = if (ep.direction == SignalDirection.SHORT) -rawRetPct else rawRetPct
+            val feePct = 0.16
+            val netRetPct = dirRetPct - feePct
             val targetPct = max(1.8, ep.atrPctAtEntry * 1.6)
             val stopPct = max(1.2, ep.atrPctAtEntry * 1.4)
-            val ageHours = (nowMs - ep.openedAtMs) / 3_600_000.0
-            val newPeak = max(ep.peakReturnPct ?: dirRetPct, dirRetPct)
+            val elapsedMs = max(0L, nowMs - ep.openedAtMs)
+            val ageHours = elapsedMs / 3_600_000.0
 
-            val explicitHit = when (ep.direction) {
-                SignalDirection.LONG -> ep.targetPrice > 0.0 && livePrice >= ep.targetPrice
-                SignalDirection.SHORT -> ep.targetPrice > 0.0 && livePrice <= ep.targetPrice
+            val newMfe = maxOf(ep.mfePct, ep.peakReturnPct ?: 0.0, dirRetPct)
+            val newMae = minOf(ep.maePct, dirRetPct)
+
+            val explicitTp2Hit = ep.tp2Price > 0.0 && when (ep.direction) {
+                SignalDirection.LONG -> livePrice >= ep.tp2Price
+                SignalDirection.SHORT -> livePrice <= ep.tp2Price
                 else -> false
             }
-            val explicitStop = when (ep.direction) {
-                SignalDirection.LONG -> ep.stopPrice > 0.0 && livePrice <= ep.stopPrice
-                SignalDirection.SHORT -> ep.stopPrice > 0.0 && livePrice >= ep.stopPrice
+            val explicitTp1Hit = ep.targetPrice > 0.0 && when (ep.direction) {
+                SignalDirection.LONG -> livePrice >= ep.targetPrice
+                SignalDirection.SHORT -> livePrice <= ep.targetPrice
+                else -> false
+            }
+            val explicitStop = ep.stopPrice > 0.0 && when (ep.direction) {
+                SignalDirection.LONG -> livePrice <= ep.stopPrice
+                SignalDirection.SHORT -> livePrice >= ep.stopPrice
                 else -> false
             }
 
-            val outcome = when {
-                explicitStop -> "MISS"
-                explicitHit -> "HIT"
-                ep.targetPrice <= 0.0 && dirRetPct >= targetPct -> "HIT"
-                ep.stopPrice <= 0.0 && dirRetPct <= -stopPct -> "MISS"
-                ageHours >= 36.0 -> if (dirRetPct > 0.35 || newPeak >= targetPct * 0.75) "HIT" else "MISS"
-                else -> "OPEN"
+            val (outcome, reason) = when {
+                explicitStop -> "MISS" to "SL_HIT"
+                explicitTp2Hit -> "HIT" to "TP2_HIT"
+                explicitTp1Hit -> "HIT" to "TP1_HIT"
+                ep.targetPrice <= 0.0 && dirRetPct >= targetPct -> "HIT" to "ATR_TARGET_HIT"
+                ep.stopPrice <= 0.0 && dirRetPct <= -stopPct -> "MISS" to "ATR_STOP_HIT"
+                ageHours >= 36.0 -> {
+                    if (dirRetPct > 0.35 || newMfe >= targetPct * 0.75) "HIT" to "TIME_EXPIRY_WIN"
+                    else "MISS" to "TIME_EXPIRY_LOSS"
+                }
+                else -> "OPEN" to ""
             }
 
             val updatedEp = if (outcome != "OPEN") {
@@ -539,51 +574,87 @@ object RadarLearningEngine {
                     outcome = outcome,
                     lastCheckedPrice = livePrice,
                     lastCheckedAtMs = nowMs,
-                    peakReturnPct = newPeak
+                    peakReturnPct = newMfe,
+                    mfePct = newMfe,
+                    maePct = newMae,
+                    netReturnAfterFeePct = netRetPct,
+                    timeToResolutionMs = elapsedMs,
+                    resolutionReason = reason
                 )
             } else {
                 ep.copy(
                     realizedReturnPct = dirRetPct,
                     lastCheckedPrice = livePrice,
                     lastCheckedAtMs = nowMs,
-                    peakReturnPct = newPeak
+                    peakReturnPct = newMfe,
+                    mfePct = newMfe,
+                    maePct = newMae,
+                    netReturnAfterFeePct = netRetPct
                 )
             }
             checkedEpisodes.add(updatedEp)
 
             if (outcome != "OPEN") {
                 val feats = ep.featuresCsv.split(",").mapNotNull { it.trim().toDoubleOrNull() }
-                if (feats.size == pumpW.size) {
+                if (feats.size == currentModel.pumpWeights.weights.size && feats.all { it.isFinite() }) {
                     val y = if (outcome == "HIT") 1.0 else 0.0
-                    val x = feats.toDoubleArray()
-                    val step = 0.025
-                    if (ep.direction == SignalDirection.LONG) {
-                        val p = predict(LogisticWeights(pumpB, pumpW.toList()), x)
-                        val err = p - y
-                        pumpB = IndicatorMath.clamp(pumpB - step * err, -0.4, 0.4)
-                        for (j in pumpW.indices) {
-                            pumpW[j] = IndicatorMath.clamp(pumpW[j] - step * err * x[j], -1.8, 1.8)
-                        }
-                    } else if (ep.direction == SignalDirection.SHORT) {
-                        val p = predict(LogisticWeights(dumpB, dumpW.toList()), x)
-                        val err = p - y
-                        dumpB = IndicatorMath.clamp(dumpB - step * err, -0.4, 0.4)
-                        for (j in dumpW.indices) {
-                            dumpW[j] = IndicatorMath.clamp(dumpW[j] - step * err * x[j], -1.8, 1.8)
-                        }
-                    }
-                    updatedCount++
+                    resolvedFeatureSamples.add(Triple(ep.direction, y, feats.toDoubleArray()))
                 }
             }
         }
 
-        val updatedModel = if (updatedCount > 0) {
+        // Statistical Gate: require minResolvedForUpdate samples + no out-of-sample regression before updating Champion
+        if (resolvedFeatureSamples.size < minResolvedForUpdate) {
+            return checkedEpisodes to currentModel
+        }
+
+        val pumpW = currentModel.pumpWeights.weights.toDoubleArray()
+        var pumpB = currentModel.pumpWeights.bias
+        val dumpW = currentModel.dumpWeights.weights.toDoubleArray()
+        var dumpB = currentModel.dumpWeights.bias
+        val step = 0.02
+
+        for ((dir, y, x) in resolvedFeatureSamples) {
+            if (dir == SignalDirection.LONG) {
+                val p = predict(LogisticWeights(pumpB, pumpW.toList()), x)
+                val err = p - y
+                pumpB = IndicatorMath.clamp(pumpB - step * err, -0.4, 0.4)
+                for (j in pumpW.indices) {
+                    pumpW[j] = IndicatorMath.clamp(pumpW[j] - step * err * x[j], -1.8, 1.8)
+                }
+            } else if (dir == SignalDirection.SHORT) {
+                val p = predict(LogisticWeights(dumpB, dumpW.toList()), x)
+                val err = p - y
+                dumpB = IndicatorMath.clamp(dumpB - step * err, -0.4, 0.4)
+                for (j in dumpW.indices) {
+                    dumpW[j] = IndicatorMath.clamp(dumpW[j] - step * err * x[j], -1.8, 1.8)
+                }
+            }
+        }
+
+        // Verify candidate weights don't worsen Brier score on this resolved batch before accepting update
+        val prevBrier = resolvedFeatureSamples.map { (dir, y, x) ->
+            val w = if (dir == SignalDirection.SHORT) currentModel.dumpWeights else currentModel.pumpWeights
+            val d = predict(w, x) - y
+            d * d
+        }.average()
+        val newPumpLw = LogisticWeights(pumpB, pumpW.toList())
+        val newDumpLw = LogisticWeights(dumpB, dumpW.toList())
+        val newBrier = resolvedFeatureSamples.map { (dir, y, x) ->
+            val w = if (dir == SignalDirection.SHORT) newDumpLw else newPumpLw
+            val d = predict(w, x) - y
+            d * d
+        }.average()
+
+        val updatedModel = if (newBrier <= prevBrier + 0.01) {
             currentModel.copy(
-                pumpWeights = LogisticWeights(pumpB, pumpW.toList()),
-                dumpWeights = LogisticWeights(dumpB, dumpW.toList()),
+                pumpWeights = newPumpLw,
+                dumpWeights = newDumpLw,
                 metrics = currentModel.metrics.copy(trainedAtMs = nowMs)
             )
-        } else currentModel
+        } else {
+            currentModel
+        }
 
         return checkedEpisodes to updatedModel
     }

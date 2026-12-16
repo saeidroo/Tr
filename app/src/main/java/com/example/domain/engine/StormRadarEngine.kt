@@ -1,13 +1,19 @@
 package com.example.domain.engine
 
 import com.example.data.network.MarketDataRepository
+import com.example.domain.model.DataContract
+import com.example.domain.model.GenesisApprovalStatus
+import com.example.domain.model.GenesisCandidateAudit
 import com.example.domain.model.HistoricalModelState
 import com.example.domain.model.MarketTicker
 import com.example.domain.model.MarketTrendPulse
+import com.example.domain.model.NewsSnapshot
+import com.example.domain.model.OpportunityLifecycle
 import com.example.domain.model.RadarBucket
 import com.example.domain.model.RadarCandidate
 import com.example.domain.model.RadarModelState
 import com.example.domain.model.SignalDirection
+import com.example.domain.model.TimeframeAlignment
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -311,6 +317,26 @@ class StormRadarEngine(
                 }
             }
 
+            val lifecycle = when {
+                closed.size < 45 -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
+                opposingFakeout || !triggerCandleOk -> OpportunityLifecycle.FAILED
+                parabolicChase || !notClimaxOk -> OpportunityLifecycle.LATE
+                structureAgrees && isFreshIgnition -> OpportunityLifecycle.EARLY
+                structureAgrees -> OpportunityLifecycle.CONFIRMED
+                else -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
+            }
+
+            // Independent Genesis Candidate Audit (does NOT alter Radar membership or ranking!)
+            val genesisAudit = evaluateGenesisAudit(
+                closed = closed,
+                tech = tech,
+                interval = interval,
+                source = source,
+                candidateDir = finalDir,
+                btcClosed = btcClosed,
+                ticker = ticker
+            )
+
             return RadarCandidate(
                 symbol = ticker.symbol,
                 baseAsset = ticker.baseAsset,
@@ -336,7 +362,97 @@ class StormRadarEngine(
                 techScore10 = tech.score0To10,
                 histScore10 = hist.score0To10,
                 huntGrade = huntGrade,
-                isBaseBreakout = isBaseBreakout || bosConfirmed
+                isBaseBreakout = isBaseBreakout || bosConfirmed,
+                lifecycle = lifecycle,
+                genesisAudit = genesisAudit
+            )
+        }
+
+        /**
+         * Independent Genesis 64 candidate evaluation. Evaluates quality & directional evidence cleanly
+         * without altering candidate membership or ranking.
+         */
+        fun evaluateGenesisAudit(
+            closed: List<com.example.domain.model.Candle>,
+            tech: com.example.domain.model.TechnicalBrainResult,
+            interval: String,
+            source: String,
+            candidateDir: SignalDirection,
+            btcClosed: List<com.example.domain.model.Candle>?,
+            ticker: MarketTicker
+        ): GenesisCandidateAudit {
+            val nowMs = System.currentTimeMillis()
+            if (closed.size < 30) {
+                return GenesisCandidateAudit(
+                    evidenceScore0To100 = 0.0,
+                    approvalStatus = GenesisApprovalStatus.UNKNOWN,
+                    positiveEvidenceFa = emptyList(),
+                    negativeEvidenceFa = emptyList(),
+                    missingEvidenceFa = listOf("تعداد کندل بسته (${closed.size}) برای ممیزی جنسیس کافی نیست"),
+                    qualityScore0To10 = 0.0,
+                    evaluatedAtMs = nowMs,
+                    reasonCodes = listOf("INSUFFICIENT_CLOSED_BARS")
+                )
+            }
+            val contract = DataContract(
+                source = source,
+                interval = interval,
+                rawBars = closed.size,
+                closedBarsCount = closed.size,
+                droppedFormingBar = false,
+                missingBars = 0,
+                monotonicOk = true,
+                integrityScore = if (closed.size >= 90) 0.94 else 0.78,
+                fetchedAtMs = nowMs,
+                crossExchangeSpreadPct = ticker.crossExchangeSpreadPct
+            )
+            val mtfSingle = listOf(
+                TimeframeAlignment(interval, tech.direction, (tech.adx14 / 40.0).coerceIn(0.0, 1.0), tech.bosChochFa, tech.rsi14, tech.adx14, true)
+            )
+            val emptyNews = NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "NONE", nowMs)
+            val genesis = Genesis64Engine.evaluate(closed, tech, contract, mtfSingle, emptyNews, btcClosed)
+
+            val positives = genesis.domains.filter { !it.isQualityDomain && it.stance == candidateDir && candidateDir != SignalDirection.NEUTRAL }
+                .map { "${it.nameFa}: ${"%.1f".format(it.directionalAvg)}/10" }
+                .take(3)
+            val negatives = mutableListOf<String>()
+            negatives.addAll(genesis.riskVetoReasonsFa)
+            if (ticker.priceDiscrepancyFlag) {
+                negatives.add("اختلاف قیمت بین‌صرافی (${"%.2f".format(ticker.crossExchangeSpreadPct ?: 0.0)}%)")
+            }
+            val missing = mutableListOf<String>()
+            missing.add("اخبار و MTF کامل در اسکن سریع موجود نیست (توصیه: تحلیل کامل)")
+            if (genesis.previousDaySummary?.available != true) {
+                missing.add("کندل روزانه کامل برای روز قبل ضمیمه نیست")
+            }
+
+            val reasonCodes = mutableListOf<String>()
+            if (genesis.qualityGateScore0To10 < 4.8) reasonCodes.add("QUALITY_GATE_LOW")
+            if (candidateDir != SignalDirection.NEUTRAL && genesis.direction != SignalDirection.NEUTRAL && genesis.direction != candidateDir) {
+                reasonCodes.add("DIRECTION_MISMATCH")
+                negatives.add("تضاد جهت جنسیس (${genesis.direction.name}) با کاندیدا (${candidateDir.name})")
+            }
+            if (ticker.priceDiscrepancyFlag) reasonCodes.add("CROSS_EXCHANGE_DISCREPANCY")
+
+            val status = when {
+                candidateDir == SignalDirection.NEUTRAL -> GenesisApprovalStatus.UNKNOWN
+                reasonCodes.isNotEmpty() || negatives.isNotEmpty() -> GenesisApprovalStatus.REJECTED
+                genesis.direction == candidateDir && genesis.qualityGateScore0To10 >= 5.5 -> GenesisApprovalStatus.APPROVED
+                else -> GenesisApprovalStatus.UNKNOWN
+            }
+            if (reasonCodes.isEmpty() && status == GenesisApprovalStatus.APPROVED) {
+                reasonCodes.add("GENESIS_QUALITY_VERIFIED")
+            }
+
+            return GenesisCandidateAudit(
+                evidenceScore0To100 = genesis.directionalScore0To100,
+                approvalStatus = status,
+                positiveEvidenceFa = positives,
+                negativeEvidenceFa = negatives.distinct(),
+                missingEvidenceFa = missing,
+                qualityScore0To10 = genesis.qualityGateScore0To10,
+                evaluatedAtMs = nowMs,
+                reasonCodes = reasonCodes
             )
         }
     }

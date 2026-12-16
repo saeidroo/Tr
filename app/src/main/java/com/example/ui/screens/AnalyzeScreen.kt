@@ -47,6 +47,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -237,6 +238,7 @@ fun AnalyzeScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = StormTextSecondary,
                                         modifier = Modifier
+                                            .minimumInteractiveComponentSize()
                                             .clickable { showSuggestions = false }
                                             .padding(horizontal = 6.dp, vertical = 2.dp)
                                             .testTag("close_search_suggestions")
@@ -537,6 +539,41 @@ fun AnalyzeScreen(
                         }
                     }
 
+                    val contract = analysis.contract
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NeonColorPill(
+                            text = if (contract.droppedFormingBar) "${contract.closedBarsCount} کندل بسته (بدون کندل ناقص)" else "${contract.closedBarsCount} کندل بسته",
+                            color = if (contract.insufficientData) BearCrimsonGlow else BullEmeraldGlow
+                        )
+                        NeonColorPill(
+                            text = c.calibrationStatusFa,
+                            color = if (c.isProbabilityCalibrated) NeonCyan else WarnAmberGlow
+                        )
+                    }
+                    if (contract.staleDataWarning || (contract.crossExchangeSpreadPct ?: 0.0) > 1.5 || contract.insufficientData || !contract.dailyBoundaryOk) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = WarnAmberSoft.copy(alpha = 0.45f),
+                            border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.55f))
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                if (contract.insufficientData) {
+                                    Text("• داده معتبر برای تحلیل کامل کافی نیست (حداقل ۳۰ کندل بسته لازم است).", style = MaterialTheme.typography.bodySmall, color = BearCrimsonGlow)
+                                }
+                                if (contract.staleDataWarning) {
+                                    Text("• هشدار تأخیر/قدیمی بودن کندل یا قیمت دریافتی از صرافی.", style = MaterialTheme.typography.bodySmall, color = WarnAmberGlow)
+                                }
+                                val spreadPct = contract.crossExchangeSpreadPct
+                                if (spreadPct != null && spreadPct > 1.5) {
+                                    Text("• اختلاف قیمت بین صرافی‌ها: ${"%.2f".format(spreadPct)}%", style = MaterialTheme.typography.bodySmall, color = WarnAmberGlow)
+                                }
+                                if (!contract.dailyBoundaryOk) {
+                                    Text("• مرز UTC یا گپ کندل‌های روزانه دارای عدم تطابق است.", style = MaterialTheme.typography.bodySmall, color = WarnAmberGlow)
+                                }
+                            }
+                        }
+                    }
+
                     Text(c.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -587,8 +624,9 @@ fun AnalyzeScreen(
                         style = MaterialTheme.typography.labelLarge,
                         color = AccentCyan,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clickable { onOpenGenesis() }
-                            .padding(vertical = 4.dp)
+                            .padding(vertical = 8.dp)
                             .testTag("analyze_open_genesis_link")
                     )
                 }
@@ -706,7 +744,12 @@ fun AnalyzeScreen(
                         }
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            MetricBadge("شانس برد", "${(plan.winProbEst * 100).toInt()}%", NeonCyan, Modifier.weight(1f))
+                            MetricBadge(
+                                if (plan.isProbabilityCalibrated) "شانس برد (کالیبره)" else "تخمین اولیه برد",
+                                "${(plan.winProbEst * 100).toInt()}%",
+                                NeonCyan,
+                                Modifier.weight(1f)
+                            )
                             MetricBadge("EV خالص", "${"%+.2f".format(plan.evNetPct)}%", if (plan.evNetPct > 0) NeonEmerald else BearCrimsonGlow, Modifier.weight(1f))
                             MetricBadge("ATR%", "${"%.2f".format(plan.atrPct)}%", NeonGold, Modifier.weight(1f))
                         }
@@ -727,11 +770,11 @@ fun AnalyzeScreen(
             }
         }
 
-        // Gemini High Thinking Deep Audit Card
+        // Gemini Low Thinking Deep Audit Card
         item {
             SectionHeader(
                 title = stringResource(R.string.section_gemini_audit),
-                subtitle = "استدلال عمیق gemini-4-hydrogen (High Thinking) بدون نیاز به کلید API"
+                subtitle = "استدلال ساختاریافته gemini-4-hydrogen (Low Thinking + Failover) بدون نیاز به کلید API"
             )
             Spacer(Modifier.height(4.dp))
             StormCard(borderColor = AccentIndigo.copy(alpha = 0.55f)) {
@@ -753,7 +796,7 @@ fun AnalyzeScreen(
                         ) {
                             Text(
                                 text = when (state.deepAuditState) {
-                                    is DeepAuditUiState.Loading -> "در حال تفکر عمیق..."
+                                    is DeepAuditUiState.Loading -> "در حال تحلیل..."
                                     is DeepAuditUiState.Streaming -> "در حال نگارش..."
                                     else -> stringResource(R.string.action_deep_audit)
                                 },
@@ -765,7 +808,7 @@ fun AnalyzeScreen(
                     when (val audit = state.deepAuditState) {
                         is DeepAuditUiState.Idle -> {
                             Text(
-                                text = "برای دریافت بررسی عمیق تله‌های نقدینگی، اعتبارسنجی تضاد تایم‌فریم‌ها و برنامه مدیریت ریسک، دکمه ممیزی عمیق Gemini را لمس کنید.",
+                                text = "برای دریافت بررسی ۸ محوره تله‌های نقدینگی، اعتبارسنجی تضاد تایم‌فریم‌ها و برنامه مدیریت ریسک، دکمه ممیزی عمیق Gemini را لمس کنید.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StormTextSecondary
                             )
@@ -777,7 +820,7 @@ fun AnalyzeScreen(
                                 modifier = Modifier.padding(vertical = 8.dp)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentIndigo)
-                                Text("مدل gemini-4-hydrogen در حال استدلال عمیق (High Thinking)...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
+                                Text("مدل gemini-4-hydrogen در حال استدلال (Low Thinking)...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
                             }
                         }
                         is DeepAuditUiState.Streaming -> {
@@ -809,6 +852,7 @@ fun AnalyzeScreen(
                 trailing = {
                     Row(
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clickable { showAllEngines = !showAllEngines }
                             .padding(6.dp)
                             .testTag("toggle_all_16_engines"),

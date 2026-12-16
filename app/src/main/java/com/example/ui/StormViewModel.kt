@@ -6,11 +6,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ai.DeepAuditUiState
 import com.example.data.ai.GeminiDeepAuditService
+import com.example.data.local.ModelBackupEntity
 import com.example.data.local.ModelBlobEntity
 import com.example.data.local.ModelJsonSerializer
 import com.example.data.local.RadarEpisodeEntity
 import com.example.data.local.SignalHistoryEntity
 import com.example.data.local.StormDatabase
+import com.example.data.local.TrainingCheckpointEntity
 import com.example.data.network.MarketDataRepository
 import com.example.domain.engine.Genesis64Engine
 import com.example.domain.engine.HistoricalBrainEngine
@@ -46,6 +48,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -85,6 +88,7 @@ data class StormUiState(
     val searchResults: List<MarketSearchResult> = emptyList(),
     val isSearchingCoins: Boolean = false,
     val marketCatalogSize: Int = 0,
+    val canRollbackHistorical: Boolean = false,
     val statusBannerFa: String? = null
 )
 
@@ -112,6 +116,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     private var analyzeJob: Job? = null
     private var radarJob: Job? = null
     private var searchJob: Job? = null
+    private val trainingMutex = Mutex()
 
     init {
         viewModelScope.launch {
@@ -150,7 +155,16 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         lastCheckedPrice = e.lastCheckedPrice,
         lastCheckedAtMs = e.lastCheckedAtMs,
         peakReturnPct = e.peakReturnPct,
-        sourceType = e.sourceType
+        sourceType = e.sourceType,
+        tp2Price = e.tp2Price,
+        maePct = e.maePct,
+        mfePct = e.mfePct,
+        netReturnAfterFeePct = e.netReturnAfterFeePct,
+        timeToResolutionMs = e.timeToResolutionMs,
+        resolutionReason = e.resolutionReason,
+        decisionSnapshotJson = e.decisionSnapshotJson,
+        genesisApprovalStatus = e.genesisApprovalStatus,
+        genesisQualityScore = e.genesisQualityScore
     )
 
     private fun domainToEntity(r: RadarEpisode) = RadarEpisodeEntity(
@@ -172,17 +186,149 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         lastCheckedPrice = r.lastCheckedPrice,
         lastCheckedAtMs = r.lastCheckedAtMs,
         peakReturnPct = r.peakReturnPct,
-        sourceType = r.sourceType
+        sourceType = r.sourceType,
+        tp2Price = r.tp2Price,
+        maePct = r.maePct,
+        mfePct = r.mfePct,
+        netReturnAfterFeePct = r.netReturnAfterFeePct,
+        timeToResolutionMs = r.timeToResolutionMs,
+        resolutionReason = r.resolutionReason,
+        decisionSnapshotJson = r.decisionSnapshotJson,
+        genesisApprovalStatus = r.genesisApprovalStatus,
+        genesisQualityScore = r.genesisQualityScore
     )
 
+    private suspend fun persistPromotedHistorical(model: HistoricalModelState, nowMs: Long) {
+        val json = ModelJsonSerializer.encodeHistorical(model)
+        val sha = ModelJsonSerializer.sha256Hex(json)
+        val blob = ModelBlobEntity(
+            modelKey = KEY_HIST_MODEL,
+            jsonPayload = json,
+            updatedAtMs = nowMs,
+            schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+            checksumSha256 = sha
+        )
+        val backup = ModelBackupEntity(
+            backupKey = "${KEY_HIST_MODEL}_$nowMs",
+            modelKey = KEY_HIST_MODEL,
+            jsonPayload = json,
+            checksumSha256 = sha,
+            schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+            createdAtMs = nowMs,
+            isChampion = true
+        )
+        dao.promoteModelAtomically(blob, backup)
+    }
+
+    private suspend fun persistPromotedRadar(model: RadarModelState, nowMs: Long) {
+        val json = ModelJsonSerializer.encodeRadar(model)
+        val sha = ModelJsonSerializer.sha256Hex(json)
+        val blob = ModelBlobEntity(
+            modelKey = KEY_RADAR_MODEL,
+            jsonPayload = json,
+            updatedAtMs = nowMs,
+            schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+            checksumSha256 = sha
+        )
+        val backup = ModelBackupEntity(
+            backupKey = "${KEY_RADAR_MODEL}_$nowMs",
+            modelKey = KEY_RADAR_MODEL,
+            jsonPayload = json,
+            checksumSha256 = sha,
+            schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+            createdAtMs = nowMs,
+            isChampion = true
+        )
+        dao.promoteModelAtomically(blob, backup)
+    }
+
     private suspend fun loadPersistedModels() = withContext(Dispatchers.IO) {
+        var recoveryNotice: String? = null
         val histBlob = dao.getModelBlob(KEY_HIST_MODEL)
+        val hist = if (histBlob != null) {
+            val res = ModelJsonSerializer.decodeHistoricalChecked(histBlob.jsonPayload, histBlob.checksumSha256)
+            if (res.isValid) {
+                res.value
+            } else {
+                val backup = dao.getBackupsForModel(KEY_HIST_MODEL).firstNotNullOfOrNull { b ->
+                    ModelJsonSerializer.decodeHistoricalChecked(b.jsonPayload, b.checksumSha256)
+                        .takeIf { it.isValid }?.value
+                }
+                if (backup != null) {
+                    recoveryNotice = "مدل تاریخی معیوب از بکاپ قهرمان بازیابی شد."
+                    persistPromotedHistorical(backup, System.currentTimeMillis())
+                    backup
+                } else {
+                    recoveryNotice = "مدل تاریخی معیوب به نسخه پایه کالیبره‌شده بازگردانده شد."
+                    HistoricalBrainEngine.defaultModelState()
+                }
+            }
+        } else {
+            HistoricalBrainEngine.defaultModelState()
+        }
+
         val radarBlob = dao.getModelBlob(KEY_RADAR_MODEL)
-        val hist = histBlob?.let { ModelJsonSerializer.decodeHistorical(it.jsonPayload) }
-            ?: HistoricalBrainEngine.defaultModelState()
-        val radar = radarBlob?.let { ModelJsonSerializer.decodeRadar(it.jsonPayload) }
-            ?: RadarLearningEngine.defaultModelState()
-        _uiState.update { it.copy(historicalModel = hist, radarModel = radar) }
+        val radar = if (radarBlob != null) {
+            val res = ModelJsonSerializer.decodeRadarChecked(radarBlob.jsonPayload, radarBlob.checksumSha256)
+            if (res.isValid) {
+                res.value
+            } else {
+                val backup = dao.getBackupsForModel(KEY_RADAR_MODEL).firstNotNullOfOrNull { b ->
+                    ModelJsonSerializer.decodeRadarChecked(b.jsonPayload, b.checksumSha256)
+                        .takeIf { it.isValid }?.value
+                }
+                if (backup != null) {
+                    recoveryNotice = recoveryNotice ?: "مدل رادار معیوب از بکاپ قهرمان بازیابی شد."
+                    persistPromotedRadar(backup, System.currentTimeMillis())
+                    backup
+                } else {
+                    RadarLearningEngine.defaultModelState()
+                }
+            }
+        } else {
+            RadarLearningEngine.defaultModelState()
+        }
+
+        val backups = dao.getBackupsForModel(KEY_HIST_MODEL)
+        val hasRollback = backups.any { it.createdAtMs != hist.metrics.trainedAtMs }
+        _uiState.update {
+            it.copy(
+                historicalModel = hist,
+                radarModel = radar,
+                canRollbackHistorical = hasRollback,
+                statusBannerFa = recoveryNotice ?: it.statusBannerFa
+            )
+        }
+    }
+
+    fun rollbackHistoricalToPreviousChampion() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = _uiState.value.historicalModel
+            val candidateBackup = dao.getBackupsForModel(KEY_HIST_MODEL)
+                .firstOrNull { it.createdAtMs != current.metrics.trainedAtMs }
+            if (candidateBackup == null) {
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی برای بازگشت (Rollback) یافت نشد.") }
+                return@launch
+            }
+            val decoded = ModelJsonSerializer.decodeHistoricalChecked(
+                candidateBackup.jsonPayload,
+                candidateBackup.checksumSha256
+            )
+            if (!decoded.isValid) {
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی دارای خطای سلامت داده (SHA-256) است.") }
+                return@launch
+            }
+            val restored = decoded.value.copy(isChampion = true)
+            persistPromotedHistorical(restored, restored.metrics.trainedAtMs)
+            _uiState.update {
+                it.copy(
+                    historicalModel = restored,
+                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).size >= 2,
+                    statusBannerFa = "مدل تاریخی به نسخه قهرمان قبلی (${restored.version}) بازگردانده شد."
+                )
+            }
+            analyzeSymbol(forceRefresh = false)
+        }
     }
 
     fun clearBanner() {
@@ -325,13 +471,15 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
 
+                        val dailyClosed = if (interval == "1d") closed else mtfBatches["1d"]?.closedBars
                         val genesis = Genesis64Engine.evaluate(
                             closedBars = closed,
                             tech = tech,
                             contract = batch.contract,
                             mtfAlignments = mtfAlignments,
                             news = news,
-                            btcBars = btcBars
+                            btcBars = btcBars,
+                            dailyClosedBars = dailyClosed
                         )
 
                         val historical = HistoricalBrainEngine.evaluate(
@@ -392,6 +540,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             forecast = forecast
                         )
 
+                        val snapshotJson = ModelJsonSerializer.buildDecisionSnapshotJson(analysis)
                         dao.insertSignalHistory(
                             SignalHistoryEntity(
                                 symbol = analysis.canonicalSymbol,
@@ -407,7 +556,13 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                                 rr1 = analysis.tradePlan.rr1,
                                 evNetPct = analysis.tradePlan.evNetPct,
                                 summaryFa = analysis.consensus.summaryFa,
-                                analyzedAtMs = analysis.analyzedAtMs
+                                analyzedAtMs = analysis.analyzedAtMs,
+                                tp2 = analysis.tradePlan.tp2,
+                                rejectionCodesCsv = analysis.consensus.rejectionCodes.joinToString(","),
+                                genesisQualityGate = analysis.genesis.qualityGateScore0To10,
+                                historicalRegime = analysis.historical.regimeKey,
+                                isCalibrated = analysis.consensus.isProbabilityCalibrated,
+                                decisionSnapshotJson = snapshotJson
                             )
                         )
                         analysis
@@ -459,6 +614,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
             val dirSign = if (dir == SignalDirection.LONG) 1.0 else -1.0
             val curRetPct = if (plan.entry > 0.0) ((a.price - plan.entry) / plan.entry) * 100.0 * dirSign else 0.0
+            val snapshotJson = ModelJsonSerializer.buildDecisionSnapshotJson(a)
+            val genesisApproval = if (a.genesis.qualityGateScore0To10 >= 5.5) "APPROVED" else "REJECTED"
             val ep = RadarEpisodeEntity(
                 episodeKey = "${a.canonicalSymbol}|${dir.name}|SIG|${a.interval.uppercase()}|$dayKey",
                 symbol = a.canonicalSymbol,
@@ -476,7 +633,11 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 lastCheckedPrice = a.price,
                 lastCheckedAtMs = nowMs,
                 peakReturnPct = max(0.0, curRetPct),
-                sourceType = "SIGNAL"
+                sourceType = "SIGNAL",
+                tp2Price = plan.tp2,
+                decisionSnapshotJson = snapshotJson,
+                genesisApprovalStatus = genesisApproval,
+                genesisQualityScore = a.genesis.qualityGateScore0To10
             )
             dao.upsertRadarEpisodes(listOf(ep))
             _uiState.update {
@@ -524,8 +685,10 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         .map { c ->
                             val targetPct = max(1.8, c.atrPct * 1.6) / 100.0
+                            val tp2Pct = max(3.2, c.atrPct * 2.8) / 100.0
                             val stopPct = max(1.2, c.atrPct * 1.4) / 100.0
                             val targetP = if (c.direction == SignalDirection.LONG) c.price * (1.0 + targetPct) else c.price * (1.0 - targetPct)
+                            val tp2P = if (c.direction == SignalDirection.LONG) c.price * (1.0 + tp2Pct) else c.price * (1.0 - tp2Pct)
                             val stopP = if (c.direction == SignalDirection.LONG) c.price * (1.0 - stopPct) else c.price * (1.0 + stopPct)
                             RadarEpisodeEntity(
                                 episodeKey = "${c.symbol}|${c.direction.name}|${output.scanInterval}|$dayKey",
@@ -544,7 +707,10 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                                 lastCheckedPrice = c.price,
                                 lastCheckedAtMs = nowMs,
                                 peakReturnPct = 0.0,
-                                sourceType = "RADAR"
+                                sourceType = "RADAR",
+                                tp2Price = tp2P,
+                                genesisApprovalStatus = c.genesisAudit?.approvalStatus?.name ?: "UNKNOWN",
+                                genesisQualityScore = c.genesisAudit?.qualityScore0To10 ?: 0.0
                             )
                         }
                     if (newEpisodes.isNotEmpty()) {
@@ -629,10 +795,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         val nowMs = System.currentTimeMillis()
         _uiState.update { it.copy(lastTrackingCheckMs = nowMs) }
         val resolvedCount = checked.count { it.outcome != "OPEN" }
-        if (resolvedCount > 0) {
-            dao.upsertModelBlob(
-                ModelBlobEntity(KEY_RADAR_MODEL, ModelJsonSerializer.encodeRadar(updatedModel), nowMs)
-            )
+        if (resolvedCount > 0 && updatedModel !== _uiState.value.radarModel) {
+            persistPromotedRadar(updatedModel, nowMs)
             _uiState.update { it.copy(radarModel = updatedModel) }
         }
 
@@ -652,13 +816,17 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
     /**
      * Live Multi-Year Walk-Forward Historical Brain Training on-device across 24 diverse multi-sector coins (parallel fetch!).
+     * Uses Mutex guard, training checkpoints, and Champion vs Challenger promotion verification.
      */
     fun trainHistoricalBrainLive() {
-        if (_uiState.value.trainingProgress.isRunning) return
+        if (!trainingMutex.tryLock()) {
+            _uiState.update { it.copy(statusBannerFa = "یک فرآیند آموزش مدل هم‌اکنون در حال اجراست.") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    trainingProgress = TrainingProgress(true, "Historical Brain V4.0", 0.02f, "در حال دریافت تاریخچه چندساله ۲۴ ارز از بخش‌های مختلف بازار...")
+                    trainingProgress = TrainingProgress(true, "Historical Brain V4.1", 0.02f, "در حال دریافت تاریخچه چندساله ۲۴ ارز از بخش‌های مختلف بازار...")
                 )
             }
             try {
@@ -681,12 +849,13 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                                         if (bars.size >= 140) map[sym] = bars
                                     }
                                     val done = doneCount.incrementAndGet()
+                                    val p = 0.04f + 0.36f * (done.toFloat() / leaders.size)
                                     _uiState.update {
                                         it.copy(
                                             trainingProgress = TrainingProgress(
                                                 true,
-                                                "Historical Brain V4.0",
-                                                0.04f + 0.36f * (done.toFloat() / leaders.size),
+                                                "Historical Brain V4.1",
+                                                p,
                                                 "دریافت تاریخچه چندساله $sym ($done/${leaders.size})..."
                                             )
                                         )
@@ -695,60 +864,94 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }.awaitAll()
                     }
+                    dao.upsertCheckpoint(
+                        TrainingCheckpointEntity(
+                            checkpointKey = "hist_fetch",
+                            payloadJson = "{\"fetchedSymbols\":${map.size}}",
+                            progress = 0.40f,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
                     LinkedHashMap(map)
                 }
 
+                val currentChampion = _uiState.value.historicalModel
                 val trained = withContext(Dispatchers.Default) {
                     HistoricalBrainEngine.trainWalkForward(
                         symbolSeriesMap = seriesMap,
                         btcDaily = seriesMap["BTCUSDT"],
-                        dataSourceLabel = "دیتای زنده چندساله (${seriesMap.size} نماد چندبخشی - Walk-Forward V4.0)"
+                        dataSourceLabel = "دیتای زنده چندساله (${seriesMap.size} نماد چندبخشی - Walk-Forward V4.1)"
                     ) { p, msg ->
                         _uiState.update {
-                            it.copy(trainingProgress = TrainingProgress(true, "Historical Brain V4.0", 0.40f + p * 0.58f, msg))
+                            it.copy(trainingProgress = TrainingProgress(true, "Historical Brain V4.1", 0.40f + p * 0.58f, msg))
                         }
                     }
                 }
 
+                val (promoted, promoReasonFa) = HistoricalBrainEngine.compareChallengerVsChampion(currentChampion, trained)
+                val nowMs = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {
-                    dao.upsertModelBlob(
-                        ModelBlobEntity(KEY_HIST_MODEL, ModelJsonSerializer.encodeHistorical(trained), System.currentTimeMillis())
-                    )
+                    if (promoted) {
+                        persistPromotedHistorical(trained, nowMs)
+                    } else {
+                        // Store challenger backup without overriding Champion blob
+                        val json = ModelJsonSerializer.encodeHistorical(trained.copy(isChampion = false))
+                        dao.upsertModelBackup(
+                            ModelBackupEntity(
+                                backupKey = "${KEY_HIST_MODEL}_challenger_$nowMs",
+                                modelKey = KEY_HIST_MODEL,
+                                jsonPayload = json,
+                                checksumSha256 = ModelJsonSerializer.sha256Hex(json),
+                                schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+                                createdAtMs = nowMs,
+                                isChampion = false
+                            )
+                        )
+                    }
+                    dao.deleteCheckpoint("hist_fetch")
                 }
 
-                _uiState.update {
-                    it.copy(
-                        historicalModel = trained,
-                        trainingProgress = TrainingProgress(false, "", 1f, ""),
-                        statusBannerFa = "مدل تاریخی V4.0 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (PF لانگ ${"%.2f".format(trained.metrics.oosLongProfitFactor)} / شورت ${"%.2f".format(trained.metrics.oosShortProfitFactor)})"
-                    )
+                if (promoted) {
+                    _uiState.update {
+                        it.copy(
+                            historicalModel = trained,
+                            canRollbackHistorical = true,
+                            statusBannerFa = promoReasonFa
+                        )
+                    }
+                    analyzeSymbol(forceRefresh = false)
+                } else {
+                    _uiState.update {
+                        it.copy(statusBannerFa = promoReasonFa)
+                    }
                 }
-                analyzeSymbol(forceRefresh = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Historical training failed", e)
                 _uiState.update {
-                    it.copy(
-                        trainingProgress = TrainingProgress(false),
-                        statusBannerFa = "خطا در آموزش مدل تاریخی: ${e.localizedMessage}"
-                    )
+                    it.copy(statusBannerFa = "خطا در آموزش مدل تاریخی: ${e.localizedMessage}")
                 }
+            } finally {
+                _uiState.update { it.copy(trainingProgress = TrainingProgress()) }
+                trainingMutex.unlock()
             }
         }
     }
 
     /**
-     * Deep Multi-Sector Walk-Forward ATR-Normalized Radar Trainer (V7.0):
-     * Stratifies 60 diverse coins across Major, Mid-Cap, and Small-Cap tiers (up to 1,000 4h bars each)
-     * fetched concurrently so on-device training learns from ~25,000+ fresh multi-regime market bars!
+     * Deep Multi-Sector Walk-Forward ATR-Normalized Radar Trainer (V7.1):
+     * Stratifies 60 diverse coins across Major, Mid-Cap, and Small-Cap tiers (up to 1,000 4h bars each).
      */
     fun trainRadarModelLive() {
-        if (_uiState.value.trainingProgress.isRunning) return
+        if (!trainingMutex.tryLock()) {
+            _uiState.update { it.copy(statusBannerFa = "یک فرآیند آموزش مدل هم‌اکنون در حال اجراست.") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    trainingProgress = TrainingProgress(true, "Radar Engine V7.0", 0.02f, "انتخاب ۶۰ ارز متنوع از کل بازار (شاخص، میان‌مارکت و کوچک‌مارکت)...")
+                    trainingProgress = TrainingProgress(true, "Radar Engine V7.1", 0.02f, "انتخاب ۶۰ ارز متنوع از کل بازار (شاخص، میان‌مارکت و کوچک‌مارکت)...")
                 )
             }
             try {
@@ -763,7 +966,6 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             .sortedByDescending { it.quoteVolume24h }
                     }.getOrDefault(emptyList())
 
-                    // Stratified selection: Majors + Top Mid-Caps + Active Small-Caps for maximum generalization
                     val nonMajors = liveTickers.filter { it.symbol !in StormRadarEngine.MAJOR_COINS }
                     val midCaps = nonMajors.filter { it.quoteVolume24h >= 20_000_000.0 }.map { it.symbol }.take(28)
                     val smallCaps = nonMajors.filter { it.quoteVolume24h in 1_500_000.0..20_000_000.0 }
@@ -800,7 +1002,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                                         it.copy(
                                             trainingProgress = TrainingProgress(
                                                 true,
-                                                "Radar Engine V7.0",
+                                                "Radar Engine V7.1",
                                                 0.04f + 0.36f * (done.toFloat() / targets.size),
                                                 "دریافت تاریخچه 4h برای $sym ($done/${targets.size})..."
                                             )
@@ -810,6 +1012,14 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }.awaitAll()
                     }
+                    dao.upsertCheckpoint(
+                        TrainingCheckpointEntity(
+                            checkpointKey = "radar_fetch",
+                            payloadJson = "{\"fetchedSymbols\":${map.size}}",
+                            progress = 0.40f,
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
                     LinkedHashMap(map)
                 }
 
@@ -819,35 +1029,42 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         btcBars = seriesMap["BTCUSDT"]
                     ) { p, msg ->
                         _uiState.update {
-                            it.copy(trainingProgress = TrainingProgress(true, "Radar Engine V7.0", 0.40f + p * 0.58f, msg))
+                            it.copy(trainingProgress = TrainingProgress(true, "Radar Engine V7.1", 0.40f + p * 0.58f, msg))
                         }
                     }
                 }
 
+                val nowMs = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {
-                    dao.upsertModelBlob(
-                        ModelBlobEntity(KEY_RADAR_MODEL, ModelJsonSerializer.encodeRadar(trained), System.currentTimeMillis())
-                    )
+                    if (trained.metrics.championPromoted) {
+                        persistPromotedRadar(trained, nowMs)
+                    }
+                    dao.deleteCheckpoint("radar_fetch")
                 }
 
-                _uiState.update {
-                    it.copy(
-                        radarModel = trained,
-                        trainingProgress = TrainingProgress(false),
-                        statusBannerFa = "رادار V7.0 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (دقت پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}% / دامپ ${(trained.metrics.oosDumpPrecision * 100).toInt()}%)"
-                    )
+                if (trained.metrics.championPromoted) {
+                    _uiState.update {
+                        it.copy(
+                            radarModel = trained,
+                            statusBannerFa = "رادار V7.1 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (Brier=${"%.3f".format(trained.metrics.brierScore)} | پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}%)"
+                        )
+                    }
+                    runRadarScan()
+                } else {
+                    _uiState.update {
+                        it.copy(statusBannerFa = "مدل جدید رادار آستانه ارتقای Champion را رد نکرد؛ مدل قبلی حفظ شد.")
+                    }
                 }
-                runRadarScan()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Radar training failed", e)
                 _uiState.update {
-                    it.copy(
-                        trainingProgress = TrainingProgress(false),
-                        statusBannerFa = "خطا در آموزش مدل رادار: ${e.localizedMessage}"
-                    )
+                    it.copy(statusBannerFa = "خطا در آموزش مدل رادار: ${e.localizedMessage}")
                 }
+            } finally {
+                _uiState.update { it.copy(trainingProgress = TrainingProgress()) }
+                trainingMutex.unlock()
             }
         }
     }
@@ -857,6 +1074,10 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importAndTrainCustomHistory(rawContent: String, fileName: String) {
+        if (!trainingMutex.tryLock()) {
+            _uiState.update { it.copy(statusBannerFa = "یک فرآیند آموزش مدل هم‌اکنون در حال اجراست.") }
+            return
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(trainingProgress = TrainingProgress(true, "CSV/JSON Import", 0.15f, "در حال پردازش فایل $fileName..."))
@@ -866,7 +1087,6 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 if (candles.size < 140) {
                     _uiState.update {
                         it.copy(
-                            trainingProgress = TrainingProgress(false),
                             statusBannerFa = "فایل ورودی حداقل باید ۱۴۰ کندل معتبر OHLCV داشته باشد (یافت‌شده: ${candles.size})."
                         )
                     }
@@ -878,15 +1098,16 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     val r = RadarLearningEngine.trainWalkForward(map, null)
                     h to r
                 }
+                val nowMs = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {
-                    dao.upsertModelBlob(ModelBlobEntity(KEY_HIST_MODEL, ModelJsonSerializer.encodeHistorical(hist), System.currentTimeMillis()))
-                    dao.upsertModelBlob(ModelBlobEntity(KEY_RADAR_MODEL, ModelJsonSerializer.encodeRadar(radar), System.currentTimeMillis()))
+                    persistPromotedHistorical(hist, nowMs)
+                    persistPromotedRadar(radar, nowMs + 1L)
                 }
                 _uiState.update {
                     it.copy(
                         historicalModel = hist,
                         radarModel = radar,
-                        trainingProgress = TrainingProgress(false),
+                        canRollbackHistorical = true,
                         statusBannerFa = "هر دو مدل روی ${candles.size} کندل از فایل $fileName آموزش و کالیبره شدند."
                     )
                 }
@@ -894,25 +1115,27 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(
-                        trainingProgress = TrainingProgress(false),
-                        statusBannerFa = "خطا در خواندن فایل CSV/JSON: ${e.localizedMessage}"
-                    )
+                    it.copy(statusBannerFa = "خطا در خواندن فایل CSV/JSON: ${e.localizedMessage}")
                 }
+            } finally {
+                _uiState.update { it.copy(trainingProgress = TrainingProgress()) }
+                trainingMutex.unlock()
             }
         }
     }
 
     fun resetModelsToCalibratedDefault() {
         viewModelScope.launch(Dispatchers.IO) {
+            val nowMs = System.currentTimeMillis()
             val h = HistoricalBrainEngine.defaultModelState()
             val r = RadarLearningEngine.defaultModelState()
-            dao.upsertModelBlob(ModelBlobEntity(KEY_HIST_MODEL, ModelJsonSerializer.encodeHistorical(h), System.currentTimeMillis()))
-            dao.upsertModelBlob(ModelBlobEntity(KEY_RADAR_MODEL, ModelJsonSerializer.encodeRadar(r), System.currentTimeMillis()))
+            persistPromotedHistorical(h, nowMs)
+            persistPromotedRadar(r, nowMs + 1L)
             _uiState.update {
                 it.copy(
                     historicalModel = h,
                     radarModel = r,
+                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).size >= 2,
                     statusBannerFa = "مدل‌ها به کالیبراسیون پیش‌آموزش‌دیده عمیق (رادار ۱۳۲ ارز V7.0 و تاریخی ۴۵ ارز V4.0) بازنشانی شدند."
                 )
             }

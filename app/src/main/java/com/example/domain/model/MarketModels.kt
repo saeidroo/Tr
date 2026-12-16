@@ -39,7 +39,13 @@ data class DataContract(
     val missingBars: Int,
     val monotonicOk: Boolean,
     val integrityScore: Double,
-    val fetchedAtMs: Long
+    val fetchedAtMs: Long,
+    val crossExchangeSpreadPct: Double? = null,
+    val staleDataWarning: Boolean = false,
+    val dailyBoundaryOk: Boolean = true,
+    val volumeOk: Boolean = true,
+    val insufficientData: Boolean = false,
+    val providerNotes: List<String> = emptyList()
 )
 
 data class CandleBatch(
@@ -61,7 +67,11 @@ data class MarketTicker(
     val high24h: Double,
     val low24h: Double,
     val quoteVolume24h: Double,
-    val source: String
+    val source: String,
+    val fetchedAtMs: Long = System.currentTimeMillis(),
+    val sourcesCount: Int = 1,
+    val crossExchangeSpreadPct: Double? = null,
+    val priceDiscrepancyFlag: Boolean = false
 )
 
 data class MarketSearchResult(
@@ -83,7 +93,9 @@ data class GlanceAsset(
     val change24hPct: Double,
     val source: String,
     val isLive: Boolean,
-    val isCommodity: Boolean = false
+    val isCommodity: Boolean = false,
+    val fetchedAtMs: Long = System.currentTimeMillis(),
+    val crossExchangeSpreadPct: Double? = null
 )
 
 data class ExchangeHealth(
@@ -158,7 +170,8 @@ data class TradePlan(
     val evNetPct: Double,
     val atrPct: Double,
     val feeSlippagePct: Double,
-    val invalidationFa: String
+    val invalidationFa: String,
+    val isProbabilityCalibrated: Boolean = false
 )
 
 data class SubEngineResult(
@@ -269,6 +282,46 @@ data class TechnicalBrainResult(
     fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
 }
 
+enum class GenesisEvidenceRole(val labelFa: String) {
+    DIRECTIONAL("جهت‌دار"),
+    QUALITY("کیفیت"),
+    RISK("ریسک"),
+    CONTEXTUAL("زمینه‌ای")
+}
+
+data class GenesisLessonSpec(
+    val id: Int,
+    val domainId: String,
+    val nameFa: String,
+    val role: GenesisEvidenceRole,
+    val requiredInputs: List<String>,
+    val formulaRule: String,
+    val outputDescription: String,
+    val dataRequirements: String,
+    val evidenceQualityNote: String,
+    val dependencies: List<Int> = emptyList(),
+    val conflictGroup: String = "",
+    val testCoverageTag: String = "genesis_lesson_$id"
+)
+
+data class PreviousDayCandleSummary(
+    val available: Boolean,
+    val completedDayTimeSec: Long = 0L,
+    val direction: SignalDirection = SignalDirection.NEUTRAL,
+    val bodyToRangeRatio: Double = 0.0,
+    val upperWickRatio: Double = 0.0,
+    val lowerWickRatio: Double = 0.0,
+    val closeLocation0To1: Double = 0.5,
+    val dailyVolatilityPct: Double = 0.0,
+    val volumeExpansionRatio: Double = 1.0,
+    val multiDaySequenceFa: String = "ناموجود",
+    val historicalSimilarityFa: String = "کافی نیست",
+    val intradayConflict: Boolean = false,
+    val conflictNoteFa: String = "",
+    val score0To10: Double = 5.0,
+    val summaryFa: String = "داده کندل روزانه کامل برای روز قبل موجود نیست."
+)
+
 data class GenesisLesson(
     val id: Int,
     val domainId: String,
@@ -278,7 +331,10 @@ data class GenesisLesson(
     val score0To10: Double,
     val stance: SignalDirection,
     val metricText: String,
-    val explanationFa: String
+    val explanationFa: String,
+    val role: GenesisEvidenceRole = if (isDirectional) GenesisEvidenceRole.DIRECTIONAL else GenesisEvidenceRole.QUALITY,
+    val evidenceQuality: Double = 1.0,
+    val conflictsWithFa: String = ""
 )
 
 data class GenesisDomainSummary(
@@ -302,12 +358,24 @@ data class Genesis64Result(
     val lessons: List<GenesisLesson>,
     val bullDomains: Int,
     val bearDomains: Int,
-    val neutralDomains: Int
+    val neutralDomains: Int,
+    val previousDaySummary: PreviousDayCandleSummary? = null,
+    val contextualScore0To10: Double = 5.0,
+    val riskScore0To10: Double = 5.0,
+    val registryCount: Int = 64
 )
 
 data class LogisticWeights(
     val bias: Double,
     val weights: List<Double>
+)
+
+data class CalibrationConfig(
+    val plattScale: Double = 1.0,
+    val plattBias: Double = 0.0,
+    val validationBrier: Double = 0.25,
+    val validationEce: Double = 0.0,
+    val calibrationSamples: Int = 0
 )
 
 data class HistoricalRegimeStat(
@@ -328,7 +396,23 @@ data class HistoricalMetrics(
     val oosBalancedAccuracy: Double,
     val classBalanced: Boolean,
     val trainedAtMs: Long,
-    val dataSourceLabel: String
+    val dataSourceLabel: String,
+    val oosLongRecall: Double = 0.0,
+    val oosShortRecall: Double = 0.0,
+    val brierScore: Double = 0.25,
+    val logLoss: Double = 0.693,
+    val calibrationErrorEce: Double = 0.0,
+    val oosNetExpectancyPct: Double = 0.0,
+    val oosMaxDrawdownPct: Double = 0.0,
+    val oosTradeCount: Int = 0,
+    val winRateCiLowerPct: Double = 0.0,
+    val winRateCiUpperPct: Double = 0.0,
+    val trainSamples: Int = 0,
+    val validationSamples: Int = 0,
+    val testSamples: Int = 0,
+    val isCalibrated: Boolean = false,
+    val championPromoted: Boolean = true,
+    val evaluationSummaryFa: String = ""
 )
 
 data class HistoricalModelState(
@@ -336,7 +420,11 @@ data class HistoricalModelState(
     val longWeights: LogisticWeights,
     val shortWeights: LogisticWeights,
     val regimes: Map<String, HistoricalRegimeStat>,
-    val metrics: HistoricalMetrics
+    val metrics: HistoricalMetrics,
+    val featureMeans: List<Double> = emptyList(),
+    val featureStds: List<Double> = emptyList(),
+    val calibration: CalibrationConfig = CalibrationConfig(),
+    val isChampion: Boolean = true
 )
 
 data class HistoricalBrainResult(
@@ -349,7 +437,8 @@ data class HistoricalBrainResult(
     val regimeKey: String,
     val regimeSummaryFa: String,
     val confidence: Double,
-    val topDriversFa: List<String>
+    val topDriversFa: List<String>,
+    val isProbabilityCalibrated: Boolean = false
 )
 
 data class RadarFeatureLift(
@@ -370,7 +459,14 @@ data class RadarMetrics(
     val pumpThreshold: Double,
     val dumpThreshold: Double,
     val atrNormalized: Boolean,
-    val trainedAtMs: Long
+    val trainedAtMs: Long,
+    val brierScore: Double = 0.25,
+    val logLoss: Double = 0.693,
+    val calibrationErrorEce: Double = 0.0,
+    val validationSamples: Int = 0,
+    val testSamples: Int = 0,
+    val isCalibrated: Boolean = false,
+    val championPromoted: Boolean = true
 )
 
 data class RadarModelState(
@@ -378,7 +474,10 @@ data class RadarModelState(
     val pumpWeights: LogisticWeights,
     val dumpWeights: LogisticWeights,
     val featureLifts: List<RadarFeatureLift>,
-    val metrics: RadarMetrics
+    val metrics: RadarMetrics,
+    val featureMeans: List<Double> = emptyList(),
+    val featureStds: List<Double> = emptyList(),
+    val isChampion: Boolean = true
 )
 
 data class FutureProjectionPoint(
@@ -396,6 +495,31 @@ enum class RadarBucket(val labelFa: String) {
     ACTIVE_DUMP("دامپ فعال (Active Dump)"),
     WATCH("تحت نظر (Watch)")
 }
+
+enum class OpportunityLifecycle(val labelFa: String) {
+    EARLY("شروع زودهنگام (Early)"),
+    CONFIRMED("تاییدشده (Confirmed)"),
+    LATE("ورود دیرهنگام (Late)"),
+    FAILED("ناموفق / ابطال‌شده (Failed)"),
+    INSUFFICIENT_EVIDENCE("شواهد ناکافی (Insufficient)")
+}
+
+enum class GenesisApprovalStatus(val labelFa: String) {
+    APPROVED("تایید جنسیس"),
+    REJECTED("رد توسط گیت جنسیس"),
+    UNKNOWN("نامشخص / داده ناکافی")
+}
+
+data class GenesisCandidateAudit(
+    val evidenceScore0To100: Double,
+    val approvalStatus: GenesisApprovalStatus,
+    val positiveEvidenceFa: List<String>,
+    val negativeEvidenceFa: List<String>,
+    val missingEvidenceFa: List<String>,
+    val qualityScore0To10: Double,
+    val evaluatedAtMs: Long,
+    val reasonCodes: List<String>
+)
 
 data class RadarCandidate(
     val symbol: String,
@@ -422,7 +546,9 @@ data class RadarCandidate(
     val techScore10: Double = 5.0,
     val histScore10: Double = 5.0,
     val huntGrade: String = "B", // S, A, B, C
-    val isBaseBreakout: Boolean = false
+    val isBaseBreakout: Boolean = false,
+    val lifecycle: OpportunityLifecycle = OpportunityLifecycle.INSUFFICIENT_EVIDENCE,
+    val genesisAudit: GenesisCandidateAudit? = null
 )
 
 data class MarketTrendPulse(
@@ -455,13 +581,22 @@ data class RadarEpisode(
     val resolvedAtMs: Long? = null,
     val resolvedPrice: Double? = null,
     val realizedReturnPct: Double? = null,
-    val outcome: String = "OPEN", // OPEN, HIT, MISS
+    val outcome: String = "OPEN", // OPEN, HIT, HIT_TP2, MISS
     val targetPrice: Double = 0.0,
     val stopPrice: Double = 0.0,
     val lastCheckedPrice: Double? = null,
     val lastCheckedAtMs: Long? = null,
     val peakReturnPct: Double? = null,
-    val sourceType: String = "RADAR" // RADAR or SIGNAL
+    val sourceType: String = "RADAR", // RADAR or SIGNAL
+    val tp2Price: Double = 0.0,
+    val maePct: Double = 0.0,
+    val mfePct: Double = 0.0,
+    val netReturnAfterFeePct: Double? = null,
+    val timeToResolutionMs: Long? = null,
+    val resolutionReason: String = "",
+    val decisionSnapshotJson: String = "",
+    val genesisApprovalStatus: String = "UNKNOWN",
+    val genesisQualityScore: Double = 0.0
 )
 
 data class BacktestTrade(
@@ -498,7 +633,10 @@ data class UnifiedConsensus(
     val mtfAgreementRatio: Double,
     val vetoReasonsFa: List<String>,
     val summaryFa: String,
-    val marketRegimeFa: String = ""
+    val marketRegimeFa: String = "",
+    val isProbabilityCalibrated: Boolean = false,
+    val calibrationStatusFa: String = "تخمین اولیه غیرکالیبره",
+    val rejectionCodes: List<String> = emptyList()
 )
 
 data class ForecastScenario(

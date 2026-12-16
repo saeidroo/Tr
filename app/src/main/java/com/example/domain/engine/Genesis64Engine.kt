@@ -4,6 +4,7 @@ import com.example.domain.model.Candle
 import com.example.domain.model.DataContract
 import com.example.domain.model.Genesis64Result
 import com.example.domain.model.GenesisDomainSummary
+import com.example.domain.model.GenesisEvidenceRole
 import com.example.domain.model.GenesisLesson
 import com.example.domain.model.NewsSnapshot
 import com.example.domain.model.SignalDirection
@@ -44,7 +45,8 @@ object Genesis64Engine {
         contract: DataContract,
         mtfAlignments: List<TimeframeAlignment>,
         news: NewsSnapshot,
-        btcBars: List<Candle>? = null
+        btcBars: List<Candle>? = null,
+        dailyClosedBars: List<Candle>? = null
     ): Genesis64Result {
         val n = closedBars.size
         val last = closedBars.last()
@@ -117,6 +119,11 @@ object Genesis64Engine {
         val distEma20Atr = abs(price - tech.ema20) / atr
         val exhaustionQuality = clamp10(8.8 - max(0.0, distEma20Atr - 1.9) * 1.8 - max(0.0, abs(tech.rsi14 - 50.0) - 25.0) * 0.13)
 
+        val prevDaySummary = PreviousDayCandleAnalyzer.evaluate(
+            dailyClosedBars = dailyClosedBars,
+            intradayDirection = tech.direction
+        )
+
         val lessons = mutableListOf<GenesisLesson>()
         fun addL(
             id: Int,
@@ -126,11 +133,31 @@ object Genesis64Engine {
             isDirectional: Boolean,
             rawScore: Double,
             metricText: String,
-            explanationFa: String
+            explanationFa: String,
+            conflictsFa: String = ""
         ) {
+            val spec = GenesisLessonRegistry.specById(id)
+            val role = spec?.role ?: if (isDirectional) GenesisEvidenceRole.DIRECTIONAL else GenesisEvidenceRole.QUALITY
+            val actualDirectional = role == GenesisEvidenceRole.DIRECTIONAL && isDirectional
             val s = clamp10(rawScore)
-            val st = if (isDirectional) stanceFromDirectional(s) else SignalDirection.NEUTRAL
-            lessons.add(GenesisLesson(id, domainId, domainNameFa, titleFa, isDirectional, s, st, metricText, explanationFa))
+            val st = if (actualDirectional) stanceFromDirectional(s) else SignalDirection.NEUTRAL
+            val evQual = if (contract.insufficientData) 0.45 else contract.integrityScore.coerceIn(0.3, 1.0)
+            lessons.add(
+                GenesisLesson(
+                    id = id,
+                    domainId = domainId,
+                    domainNameFa = domainNameFa,
+                    titleFa = spec?.nameFa ?: titleFa,
+                    isDirectional = actualDirectional,
+                    score0To10 = s,
+                    stance = st,
+                    metricText = metricText,
+                    explanationFa = explanationFa,
+                    role = role,
+                    evidenceQuality = evQual,
+                    conflictsWithFa = conflictsFa
+                )
+            )
         }
 
         // ================= DOMAIN 1: Microstructure & Candle Geometry (Lessons 1..8) =================
@@ -222,7 +249,7 @@ object Genesis64Engine {
         addL(50, d7, d7Fa, "سنتیمنت اخبار زنده", false, newsSentScore, "${news.items.size} خبر", "تحلیل بار خبری زنده از منابع خبری (سنجش جو بازار)")
         addL(51, d7, d7Fa, "سلامت و یکپارچگی OHLCV", false, clamp10(contract.integrityScore * 9.2), "Int=${(contract.integrityScore * 100).toInt()}%", "گیت سلامت داده: بدون تاثیر جهت‌دار روی خرید/فروش")
         addL(52, d7, d7Fa, "گپ‌های زمانی و کندل‌های گمشده", false, clamp10(9.0 - contract.missingBars * 0.8), "Gaps=${contract.missingBars}", "گیت پیوستگی سری زمانی کندل‌ها")
-        addL(53, d7, d7Fa, "جداسازی کندل بسته (Non-Repaint)", false, if (contract.closedBarsCount >= 100) 8.6 else 6.2, "Closed=${contract.closedBarsCount}", "گیت حذف کندل زنده باز برای جلوگیری از ریپینت سیگنال")
+        addL(53, d7, d7Fa, "جداسازی کندل بسته (Non-Repaint)", false, if (contract.insufficientData || contract.closedBarsCount < 30) 2.5 else if (contract.closedBarsCount >= 100) 8.6 else 6.4, "Closed=${contract.closedBarsCount}", "گیت حذف کندل زنده باز برای جلوگیری از ریپینت سیگنال")
         addL(54, d7, d7Fa, "پایداری منبع صرافی (Failover)", false, if (contract.monotonicOk) 8.5 else 4.0, contract.source, "گیت پایداری و یکنواختی صرافی ارائه‌دهنده")
         addL(55, d7, d7Fa, "ریسک رویدادهای ماکرو و خبری", false, if (news.highImpactEventRisk) 4.2 else 8.2, if (news.highImpactEventRisk) "HIGH RISK" else "CALM", "گیت هشدار اخبار پرریسک (SEC/FOMC/Hack)")
         addL(56, d7, d7Fa, "کیفیت پوشش منابع خبری", false, if (news.items.isNotEmpty()) 7.8 else 5.5, news.source, "گیت اعتبارسنجی منبع احساسات")
@@ -235,7 +262,12 @@ object Genesis64Engine {
             (if (tech.ema50 > tech.ema200) 0.35 else -0.35)
         addL(58, d8, d8Fa, "فیلتر هم‌راستایی روند کوتاه و بلند", true, 5.0 + stackAlign * 3.6, "Stack=${"%+.2f".format(stackAlign)}", "توافق پیوسته روند کوتاه‌مدت با ساختار کلان")
         addL(59, d8, d8Fa, "نسبت ساختار به نوسان (Signal/Noise)", true, 5.0 + tanh((price - tech.ema50) / (atr * 2.5)) * 3.6, "S/N", "قدرت سیگنال خالص در برابر نویز ATR")
-        addL(60, d8, d8Fa, "یادگیری کندل روز گذشته (Prev-Day)", true, 5.0 + tanh((last.close - prev.close) / atr) * 3.4, "PrevBar", "ارزیابی پیگیری یا بازگشت کندل بسته اخیر")
+        val l60Score = if (prevDaySummary.available) prevDaySummary.score0To10 else 5.0 + tanh((last.close - prev.close) / atr) * 3.4
+        val l60Metric = if (prevDaySummary.available) {
+            "D1:${prevDaySummary.direction.name} B=${(prevDaySummary.bodyToRangeRatio * 100).toInt()}%"
+        } else "PrevBar"
+        val l60Exp = if (prevDaySummary.available) prevDaySummary.summaryFa else "ارزیابی پیگیری یا بازگشت کندل بسته اخیر"
+        addL(60, d8, d8Fa, "یادگیری کندل روز گذشته (Prev-Day)", true, l60Score, l60Metric, l60Exp, prevDaySummary.conflictNoteFa)
         val rvolStrength = IndicatorMath.clamp((tech.rvol - 0.8) / 1.2, 0.0, 1.0)
         val candleDir = ((last.close - last.open) / last.range).coerceIn(-1.0, 1.0)
         addL(61, d8, d8Fa, "تایید فشار حجمی در جهت روند", true, 5.0 + candleDir * (0.8 + rvolStrength * 2.4), "RVOL=${"%.2f".format(tech.rvol)}x", "تایید شکست یا ریزش متناسب با حجم معاملات")
@@ -344,7 +376,16 @@ object Genesis64Engine {
         if (climaxOverextended) genStructFactor *= 0.76
 
         val directionalScore10 = clamp10(5.0 + rawEdge * genStructFactor)
-        val qualityGateScore10 = qualityLessons.map { it.score0To10 }.average()
+        val qualityOnlyLessons = lessons.filter { it.role == GenesisEvidenceRole.QUALITY }
+        val riskOnlyLessons = lessons.filter { it.role == GenesisEvidenceRole.RISK }
+        val contextOnlyLessons = lessons.filter { it.role == GenesisEvidenceRole.CONTEXTUAL }
+        val rawQualityGate10 = qualityLessons.map { it.score0To10 }.average()
+        val integrityCap10 = if (contract.insufficientData || contract.integrityScore < 0.65) {
+            clamp10(contract.integrityScore * 8.2)
+        } else 9.8
+        val qualityGateScore10 = min(rawQualityGate10, integrityCap10)
+        val riskScore10 = if (riskOnlyLessons.isNotEmpty()) riskOnlyLessons.map { it.score0To10 }.average() else qualityGateScore10
+        val contextScore10 = if (contextOnlyLessons.isNotEmpty()) contextOnlyLessons.map { it.score0To10 }.average() else 5.0
 
         val bullDomains = activeDirDomains.count { it.stance == SignalDirection.LONG }
         val bearDomains = activeDirDomains.count { it.stance == SignalDirection.SHORT }
@@ -356,6 +397,9 @@ object Genesis64Engine {
         if (news.highImpactEventRisk) riskVetoes.add("ریسک رویداد خبری پرنوسان شناسایی شد")
         if (tech.contradictionPenalty >= 0.18) riskVetoes.add("تضاد شدید میان موتورهای تکنیکال")
         if (tech.atrPct > 8.5) riskVetoes.add("نوسان بیش‌ازحد خطرناک (ATR=${"%.1f".format(tech.atrPct)}%)")
+        if (prevDaySummary.available && prevDaySummary.intradayConflict) {
+            riskVetoes.add(prevDaySummary.conflictNoteFa)
+        }
 
         val genCleanRegime = tech.priceAction.efficiencyRatio >= 0.32 &&
             tech.priceAction.choppinessIndex <= 49.0 &&
@@ -384,8 +428,9 @@ object Genesis64Engine {
         }
 
         val domainAgreement = max(bullDomains, bearDomains).toDouble() / max(1, activeDirDomains.size).toDouble()
+        val qualityBlend = if (qualityOnlyLessons.isNotEmpty()) qualityOnlyLessons.map { it.score0To10 }.average() else qualityGateScore10
         val confidence = IndicatorMath.clamp(
-            (domainAgreement * 55.0 + (qualityGateScore10 / 10.0) * 35.0 + abs(directionalScore10 - 5.0) * 5.0) - riskVetoes.size * 7.5,
+            (domainAgreement * 55.0 + (qualityBlend / 10.0) * 35.0 + abs(directionalScore10 - 5.0) * 5.0) - riskVetoes.size * 7.5,
             15.0,
             96.0
         )
@@ -401,7 +446,11 @@ object Genesis64Engine {
             lessons = lessons,
             bullDomains = bullDomains,
             bearDomains = bearDomains,
-            neutralDomains = neutralDomains
+            neutralDomains = neutralDomains,
+            previousDaySummary = prevDaySummary,
+            contextualScore0To10 = contextScore10,
+            riskScore0To10 = riskScore10,
+            registryCount = GenesisLessonRegistry.ALL_SPECS.size
         )
     }
 }

@@ -36,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +90,7 @@ import com.example.ui.theme.StormTextMuted
 import com.example.ui.theme.StormTextPrimary
 import com.example.ui.theme.StormTextSecondary
 import com.example.ui.theme.WarnAmber
+import com.example.ui.theme.WarnAmberGlow
 import com.example.ui.theme.withNeonGlow
 
 @Composable
@@ -314,6 +316,16 @@ fun DashboardScreen(
                             }
                             DirectionPill(a.consensus.direction, "درجه ${a.consensus.signalGrade}")
                         }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            NeonColorPill(
+                                text = "${a.contract.closedBarsCount} کندل بسته",
+                                color = if (a.contract.insufficientData) BearCrimsonGlow else BullEmeraldGlow
+                            )
+                            NeonColorPill(
+                                text = a.consensus.calibrationStatusFa,
+                                color = if (a.consensus.isProbabilityCalibrated) NeonCyan else WarnAmberGlow
+                            )
+                        }
                         Text(a.consensus.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -343,6 +355,7 @@ fun DashboardScreen(
                         color = AccentCyan,
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier
+                            .minimumInteractiveComponentSize()
                             .clickable { onGoToRadar() }
                             .padding(6.dp)
                     )

@@ -235,85 +235,117 @@ object TriBrainConsensusEngine {
             else -> "روند متعادل"
         }
 
-        // Collect honest vetoes
+        // Collect honest vetoes & machine-readable rejection codes
         val vetoes = mutableListOf<String>()
+        val rejCodes = mutableListOf<String>()
         vetoes.addAll(genesis.riskVetoReasonsFa)
+        if (genesis.riskVetoReasonsFa.isNotEmpty()) rejCodes.add("GENESIS_RISK_VETO")
 
         if (candidateDir == SignalDirection.NEUTRAL) {
             if (bullBrains > 0 && bearBrains > 0) {
                 vetoes.add("تضاد جهت بین سه مغز (خرید=$bullBrains | فروش=$bearBrains)")
+                rejCodes.add("BRAIN_DISAGREEMENT")
             } else if (bullBrains == 2 || bearBrains == 2) {
                 vetoes.add("عدم اجماع کامل هر سه مغز (برای ورود مطمئن هم‌سویی ۳ مغز لازم است)")
+                rejCodes.add("PARTIAL_BRAIN_CONSENSUS")
             } else {
                 vetoes.add("امتیاز اجماع سه‌مغز در ناحیه خنثی است (${"%.1f".format(rawScore100)}/100)")
+                rejCodes.add("INSUFFICIENT_EDGE")
             }
         }
         if (lowEfficiencyNoise) {
             vetoes.add("کارایی روند پایین است (ER=${"%.2f".format(tech.priceAction.efficiencyRatio)})؛ بازار در فاز نویز و زیگزاگ است")
+            rejCodes.add("LOW_EFFICIENCY_CHOP")
         }
         if (highChopTrap) {
             vetoes.add("شاخص آشفتگی بازار بالاست (CHOP=${"%.1f".format(tech.priceAction.choppinessIndex)})؛ ریسک رنج و استاپ‌هانت بالا")
+            rejCodes.add("HIGH_CHOPPINESS")
         }
         if (analogConflictTrap) {
             vetoes.add("الگوهای تاریخی مشابه این نماد (${tech.analog.matchedCount} مورد) سابقه برگشت در خلاف این جهت دارند")
+            rejCodes.add("HISTORICAL_ANALOG_CONFLICT")
         }
         if (macdOpposingTrap) {
             vetoes.add("شتاب درصدی PPO خلاف جهت سیگنال است؛ مومنتوم کوتاه‌مدت در حال چرخش است")
+            rejCodes.add("PPO_MOMENTUM_CONFLICT")
         }
         if (weakMomentumStallTrap) {
             vetoes.add("شتاب انبساط روند کافی نیست (RSI=${"%.1f".format(tech.rsi14)} / شتاب ۳کندلی ضعیف)؛ ریسک بازگشت به رنج")
+            rejCodes.add("WEAK_MOMENTUM")
         }
         if (chikouBlockedTrap) {
             vetoes.add("چیکو-اسپن ایچیموکو فضای باز ندارد (درگیر قیمت یا ابر تاریخی)؛ ورود ممنوع")
+            rejCodes.add("CHIKOU_BLOCKED")
         }
         if (tkMisalignedTrap) {
             vetoes.add("چیدمان تنکان و کیجون هم‌جهت نیست (عدم تکمیل الگوی سه‌گانه ایچیموکو)")
+            rejCodes.add("TK_MISALIGNED")
         }
         if (cmfConflictTrap) {
             vetoes.add("جریان پول هوشمند (CMF20=${"%+.2f".format(tech.cmf20)}) خلاف جهت معامله است؛ ریسک تله حجم")
+            rejCodes.add("CMF_MONEYFLOW_CONFLICT")
         }
         if (superTrendConflict) {
             vetoes.add("سیگنال در خلاف جهت روند SuperTrend است؛ ورود پرریسک مسدود شد")
+            rejCodes.add("SUPERTREND_CONFLICT")
         }
         if (kijunHoverTrap) {
             vetoes.add("قیمت هنوز از خط تعادل کیجون-سن فاصله مطمئن نگرفته است؛ منتظر خروج بمانید")
+            rejCodes.add("KIJUN_MAGNET_TRAP")
         }
         if (candleRejectionTrap) {
             vetoes.add("کندل بسته اخیر با ریجکت خلاف جهت بسته شد؛ منتظر تایید بدنه کندل بعدی بمانید")
+            rejCodes.add("CANDLE_REJECTION")
         }
         if (midRangeNoEdgeTrap) {
             vetoes.add("قیمت در میانه رنج و دور از لبه شکست ساختاری قرار دارد؛ ریسک برگشت بالا")
+            rejCodes.add("MID_RANGE_NO_EDGE")
         }
         if (climaxOverextended) {
             vetoes.add("اشباع شدید حرکتی (فاصله زیاد از EMA20/کیجون)؛ منتظر پولبک بمانید")
+            rejCodes.add("LATE_ENTRY_EXHAUSTION")
         }
         if (deadVolumeTrap) {
             vetoes.add("حجم معاملات بسیار ضعیف است (RVOL=${"%.2f".format(tech.rvol)}x)؛ ریسک تله نقدینگی بالا")
+            rejCodes.add("LIQUIDITY_TRAP_LOW_RVOL")
         }
         if (deadChop) {
             vetoes.add("قدرت روند ضعیف است (ADX=${"%.1f".format(tech.adx14)} < 22)؛ ریسک فیک‌اوت و رنج بالا")
+            rejCodes.add("LOW_ADX_CHOP")
         }
         if (kumoDeadChop) {
             vetoes.add("قیمت داخل ابر کومو (ناحیه تردید) است؛ تا خروج از ابر صبر کنید")
+            rejCodes.add("INSIDE_KUMO_CLOUD")
         }
         if (opposingFakeout) {
             vetoes.add(tech.priceAction.fakeoutWarningFa)
+            rejCodes.add("LIQUIDITY_SWEEP_FAKEOUT")
         }
         if (severeMacroRiskOff) {
             vetoes.add("نبض کل بازار در وضعیت ریسک‌گریز شدید است (${marketTrend?.score0To100?.toInt()}/100)؛ ریسک خرید بالا")
+            rejCodes.add("MACRO_RISK_OFF")
         }
         if (strictHtfConflict) {
             vetoes.add("تضاد مستقیم با روند واقعی تایم‌فریم‌های بالاتر (4h / 1d / 1w)")
+            rejCodes.add("MTF_HTF_CONFLICT")
         } else if (htfNoTideConfirmation) {
             vetoes.add("عدم تایید روند تایم‌فریم بالاتر (${macroHtf?.timeframe ?: "HTF"} خنثی/رنج است؛ ورود خلاف قانون سه‌صفحه‌ای)")
+            rejCodes.add("MTF_NO_TIDE")
         } else if (candidateDir != SignalDirection.NEUTRAL && mtfOppositeCount >= 2 && mtfAlignedCount < 2) {
             vetoes.add("عدم تایید کافی در تایم‌فریم‌های چندگانه (MTF)")
+            rejCodes.add("MTF_DIVERGENCE")
         }
-        if (genesis.qualityGateScore0To10 < 4.8) {
+        val weakDataQualityVeto = genesis.riskVetoReasonsFa.any { it.contains("کیفیت داده OHLCV پایین") }
+        if (weakDataQualityVeto) {
+            rejCodes.add("WEAK_DATA_QUALITY")
+        }
+        if (genesis.qualityGateScore0To10 < 5.0) {
             vetoes.add("گیت کیفیت و سلامت جنسیس زیر حد مجاز است (${"%.1f".format(genesis.qualityGateScore0To10)}/10)")
+            rejCodes.add("GENESIS_QUALITY_GATE")
         }
         if (news.highImpactEventRisk && candidateDir != SignalDirection.NEUTRAL && abs(rawScore100 - 50.0) < 20.0) {
             vetoes.add("ریسک خبر پرنوسان؛ برای ورود نیاز به اجماع قوی‌تر است")
+            rejCodes.add("NEWS_EVENT_RISK")
         }
 
         // Estimate realistic win probability from calibrated inputs (bounded 0.32..0.82)
@@ -337,10 +369,12 @@ object TriBrainConsensusEngine {
             0.82
         )
 
-        // Build provisional TradePlan for the candidate side to verify Expected Value (EV > 0)
-        val provisionalPlan = TechnicalBrainEngine.buildStructuralTradePlan(candidateDir, tech, winProbEst)
+        val isProbCalibrated = historical.isProbabilityCalibrated
+        val rawProvisionalPlan = TechnicalBrainEngine.buildStructuralTradePlan(candidateDir, tech, winProbEst)
+        val provisionalPlan = rawProvisionalPlan.copy(isProbabilityCalibrated = isProbCalibrated)
         if (candidateDir != SignalDirection.NEUTRAL && provisionalPlan.evNetPct <= 0.05) {
             vetoes.add("ارزش انتظاری خالص پس از کارمزد منفی/ناچیز است (EV=${"%+.2f".format(provisionalPlan.evNetPct)}%)")
+            rejCodes.add("NEGATIVE_EV")
         }
 
         val hasHardVeto = strictHtfConflict ||
@@ -362,7 +396,8 @@ object TriBrainConsensusEngine {
             deadChop ||
             kumoDeadChop ||
             opposingFakeout ||
-            genesis.qualityGateScore0To10 < 4.8 ||
+            weakDataQualityVeto ||
+            genesis.qualityGateScore0To10 < 5.0 ||
             (candidateDir != SignalDirection.NEUTRAL && provisionalPlan.evNetPct <= 0.05) ||
             (mtfOppositeCount >= 2 && mtfAlignedCount < 2) ||
             genesis.riskVetoReasonsFa.size >= 2
@@ -370,8 +405,8 @@ object TriBrainConsensusEngine {
         val finalDirection = if (candidateDir != SignalDirection.NEUTRAL && !hasHardVeto) candidateDir else SignalDirection.NEUTRAL
         val finalPlan = if (finalDirection == candidateDir) provisionalPlan
         else TechnicalBrainEngine.buildStructuralTradePlan(SignalDirection.NEUTRAL, tech, winProbEst)
+            .copy(isProbabilityCalibrated = isProbCalibrated)
 
-        // Calibrated Confidence (no fake inflation!)
         val avgBrainConf = (tech.confidence * W_TECH) + (genesis.confidence * W_GENESIS) + (historical.confidence * W_HIST)
         val confidence = IndicatorMath.clamp(
             avgBrainConf * (0.72 + 0.28 * mtfAgreementRatio) +
@@ -413,6 +448,12 @@ object TriBrainConsensusEngine {
             SignalVerdict.WAIT -> vetoes.firstOrNull() ?: "شرایط ورود پرریسک یا خنثی است؛ بهترین اقدام در حال حاضر صبر است."
         }
 
+        val calStatusFa = if (isProbCalibrated) {
+            "احتمال کالیبره‌شده (OOS Platt + Validation)"
+        } else {
+            "تخمین تحلیلی اولیه (کالیبراسیون OOS کامل هنوز اعمال نشده)"
+        }
+
         val consensus = UnifiedConsensus(
             verdict = verdict,
             direction = finalDirection,
@@ -425,7 +466,10 @@ object TriBrainConsensusEngine {
             mtfAgreementRatio = mtfAgreementRatio,
             vetoReasonsFa = vetoes,
             summaryFa = summaryFa,
-            marketRegimeFa = marketRegimeFa
+            marketRegimeFa = marketRegimeFa,
+            isProbabilityCalibrated = isProbCalibrated,
+            calibrationStatusFa = calStatusFa,
+            rejectionCodes = rejCodes.distinct()
         )
         return consensus to finalPlan
     }

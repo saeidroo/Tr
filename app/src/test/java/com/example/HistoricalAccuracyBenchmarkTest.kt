@@ -12,6 +12,7 @@ import com.example.domain.model.SignalDirection
 import com.example.domain.model.SignalVerdict
 import com.example.domain.model.TimeframeAlignment
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import java.net.HttpURLConnection
 import java.net.URL
@@ -450,7 +451,8 @@ class HistoricalAccuracyBenchmarkTest {
             "ADA-USDT", "DOGE-USDT", "AVAX-USDT", "LINK-USDT", "SUI-USDT",
             "TON-USDT", "DOT-USDT", "LTC-USDT", "UNI-USDT", "ATOM-USDT", "NEAR-USDT"
         )
-        val btcLive4h = tryFetchOkxHistorical("BTC-USDT", "4H", 300)
+        val runLive = System.getProperty("runLiveBenchmarks")?.toBoolean() ?: false
+        val btcLive4h = if (runLive) tryFetchOkxHistorical("BTC-USDT", "4H", 300) else emptyList()
         var liveFetched = 0
         if (btcLive4h.size >= 160) {
             for (sym in liveCoins) {
@@ -563,6 +565,8 @@ class HistoricalAccuracyBenchmarkTest {
 
     @Test
     fun benchmarkMultiYearHistoricalCharts() {
+        val runLive = System.getProperty("runLiveBenchmarks")?.toBoolean() ?: false
+        Assume.assumeTrue("Skipping live OKX multi-year benchmark in offline suite (pass -DrunLiveBenchmarks=true to enable)", runLive)
         val targetCoins = listOf("BTC-USDT", "CORE-USDT", "ICP-USDT", "NEAR-USDT", "ATOM-USDT", "ORDI-USDT")
         val btcDaily = tryFetchOkxMultiYear("BTC-USDT", "1D", maxPages = 14)
         if (btcDaily.size < 200) {

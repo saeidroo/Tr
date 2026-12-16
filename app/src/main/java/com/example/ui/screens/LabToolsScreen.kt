@@ -101,6 +101,7 @@ fun LabToolsScreen(
     onDailySelfLearn: () -> Unit,
     onImportHistoryText: (rawText: String, fileName: String) -> Unit,
     onResetModels: () -> Unit,
+    onRollbackHistorical: () -> Unit = {},
     onClearHistory: () -> Unit,
     onBuildAuditJson: () -> String,
     onOpenSymbol: (String) -> Unit
@@ -186,6 +187,16 @@ fun LabToolsScreen(
                                 MetricBadge("PF شورت", "${"%.2f".format(h.metrics.oosShortProfitFactor)}", if (h.metrics.oosShortProfitFactor >= 1.1) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
                                 MetricBadge("بایاس (L/S)", "${"%+.2f".format(h.longWeights.bias)} / ${"%+.2f".format(h.shortWeights.bias)}", AccentCyan, Modifier.weight(1f))
                             }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                MetricBadge("Brier / ECE", "${"%.3f".format(h.metrics.brierScore)} / ${"%.3f".format(h.metrics.calibrationErrorEce)}", if (h.metrics.brierScore <= 0.25) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
+                                MetricBadge("امید / افت", "${"%+.2f".format(h.metrics.oosNetExpectancyPct)}% / -${"%.1f".format(h.metrics.oosMaxDrawdownPct)}%", if (h.metrics.oosNetExpectancyPct >= 0.0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                                MetricBadge("بازه 95% CI", "${"%.0f".format(h.metrics.winRateCiLowerPct)}-${"%.0f".format(h.metrics.winRateCiUpperPct)}%", AccentCyan, Modifier.weight(1f))
+                            }
+                            Text(
+                                text = "تفکیک زمانی: Train=${h.metrics.trainSamples} · Val=${h.metrics.validationSamples} · Test=${h.metrics.testSamples} · ${if (h.isChampion) "Champion فعال" else "Challenger"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StormTextSecondary
+                            )
 
                             Button(
                                 onClick = onTrainHistoricalLive,
@@ -223,6 +234,20 @@ fun LabToolsScreen(
                                     Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = WarnAmber, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("کالیبراسیون پایه", color = StormTextPrimary, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+
+                            if (state.canRollbackHistorical) {
+                                OutlinedButton(
+                                    onClick = onRollbackHistorical,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("rollback_historical_button"),
+                                    border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.65f))
+                                ) {
+                                    Icon(Icons.Rounded.RestartAlt, contentDescription = null, tint = WarnAmberGlow, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("بازگشت به مدل Champion قبلی (Rollback)", color = WarnAmberGlow, style = MaterialTheme.typography.labelMedium)
                                 }
                             }
                         }
@@ -305,7 +330,7 @@ fun LabToolsScreen(
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 MetricBadge("دقت پامپ OOS", "${(rm.metrics.oosPumpPrecision * 100).toInt()}%", BullEmeraldGlow, Modifier.weight(1f))
                                 MetricBadge("دقت دامپ OOS", "${(rm.metrics.oosDumpPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
-                                MetricBadge("PF پامپ/دامپ", "${"%.2f".format(rm.metrics.oosPumpProfitFactor)}/${"%.2f".format(rm.metrics.oosDumpProfitFactor)}", AccentCyan, Modifier.weight(1f))
+                                MetricBadge("Brier / ECE", "${"%.3f".format(rm.metrics.brierScore)} / ${"%.3f".format(rm.metrics.calibrationErrorEce)}", AccentCyan, Modifier.weight(1f))
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
@@ -428,16 +453,15 @@ fun LabToolsScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = StormTextSecondary
                                     )
-                                    if (ep.targetPrice > 0.0 || ep.peakReturnPct != null) {
-                                        Text(
-                                            buildString {
-                                                if (ep.targetPrice > 0.0) append("TP ${pFmt(ep.targetPrice)} / SL ${pFmt(ep.stopPrice)} ")
-                                                ep.peakReturnPct?.let { append("· سقف ${"%+.1f".format(it)}%") }
-                                            },
-                                            style = MonoNumberStyle.copy(fontSize = 10.5.sp),
-                                            color = StormTextMuted
-                                        )
-                                    }
+                                    Text(
+                                        buildString {
+                                            if (ep.targetPrice > 0.0) append("TP ${pFmt(ep.targetPrice)} / SL ${pFmt(ep.stopPrice)} ")
+                                            append("· MFE ${"%+.1f".format(ep.mfePct)}% / MAE ${"%+.1f".format(ep.maePct)}%")
+                                            if (ep.resolutionReason.isNotBlank()) append(" · ${ep.resolutionReason}")
+                                        },
+                                        style = MonoNumberStyle.copy(fontSize = 10.5.sp),
+                                        color = StormTextMuted
+                                    )
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     Text(ep.outcome, style = MonoNumberStyle, color = outCol)

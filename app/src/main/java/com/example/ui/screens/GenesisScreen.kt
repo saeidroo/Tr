@@ -124,10 +124,15 @@ fun GenesisScreen(
                         DirectionPill(g.direction)
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricBadge("نمره جهت‌دار", "${"%.1f".format(g.directionalScore0To10)}/10", directionColor(g.direction), Modifier.weight(1f))
-                        MetricBadge("گیت کیفیت/ریسک", "${"%.1f".format(g.qualityGateScore0To10)}/10", AccentCyan, Modifier.weight(1f))
-                        MetricBadge("دامنه‌ها (B/S)", "${g.bullDomains} / ${g.bearDomains}", StormTextPrimary, Modifier.weight(1f))
+                        MetricBadge("جهت‌دار", "${"%.1f".format(g.directionalScore0To10)}/10", directionColor(g.direction), Modifier.weight(1f))
+                        MetricBadge("گیت کیفیت", "${"%.1f".format(g.qualityGateScore0To10)}/10", AccentCyan, Modifier.weight(1f))
+                        MetricBadge("ریسک/زمینه", "${"%.1f".format(g.riskScore0To10)} / ${"%.1f".format(g.contextualScore0To10)}", StormTextPrimary, Modifier.weight(1f))
                     }
+                    Text(
+                        text = "رجیستری ممیزی: ${g.registryCount}/۶۴ درس فعال · دامنه‌ها: ${g.bullDomains} صعودی / ${g.bearDomains} نزولی",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StormTextSecondary
+                    )
                     if (g.riskVetoReasonsFa.isNotEmpty()) {
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -139,6 +144,60 @@ fun GenesisScreen(
                                 g.riskVetoReasonsFa.forEach { veto ->
                                     Text("• $veto", style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Previous-Day Completed Daily Candle Intelligence (Zero Look-Ahead)
+        g.previousDaySummary?.let { pday ->
+            item {
+                val pCol = if (pday.available) directionColor(pday.direction) else WarnAmber
+                SectionHeader(
+                    title = "هوش کندل کامل روزانه قبلی (درس ۶۰)",
+                    subtitle = "تحلیل صرفاً بر اساس آخرین کندل بسته‌شده 1D بدون کندل ناقص جاری"
+                )
+                Spacer(Modifier.height(4.dp))
+                StormCard(
+                    borderColor = pCol.copy(alpha = 0.48f),
+                    modifier = Modifier.testTag("genesis_previous_day_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = pday.summaryFa,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = StormTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (pday.available) {
+                                DirectionPill(pday.direction, "${"%.1f".format(pday.score0To10)}/10")
+                            }
+                        }
+                        if (pday.available) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                MetricBadge("بدنه/رنج", "${(pday.bodyToRangeRatio * 100).toInt()}%", AccentCyan, Modifier.weight(1f))
+                                MetricBadge("مکان بسته", "${(pday.closeLocation0To1 * 100).toInt()}%", pCol, Modifier.weight(1f))
+                                MetricBadge("حجم نسبی", "${"%.2f".format(pday.volumeExpansionRatio)}x", NeonCyan, Modifier.weight(1f))
+                                MetricBadge("نوسان روز", "${"%.1f".format(pday.dailyVolatilityPct)}%", NeonGold, Modifier.weight(1f))
+                            }
+                            Text(
+                                text = "توالی چندروزه: ${pday.multiDaySequenceFa} · شباهت تاریخی: ${pday.historicalSimilarityFa}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StormTextSecondary
+                            )
+                            if (pday.intradayConflict && pday.conflictNoteFa.isNotBlank()) {
+                                Text(
+                                    text = "تضاد روزانه/میان‌روزی: ${pday.conflictNoteFa}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WarnAmberGlow
+                                )
                             }
                         }
                     }
@@ -241,13 +300,20 @@ private fun GenesisLessonCard(lesson: GenesisLesson) {
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = if (lesson.isDirectional) "جهت‌دار · ${lesson.domainNameFa}" else "گیت کیفیت/ریسک (غیرجهت‌دار)",
+                    text = "${lesson.role.labelFa} · ${lesson.domainNameFa}",
                     style = MaterialTheme.typography.labelSmall,
                     color = if (lesson.isDirectional) StormTextSecondary else NeonPurple
                 )
                 Text(lesson.metricText, style = MonoNumberStyle.copy(fontSize = 11.sp), color = StormTextPrimary)
             }
             Text(lesson.explanationFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+            if (lesson.conflictsWithFa.isNotBlank()) {
+                Text(
+                    text = "تعارض: ${lesson.conflictsWithFa}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = WarnAmberGlow
+                )
+            }
         }
     }
 }

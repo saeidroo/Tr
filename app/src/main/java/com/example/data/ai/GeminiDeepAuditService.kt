@@ -5,6 +5,7 @@ import com.example.domain.engine.TechnicalBrainEngine
 import com.example.domain.model.MarketTrendPulse
 import com.example.domain.model.UnifiedAnalysisResult
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -21,10 +22,12 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.net.UnknownHostException
 
 private const val TAG = "GeminiDeepAudit"
-private const val PRIMARY_TIMEOUT_MS = 45_000L
-private const val FALLBACK_TIMEOUT_MS = 25_000L
+private const val PRIMARY_TIMEOUT_MS = 25_000L
+private const val FALLBACK_TIMEOUT_MS = 35_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -50,10 +53,37 @@ sealed interface DeepAuditUiState {
 
 /**
  * Gemini Deep Institutional Signal Auditor powered by Firebase AI Logic (no API key).
- * Uses gemini-4-hydrogen with ThinkingLevel.HIGH (and NO maxOutputTokens) for complex multi-brain
- * market auditing, paired with automatic transient failover to gemini-3.5-flash-lite.
+ * Uses gemini-4-hydrogen with ThinkingLevel.LOW (25s budget) paired with automatic
+ * failover to gemini-3.5-flash-lite (35s budget, total <= 60s).
  */
 class GeminiDeepAuditService {
+
+    companion object {
+        internal fun classifyErrorFa(e: Throwable): String {
+            if (e is TimeoutCancellationException || e is RequestTimeoutException) {
+                return "زمان پاسخگویی سرویس هوش مصنوعی به پایان رسید (Timeout). لطفاً اتصال شبکه را بررسی کرده و دوباره تلاش کنید."
+            }
+            if (e is QuotaExceededException) {
+                return "سهمیه موقت سرویس Gemini پر شده است (HTTP 429). لطفاً چند لحظه دیگر مجدداً تلاش کنید."
+            }
+            if (e is UnknownHostException || e is IOException) {
+                return "خطای شبکه: دسترسی به سرور Firebase / Gemini برقرار نشد. اینترنت خود را بررسی کنید."
+            }
+            val msg = e.message.orEmpty().lowercase()
+            return when {
+                "firebaseapp" in msg || "not initialized" in msg || "api key" in msg && "firebase" in msg ->
+                    "پیکربندی Firebase یا App ID در پروژه کامل نیست. وضعیت Firebase و Google Services را بررسی کنید."
+                "app check" in msg || "403" in msg ->
+                    "خطای احراز اصالت App Check (HTTP 403): توکن امنیتی دستگاه توسط سرور تایید نشد."
+                "404" in msg || "not found" in msg && "model" in msg ->
+                    "مدل هوش مصنوعی انتخاب‌شده در این منطقه یا نسخه در دسترس نیست (HTTP 404)."
+                "429" in msg || "quota" in msg || "resource_exhausted" in msg ->
+                    "محدودیت نرخ درخواست یا سهمیه Gemini فعال شد (HTTP 429). کمی صبر کرده و دوباره امتحان کنید."
+                else -> e.localizedMessage?.takeIf { it.isNotBlank() }
+                    ?: "خطای غیرمنتظره در ممیزی هوش مصنوعی."
+            }
+        }
+    }
 
     private val systemPrompt = content {
         text(
@@ -62,31 +92,33 @@ class GeminiDeepAuditService {
             وظیفه شما ممیزی عمیق و بی‌طرفانه سیگنال سه‌مغز (Technical 16-Engine + Storm Genesis 64 + Historical Brain) است.
             قوانین سخت‌گیرانه:
             1. به زبان فارسی روان، دقیق، حرفه‌ای و ساختاریافته پاسخ دهید.
-            2. هرگز توصیه به معامله خودکار یا اتوپایلوت نکنید (برنامه صرفاً تحلیلی است).
-            3. اگر تضاد بین تایم‌فریم‌ها، گیت کیفیت جنسیس، یا ریسک خبری وجود دارد، بی‌پرده آن را برجسته کنید و هشدار دهید.
-            4. خروجی را در ۴ بخش کوتاه و شفاف بدهید:
-               - جمع‌بندی نهادی و اعتبار سیگنال
-               - نقاط قوت همگرایی سه‌مغز و تایم‌فریم‌ها
-               - ریسک‌های پنهان، تله نقدینگی و سناریوی ابطال
-               - برنامه مدیریت ریسک پیشنهادی (بدون وعده سود قطعی)
+            2. هرگز توصیه به معامله خودکار یا اتوپایلوت نکنید (برنامه صرفاً تحلیلی است) و وعده سود قطعی ندهید.
+            3. اگر هر داده‌ای «ناموجود» یا غیرکالیبره است، صریحاً به آن اشاره کنید و هرگز عدد یا واقعیت جدیدی نسازید.
+            4. خروجی را دقیقاً در ۸ محور کوتاه و شفاف سازمان‌دهی کنید:
+               1) اعتبار داده‌ها و وضعیت کندل‌های بسته (Data Contract)
+               2) جمع‌بندی و توافق یا واگرایی سه‌مغز
+               3) تضاد تایم‌فریم‌ها و کندل روز قبل (Previous-Day Intelligence)
+               4) رژیم بازار و نبض کلی (Regime & Breadth)
+               5) ریسک‌های پنهان، نوسان غیرعادی و تله نقدینگی
+               6) کیفیت ورود و دیرهنگام بودن یا نبودن (Entry Timing & Calibration Status)
+               7) شرایط ابطال دقیق سناریو (Invalidation)
+               8) برنامه مدیریت ریسک، R:R و ارزش انتظاری
             """.trimIndent()
         )
     }
 
-    // Primary Deep Thinking model: gemini-4-hydrogen + ThinkingLevel.HIGH + NO maxOutputTokens
     private val primaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
             systemInstruction = systemPrompt,
             generationConfig = generationConfig {
                 thinkingConfig = thinkingConfig {
-                    thinkingLevel = ThinkingLevel.HIGH
+                    thinkingLevel = ThinkingLevel.LOW
                 }
             }
         )
     }
 
-    // Automatic failover for transient timeouts / 429 / 503 overload
     private val fallbackModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-3.5-flash-lite",
@@ -117,14 +149,23 @@ class GeminiDeepAuditService {
         marketTrend: MarketTrendPulse? = null
     ): Flow<DeepAuditUiState> = flow {
         emit(DeepAuditUiState.Loading)
+        if (runCatching { FirebaseApp.getInstance() }.isFailure) {
+            emit(DeepAuditUiState.Error("Firebase در این بیلد مقداردهی اولیه نشده است؛ ممیزی هوش مصنوعی در دسترس نیست."))
+            return@flow
+        }
         val prompt = buildAuditPrompt(analysis, marketTrend)
 
         try {
-            val text = streamFromModel(primaryModel, "gemini-4-hydrogen (High Thinking)", PRIMARY_TIMEOUT_MS, prompt) { partial ->
-                emit(DeepAuditUiState.Streaming(partial, "gemini-4-hydrogen (High Thinking)"))
+            val text = streamFromModel(
+                primaryModel,
+                "gemini-4-hydrogen (Low Thinking)",
+                PRIMARY_TIMEOUT_MS,
+                prompt
+            ) { partial ->
+                emit(DeepAuditUiState.Streaming(partial, "gemini-4-hydrogen (Low Thinking)"))
             }
             if (text.isNotBlank()) {
-                emit(DeepAuditUiState.Success(text, "gemini-4-hydrogen (High Thinking)"))
+                emit(DeepAuditUiState.Success(text, "gemini-4-hydrogen (Low Thinking)"))
             } else {
                 emit(DeepAuditUiState.Error("مدل پاسخی برنگرداند. لطفاً دوباره تلاش کنید."))
             }
@@ -140,7 +181,7 @@ class GeminiDeepAuditService {
                 runFallback(prompt) { emit(it) }
             } else {
                 Log.e(TAG, "Gemini Deep Audit failed", e)
-                emit(DeepAuditUiState.Error(e.localizedMessage ?: "خطا در اجرای ممیزی هوش مصنوعی."))
+                emit(DeepAuditUiState.Error(classifyErrorFa(e)))
             }
         }
     }
@@ -151,7 +192,12 @@ class GeminiDeepAuditService {
     ) {
         try {
             emitter(DeepAuditUiState.Loading)
-            val text = streamFromModel(fallbackModel, "gemini-3.5-flash-lite (Failover)", FALLBACK_TIMEOUT_MS, prompt) { partial ->
+            val text = streamFromModel(
+                fallbackModel,
+                "gemini-3.5-flash-lite (Failover)",
+                FALLBACK_TIMEOUT_MS,
+                prompt
+            ) { partial ->
                 emitter(DeepAuditUiState.Streaming(partial, "gemini-3.5-flash-lite (Failover)"))
             }
             if (text.isNotBlank()) {
@@ -159,14 +205,11 @@ class GeminiDeepAuditService {
             } else {
                 emitter(DeepAuditUiState.Error("مدل پشتیبان پاسخی برنگرداند."))
             }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Fallback model timed out", e)
-            emitter(DeepAuditUiState.Error("زمان پاسخگویی هوش مصنوعی به پایان رسید. لطفاً دوباره تلاش کنید."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Fallback Gemini call failed", e)
-            emitter(DeepAuditUiState.Error(e.localizedMessage ?: "خطا در اتصال به هوش مصنوعی."))
+            emitter(DeepAuditUiState.Error(classifyErrorFa(e)))
         }
     }
 
@@ -189,45 +232,49 @@ class GeminiDeepAuditService {
         sb.toString()
     }
 
-    private fun buildAuditPrompt(
+    internal fun buildAuditPrompt(
         a: UnifiedAnalysisResult,
         marketTrend: MarketTrendPulse? = null
     ): String {
         val pFmt = { p: Double -> TechnicalBrainEngine.formatSmartPrice(p) }
-        val mtfSummary = a.mtfAlignments.joinToString(" | ") {
-            "${it.timeframe}: ${it.direction.name} (RSI=${"%.1f".format(it.rsi)}, ADX=${"%.1f".format(it.adx)})"
+        val mtfSummary = if (a.mtfAlignments.isEmpty()) "ناموجود" else a.mtfAlignments.joinToString(" | ") {
+            "${it.timeframe}: ${it.direction.name} (RSI=${"%.1f".format(it.rsi)}, ADX=${"%.1f".format(it.adx)}, موجود=${it.available})"
         }
         val pillarsSummary = if (a.technical.pillarScores.isNotEmpty()) {
             a.technical.pillarScores.entries.joinToString(" | ") { (k, v) -> "$k=${"%.1f".format(v)}/10" }
         } else "ناموجود"
         val marketTrendSummary = marketTrend?.takeIf { it.totalCoinsEvaluated > 0 }?.let { mt ->
             "${mt.regimeLabelFa} (${"%.0f".format(mt.score0To100)}/100 | سبز ${mt.advancingPct.toInt()}% | میانه ۲۴h ${"%+.1f".format(mt.medianChange24hPct)}% | برتری آلت ${mt.altOutperformPct.toInt()}%)"
-        } ?: "در دسترس نیست"
+        } ?: "ناموجود"
         val vetoes = if (a.consensus.vetoReasonsFa.isEmpty()) "بدون وتو"
         else a.consensus.vetoReasonsFa.joinToString(" ; ")
-        val topNews = a.news.items.take(3).joinToString(" | ") { it.title }.ifBlank { "بدون خبر مهم" }
+        val topNews = a.news.items.take(3).joinToString(" | ") { it.title }.ifBlank { "ناموجود" }
         val ichi = a.technical.ichimoku
         val pa = a.technical.priceAction
         val forecastSummary = a.forecast?.let { f ->
-            "درجه ${f.forecastGrade} | صعود=${f.bullProbPct}% رنج=${f.sidewaysProbPct}% نزول=${f.bearProbPct}% | انرژی شکست=${f.breakoutEnergyPct}% | ریسک برگشت=${f.reversalRiskPct}% | مگنت بالا=${pFmt(f.upperMagnetPrice)} (${f.upperMagnetLabelFa}) | مگنت پایین=${pFmt(f.lowerMagnetPrice)} (${f.lowerMagnetLabelFa}) | آنالوگ k-NN: ${f.analog.summaryFa}"
-        } ?: "در دسترس نیست"
+            "درجه ${f.forecastGrade} | صعود=${f.bullProbPct}% رنج=${f.sidewaysProbPct}% نزول=${f.bearProbPct}% | انرژی شکست=${f.breakoutEnergyPct}% | ریسک برگشت=${f.reversalRiskPct}% | مگنت بالا=${pFmt(f.upperMagnetPrice)} (${f.upperMagnetLabelFa}) | مگنت پایین=${pFmt(f.lowerMagnetPrice)} (${f.lowerMagnetLabelFa})"
+        } ?: "ناموجود"
+        val prevDay = a.genesis.previousDaySummary?.let { pd ->
+            if (!pd.available) "ناموجود"
+            else "جهت=${pd.direction.name} | بدنه/رنج=${"%.2f".format(pd.bodyToRangeRatio)} | فتیله بالا=${"%.2f".format(pd.upperWickRatio)} پایین=${"%.2f".format(pd.lowerWickRatio)} | حجم=${"%.2f".format(pd.volumeExpansionRatio)}x | تضاد درون‌روزی=${pd.intradayConflict} | ${pd.summaryFa}"
+        } ?: "ناموجود"
+        val spreadNote = a.contract.crossExchangeSpreadPct?.let { "${"%.2f".format(it)}%" } ?: "ناموجود"
 
         return """
-            گزارش کمی لحظه‌ای برای ممیزی عمیق:
-            - نماد: ${a.canonicalSymbol} | تایم‌فریم: ${a.interval} | منبع: ${a.source} | قیمت فعلی: ${pFmt(a.price)} (${"%+.2f".format(a.change24hPct)}% در ۲۴ ساعت)
-            - نبض و روند کل بازار کریپتو: $marketTrendSummary
-            - کیفیت داده OHLCV: سلامت ${(a.contract.integrityScore * 100).toInt()}% | کندل بسته: ${a.contract.closedBarsCount} | کندل گمشده: ${a.contract.missingBars}
-            - اجماع نهایی سه‌مغز: ${a.consensus.verdict.labelFa} | امتیاز ${"%.1f".format(a.consensus.unifiedScore0To100)}/100 | اطمینان ${"%.1f".format(a.consensus.confidence0To100)}% | درجه ${a.consensus.signalGrade}
-            - پیش‌بینی استادانه کربن: $forecastSummary
-            - وتوها و هشدارهای ریسک: $vetoes
-            - مغز ۱ (تکنیکال ۱۶ موتوره): جهت ${a.technical.direction.name} | امتیاز ${"%.1f".format(a.technical.score0To10)}/10 | ۵ ستون ($pillarsSummary) | خرید=${a.technical.bullCount} فروش=${a.technical.bearCount} | ساختار=${a.technical.bosChochFa} | وایکوف=${a.technical.wyckoffPhaseFa} | RSI=${"%.1f".format(a.technical.rsi14)} | ADX=${"%.1f".format(a.technical.adx14)} | ATR%=${"%.2f".format(a.technical.atrPct)}% | RVOL=${"%.2f".format(a.technical.rvol)}x | Squeeze=${a.technical.squeezeOn || a.technical.squeezeRelease}
-            - ایچیموکو ۸ فاکتوره (${"%.1f".format(ichi.score0To10)}/10): ${ichi.summaryFa} | ${ichi.kumoTwistFa} | تنکان=${pFmt(ichi.tenkan)} کیجون=${pFmt(ichi.kijun)} (فاصله ${"%+.2f".format(ichi.kijunDistAtr)} ATR)
-            - پرایس‌اکشن خالص (${"%.1f".format(pa.score0To10)}/10): ${pa.summaryFa} | S/R Flip=${pa.srFlipZoneFa} | CHOP=${"%.1f".format(pa.choppinessIndex)} ER=${"%.2f".format(pa.efficiencyRatio)} ${if (pa.fakeoutWarningFa.isNotBlank()) "| ${pa.fakeoutWarningFa}" else ""}
-            - مغز ۲ (جنسیس ۶۴ درس): جهت ${a.genesis.direction.name} | امتیاز جهت‌دار ${"%.1f".format(a.genesis.directionalScore0To10)}/10 | گیت کیفیت/ریسک ${"%.1f".format(a.genesis.qualityGateScore0To10)}/10 | دامنه‌های صعودی=${a.genesis.bullDomains} نزولی=${a.genesis.bearDomains}
-            - مغز ۳ (حافظه تاریخی): جهت ${a.historical.direction.name} | شانس لانگ ${(a.historical.longProb * 100).toInt()}% | شانس شورت ${(a.historical.shortProb * 100).toInt()}% | ${a.historical.regimeSummaryFa} | محرک‌ها: ${a.historical.topDriversFa.joinToString(", ")}
+            گزارش کمی لحظه‌ای برای ممیزی عمیق ۸ محوره:
+            - نماد: ${a.canonicalSymbol} | تایم‌فریم: ${a.interval} | منبع: ${a.source} | قیمت فعلی: ${pFmt(a.price)} (${"%+.2f".format(a.change24hPct)}% در ۲۴h)
+            - کیفیت و سلامت داده (Data Contract): امتیاز ${(a.contract.integrityScore * 100).toInt()}% | کندل بسته: ${a.contract.closedBarsCount} | کندل باز حذف‌شده: ${a.contract.droppedFormingBar} | کندل گمشده: ${a.contract.missingBars} | اختلاف بین‌صرافی: $spreadNote | هشدار کهنگی: ${a.contract.staleDataWarning}
+            - اجماع نهایی سه‌مغز: ${a.consensus.verdict.labelFa} | امتیاز ${"%.1f".format(a.consensus.unifiedScore0To100)}/100 | اطمینان ${"%.1f".format(a.consensus.confidence0To100)}% | درجه ${a.consensus.signalGrade} | وضعیت کالیبراسیون احتمال: ${a.consensus.calibrationStatusFa}
+            - نبض و رژیم کل بازار: $marketTrendSummary | رژیم نماد: ${a.consensus.marketRegimeFa}
+            - وتوها و کدهای رد: $vetoes (${a.consensus.rejectionCodes.joinToString(",").ifBlank { "NONE" }})
+            - مغز ۱ (تکنیکال ۱۶ موتوره): جهت ${a.technical.direction.name} | امتیاز ${"%.1f".format(a.technical.score0To10)}/10 | ۵ ستون ($pillarsSummary) | ساختار=${a.technical.bosChochFa} | وایکوف=${a.technical.wyckoffPhaseFa} | RSI=${"%.1f".format(a.technical.rsi14)} | ADX=${"%.1f".format(a.technical.adx14)} | ATR%=${"%.2f".format(a.technical.atrPct)}% | RVOL=${"%.2f".format(a.technical.rvol)}x
+            - ایچیموکو و پرایس‌اکشن: ${ichi.summaryFa} | ${pa.summaryFa} | S/R Flip=${pa.srFlipZoneFa} | CHOP=${"%.1f".format(pa.choppinessIndex)} ER=${"%.2f".format(pa.efficiencyRatio)}
+            - مغز ۲ (جنسیس ۶۴ درس): جهت ${a.genesis.direction.name} | امتیاز جهت‌دار ${"%.1f".format(a.genesis.directionalScore0To10)}/10 | گیت کیفیت ${"%.1f".format(a.genesis.qualityGateScore0To10)}/10 | گیت ریسک ${"%.1f".format(a.genesis.riskScore0To10)}/10 | کندل تکمیل‌شده روز قبل: $prevDay
+            - مغز ۳ (حافظه تاریخی): جهت ${a.historical.direction.name} | شانس لانگ ${(a.historical.longProb * 100).toInt()}% | شورت ${(a.historical.shortProb * 100).toInt()}% | کالیبره‌شده OOS: ${a.historical.isProbabilityCalibrated} | ${a.historical.regimeSummaryFa} | محرک‌ها: ${a.historical.topDriversFa.joinToString(", ")}
+            - پیش‌بینی کربن: $forecastSummary
             - تایم‌فریم‌های واقعی (MTF): $mtfSummary
-            - طرح ساختاری: سمت=${a.tradePlan.side.name} | ورود=${pFmt(a.tradePlan.entry)} | SL=${pFmt(a.tradePlan.sl)} (-${"%.2f".format(a.tradePlan.slDistPct)}%) | TP1=${pFmt(a.tradePlan.tp1)} (R:R=${"%.2f".format(a.tradePlan.rr1)}) | TP2=${pFmt(a.tradePlan.tp2)} | ارزش انتظاری خالص EV=${"%+.2f".format(a.tradePlan.evNetPct)}%
-            - بک‌تست Walk-Forward روی همین نمودار: ${a.backtest.totalTrades} معامله | وین‌ریت ${"%.1f".format(a.backtest.winRatePct)}% | PF=${"%.2f".format(a.backtest.profitFactor)} | بازده خالص ${"%+.2f".format(a.backtest.netReturnPct)}% | MaxDD=${"%.1f".format(a.backtest.maxDrawdownPct)}%
+            - طرح معاملاتی ساختاری: سمت=${a.tradePlan.side.name} | ورود=${pFmt(a.tradePlan.entry)} | SL=${pFmt(a.tradePlan.sl)} (-${"%.2f".format(a.tradePlan.slDistPct)}%) | TP1=${pFmt(a.tradePlan.tp1)} (R:R=${"%.2f".format(a.tradePlan.rr1)}) | TP2=${pFmt(a.tradePlan.tp2)} | EV=${"%+.2f".format(a.tradePlan.evNetPct)}% | ابطال: ${a.tradePlan.invalidationFa}
+            - بک‌تست Walk-Forward روی نمودار: ${a.backtest.totalTrades} معامله | وین‌ریت ${"%.1f".format(a.backtest.winRatePct)}% | PF=${"%.2f".format(a.backtest.profitFactor)} | بازده خالص ${"%+.2f".format(a.backtest.netReturnPct)}% | MaxDD=${"%.1f".format(a.backtest.maxDrawdownPct)}%
             - ترس و طمع: ${a.news.fearGreedIndex} (${a.news.fearGreedLabelFa}) | اخبار اخیر: $topNews
         """.trimIndent()
     }

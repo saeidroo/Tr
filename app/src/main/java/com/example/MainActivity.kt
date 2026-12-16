@@ -281,6 +281,7 @@ private fun StormSignalApp(
                             onDailySelfLearn = { viewModel.runDailySelfLearning() },
                             onImportHistoryText = { text, name -> viewModel.importAndTrainCustomHistory(text, name) },
                             onResetModels = { viewModel.resetModelsToCalibratedDefault() },
+                            onRollbackHistorical = { viewModel.rollbackHistoricalToPreviousChampion() },
                             onClearHistory = { viewModel.clearSignalHistory() },
                             onBuildAuditJson = { viewModel.buildAuditBundleJson() },
                             onOpenSymbol = openSymbolAndAnalyze

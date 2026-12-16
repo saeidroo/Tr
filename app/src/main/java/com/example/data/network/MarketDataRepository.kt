@@ -13,19 +13,24 @@ import com.example.domain.model.NewsSnapshot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -38,6 +43,8 @@ class MarketDataRepository {
 
     companion object {
         private const val TAG = "MarketDataRepo"
+        const val MIN_CLOSED_BARS_FOR_ANALYSIS = 30
+        const val CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT = 3.0
         val SUPPORTED_SOURCES = listOf("AUTO", "BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN")
         val SUPPORTED_INTERVALS = listOf("15m", "1h", "4h", "1d")
 
@@ -275,6 +282,68 @@ class MarketDataRepository {
                 .map { it.first }
                 .take(limit)
         }
+
+        internal fun parseFinitePositive(raw: String?): Double? {
+            val v = raw?.trim()?.toDoubleOrNull() ?: return null
+            return if (v.isFinite() && v > 0.0) v else null
+        }
+
+        internal fun parseFiniteNonNeg(raw: String?): Double? {
+            val v = raw?.trim()?.toDoubleOrNull() ?: return null
+            return if (v.isFinite() && v >= 0.0) v else null
+        }
+
+        /**
+         * Computes cross-exchange max percentage spread from the median price across live providers.
+         */
+        fun computeCrossExchangeSpreadPct(prices: List<Double>): Double? {
+            val valid = prices.filter { it.isFinite() && it > 0.0 }.sorted()
+            if (valid.size < 2) return null
+            val mid = valid[valid.size / 2]
+            if (mid <= 0.0) return null
+            val maxDev = valid.maxOf { abs(it - mid) / mid * 100.0 }
+            return maxDev
+        }
+
+        /**
+         * Pure helper for multi-exchange ticker merging & cross-exchange discrepancy flagging.
+         */
+        fun mergeExchangeTickers(
+            exchangeLists: List<List<MarketTicker>>,
+            nowMs: Long = System.currentTimeMillis()
+        ): List<MarketTicker> {
+            val grouped = LinkedHashMap<String, MutableList<MarketTicker>>()
+            for (list in exchangeLists) {
+                for (t in list) {
+                    if (!t.price.isFinite() || t.price <= 0.0) continue
+                    val canonical = normalizeSymbol(t.symbol)
+                    grouped.getOrPut(canonical) { mutableListOf() }.add(t.copy(symbol = canonical))
+                }
+            }
+            val merged = ArrayList<MarketTicker>(grouped.size)
+            for ((canonical, entries) in grouped) {
+                val distinctSources = entries.map { it.source }.distinct()
+                val primary = entries.maxByOrNull { it.quoteVolume24h } ?: continue
+                val spreadPct = computeCrossExchangeSpreadPct(entries.map { it.price })
+                val discrepancy = (spreadPct ?: 0.0) > CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT
+                val sourceLabel = if (distinctSources.size > 1) {
+                    "${primary.source}+${distinctSources.size - 1}"
+                } else primary.source
+                merged.add(
+                    primary.copy(
+                        symbol = canonical,
+                        baseAsset = canonical.removeSuffix("USDT").removeSuffix("USD"),
+                        quoteVolume24h = entries.maxOf { it.quoteVolume24h },
+                        source = sourceLabel,
+                        fetchedAtMs = nowMs,
+                        sourcesCount = distinctSources.size,
+                        crossExchangeSpreadPct = spreadPct,
+                        priceDiscrepancyFlag = discrepancy
+                    )
+                )
+            }
+            return merged.sortedByDescending { it.quoteVolume24h }
+        }
     }
 
     private val client: OkHttpClient = OkHttpClient.Builder()
@@ -283,6 +352,14 @@ class MarketDataRepository {
         .writeTimeout(9, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .build()
+
+    private val concurrencyGate = Semaphore(4)
+
+    class HttpStatusException(
+        val statusCode: Int,
+        val retryAfterSec: Long?,
+        message: String
+    ) : IOException(message)
 
     private val healthMap = ConcurrentHashMap<String, ExchangeHealth>().apply {
         listOf("BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN").forEach { name ->
@@ -310,44 +387,90 @@ class MarketDataRepository {
         }
     }
 
-    private suspend fun httpGet(url: String, timeoutMs: Long = 10_000L): String = withContext(Dispatchers.IO) {
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "StormSignalAndroid/2.0")
-            .header("Accept", "application/json, text/plain, */*")
-            .build()
-        val callClient = if (timeoutMs != 12_000L) {
-            client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
-        } else client
-        callClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IllegalStateException("HTTP ${resp.code} from ${url.substringBefore("?")}")
+    internal suspend fun executeHttpWithRetry(
+        maxAttempts: Int = 3,
+        baseBackoffMs: Long = 350L,
+        fetcher: suspend () -> String
+    ): String {
+        var lastErr: Throwable? = null
+        for (attempt in 0 until maxAttempts) {
+            try {
+                return fetcher()
+            } catch (e: HttpStatusException) {
+                lastErr = e
+                val retryable = e.statusCode == 429 || e.statusCode >= 500
+                if (!retryable || attempt == maxAttempts - 1) throw e
+                val waitMs = if (e.statusCode == 429 && e.retryAfterSec != null) {
+                    (e.retryAfterSec.coerceIn(1L, 8L) * 1000L)
+                } else {
+                    baseBackoffMs * (1L shl attempt)
+                }
+                delay(waitMs)
+            } catch (e: IOException) {
+                lastErr = e
+                if (attempt == maxAttempts - 1) throw e
+                delay(baseBackoffMs * (1L shl attempt))
             }
-            resp.body?.string() ?: throw IllegalStateException("Empty body from $url")
+        }
+        throw (lastErr ?: IllegalStateException("HTTP retry failed"))
+    }
+
+    private suspend fun httpGet(url: String, timeoutMs: Long = 10_000L): String = concurrencyGate.withPermit {
+        executeHttpWithRetry {
+            withContext(Dispatchers.IO) {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", "StormSignalAndroid/2.0")
+                    .header("Accept", "application/json, text/plain, */*")
+                    .build()
+                val callClient = if (timeoutMs != 12_000L) {
+                    client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
+                } else client
+                callClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val retryAfter = resp.header("Retry-After")?.trim()?.toLongOrNull()
+                        throw HttpStatusException(
+                            statusCode = resp.code,
+                            retryAfterSec = retryAfter,
+                            message = "HTTP ${resp.code} from ${url.substringBefore("?")}"
+                        )
+                    }
+                    resp.body?.string() ?: throw IOException("Empty body from ${url.substringBefore("?")}")
+                }
+            }
         }
     }
 
     /**
-     * Audits OHLCV candles, removes invalid bars, strictly splits live forming candle from closedBars,
-     * and counts real timestamp gaps (missingBars).
+     * Audits OHLCV candles strictly:
+     * - rejects non-finite / malformed / impossible OHLCV relationships & negative volumes
+     * - deduplicates timestamps & verifies monotonic ascending sequence
+     * - ALWAYS separates any forming/open candle from closedBars (regardless of sample size!)
+     * - checks missing bars across ALL timeframes including 1d + UTC daily boundary validation
+     * - checks stale data & zero-volume ratios
      */
     fun buildAuditedBatch(
         requestedSymbol: String,
         canonicalSymbol: String,
         interval: String,
         source: String,
-        rawCandles: List<Candle>
+        rawCandles: List<Candle>,
+        nowSecOverride: Long? = null,
+        crossExchangeSpreadPct: Double? = null
     ): CandleBatch {
         val intervalSec = intervalToSeconds(interval)
-        val nowSec = System.currentTimeMillis() / 1000L
+        val nowSec = nowSecOverride ?: (System.currentTimeMillis() / 1000L)
+        val isCommodityFeed = source.startsWith("YAHOO") || isSilverSymbol(canonicalSymbol)
+        val notes = mutableListOf<String>()
 
         val cleaned = rawCandles
             .filter { c ->
                 c.timeSec > 0L &&
-                    c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite() &&
-                    c.open > 0.0 && c.close > 0.0 && c.high >= c.low &&
-                    c.high >= max(c.open, c.close) * 0.999 &&
-                    c.low <= minOf(c.open, c.close) * 1.001
+                    c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite() && c.volume.isFinite() &&
+                    c.open > 0.0 && c.high > 0.0 && c.low > 0.0 && c.close > 0.0 && c.volume >= 0.0 &&
+                    c.high >= c.low &&
+                    c.high >= max(c.open, c.close) &&
+                    c.low <= min(c.open, c.close)
             }
             .associateBy { it.timeSec }
             .values
@@ -355,26 +478,77 @@ class MarketDataRepository {
 
         var missingBars = 0
         var monotonicOk = true
+        val rawTimes = rawCandles.map { it.timeSec }
+        if (rawTimes.size != rawTimes.distinct().size) {
+            notes.add("کندل‌های دارای زمان تکراری پاکسازی شدند")
+        }
+        for (i in 1 until rawCandles.size) {
+            if (rawCandles[i].timeSec <= rawCandles[i - 1].timeSec) {
+                monotonicOk = false
+                break
+            }
+        }
+        val gapTolerance = if (intervalSec >= 86400L && isCommodityFeed) intervalSec * 4.5 else intervalSec * 1.5
         for (i in 1 until cleaned.size) {
             val diff = cleaned[i].timeSec - cleaned[i - 1].timeSec
             if (diff <= 0L) {
                 monotonicOk = false
-            } else if (diff > intervalSec * 1.5 && intervalSec <= 14400L) {
-                // For crypto 24/7 markets, flag real missing bars
-                val missed = ((diff.toDouble() / intervalSec) - 1.0).roundToInt().coerceIn(0, 50)
+            } else if (diff > gapTolerance) {
+                val missed = if (intervalSec >= 86400L && isCommodityFeed) {
+                    ((diff.toDouble() / intervalSec) - 3.0).roundToInt().coerceIn(0, 60)
+                } else {
+                    ((diff.toDouble() / intervalSec) - 1.0).roundToInt().coerceIn(0, 60)
+                }
                 missingBars += missed
             }
         }
 
-        // Strict closed-candle separation: a candle is still forming if openTime + intervalSec > nowSec
+        // Daily UTC boundary verification for 24/7 crypto feeds
+        var dailyBoundaryOk = true
+        if (interval == "1d" && !isCommodityFeed && cleaned.isNotEmpty()) {
+            val misaligned = cleaned.count { it.timeSec % 86400L != 0L }
+            if (misaligned > cleaned.size / 10) {
+                dailyBoundaryOk = false
+                notes.add("عدم انطباق مرز UTC در برخی کندل‌های روزانه ($misaligned)")
+            }
+        }
+
+        // CRITICAL RULE: A forming/unfinished candle NEVER enters closedBars, even when size <= 30.
         val last = cleaned.lastOrNull()
-        val isLastForming = last != null && (last.timeSec + intervalSec) > (nowSec - 5L)
+        val isLastForming = last != null && (last.timeSec + intervalSec) > nowSec
         val formingBar = if (isLastForming) last else null
-        val closedBars = if (isLastForming && cleaned.size > 30) cleaned.dropLast(1) else cleaned
+        val closedBars = if (isLastForming) cleaned.dropLast(1) else cleaned
+
+        val zeroVolCount = closedBars.count { it.volume <= 0.0 }
+        val volumeOk = closedBars.isEmpty() || (zeroVolCount.toDouble() / closedBars.size) <= 0.25
+        if (!volumeOk) notes.add("حجم صفر غیرعادی در ${zeroVolCount} کندل")
+
+        val lastClosedSec = closedBars.lastOrNull()?.timeSec
+        val maxStaleSec = if (isCommodityFeed) 86400L * 5L else intervalSec * 4L
+        val staleDataWarning = lastClosedSec != null && (nowSec - lastClosedSec) > maxStaleSec
+        if (staleDataWarning) notes.add("کندل‌های دریافت‌شده قدیمی/تاخیردار هستند")
+
+        if (crossExchangeSpreadPct != null && crossExchangeSpreadPct > CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT) {
+            notes.add("اختلاف قیمت بین صرافی‌ها: ${"%.2f".format(crossExchangeSpreadPct)}%")
+        }
+
+        val insufficientData = closedBars.size < MIN_CLOSED_BARS_FOR_ANALYSIS
+        if (insufficientData) {
+            notes.add("تعداد کندل بسته (${closedBars.size}) کمتر از حداقل استاندارد ($MIN_CLOSED_BARS_FOR_ANALYSIS) است")
+        }
 
         val gapPenalty = (missingBars.toDouble() / max(cleaned.size, 1)).coerceAtMost(0.45)
-        val countScore = (closedBars.size.toDouble() / 120.0).coerceIn(0.2, 1.0)
-        val integrity = ((1.0 - gapPenalty) * countScore * (if (monotonicOk) 1.0 else 0.7)).coerceIn(0.0, 1.0)
+        val countScore = if (insufficientData) {
+            (closedBars.size.toDouble() / MIN_CLOSED_BARS_FOR_ANALYSIS.toDouble()) * 0.25
+        } else {
+            (closedBars.size.toDouble() / 120.0).coerceIn(0.35, 1.0)
+        }
+        val boundaryMult = if (dailyBoundaryOk) 1.0 else 0.85
+        val volumeMult = if (volumeOk) 1.0 else 0.80
+        val staleMult = if (staleDataWarning) 0.78 else 1.0
+        val discrepancyMult = if ((crossExchangeSpreadPct ?: 0.0) > CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT) 0.85 else 1.0
+        val integrity = ((1.0 - gapPenalty) * countScore * (if (monotonicOk) 1.0 else 0.75) * boundaryMult * volumeMult * staleMult * discrepancyMult)
+            .coerceIn(0.0, 1.0)
 
         return CandleBatch(
             requestedSymbol = requestedSymbol,
@@ -393,7 +567,13 @@ class MarketDataRepository {
                 missingBars = missingBars,
                 monotonicOk = monotonicOk,
                 integrityScore = integrity,
-                fetchedAtMs = System.currentTimeMillis()
+                fetchedAtMs = nowSec * 1000L,
+                crossExchangeSpreadPct = crossExchangeSpreadPct,
+                staleDataWarning = staleDataWarning,
+                dailyBoundaryOk = dailyBoundaryOk,
+                volumeOk = volumeOk,
+                insufficientData = insufficientData,
+                providerNotes = notes
             )
         )
     }
@@ -432,7 +612,11 @@ class MarketDataRepository {
             listOf("BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN")
         }
 
+        val knownSpreadPct = cachedMarketCatalog.firstOrNull { it.symbol == canonical }?.let { null }
+            ?: run { null }
+
         val errors = mutableListOf<String>()
+        var bestInsufficientBatch: CandleBatch? = null
         for (src in order) {
             val start = System.currentTimeMillis()
             try {
@@ -446,14 +630,17 @@ class MarketDataRepository {
                     else -> emptyList()
                 }
                 val lat = System.currentTimeMillis() - start
-                if (raw.size >= 40) {
+                val batch = buildAuditedBatch(rawSymbol, canonical, interval, src, raw, crossExchangeSpreadPct = knownSpreadPct)
+                if (!batch.contract.insufficientData && batch.closedBars.size >= MIN_CLOSED_BARS_FOR_ANALYSIS) {
                     recordHealth(src, true, lat)
-                    val batch = buildAuditedBatch(rawSymbol, canonical, interval, src, raw)
                     candleCache[cacheKey] = System.currentTimeMillis() to batch
                     return batch
                 } else {
-                    recordHealth(src, false, lat, "Too few candles (${raw.size})")
-                    errors.add("$src: insufficient bars (${raw.size})")
+                    recordHealth(src, false, lat, "Too few closed bars (${batch.closedBars.size})")
+                    if (bestInsufficientBatch == null || batch.closedBars.size > bestInsufficientBatch.closedBars.size) {
+                        bestInsufficientBatch = batch
+                    }
+                    errors.add("$src: insufficient closed bars (${batch.closedBars.size})")
                 }
             } catch (e: Exception) {
                 val lat = System.currentTimeMillis() - start
@@ -466,8 +653,8 @@ class MarketDataRepository {
         if (isGoldSymbol(canonical)) {
             try {
                 val raw = fetchYahooChart("GC=F", interval)
-                if (raw.size >= 30) {
-                    val batch = buildAuditedBatch(rawSymbol, "XAUUSD", interval, "YAHOO_COMMODITY", raw)
+                val batch = buildAuditedBatch(rawSymbol, "XAUUSD", interval, "YAHOO_COMMODITY", raw)
+                if (!batch.contract.insufficientData) {
                     candleCache[cacheKey] = System.currentTimeMillis() to batch
                     return batch
                 }
@@ -476,7 +663,7 @@ class MarketDataRepository {
             }
         }
 
-        throw IllegalStateException("خطا در دریافت کندل $canonical از ۶ صرافی: ${errors.take(3).joinToString(" | ")}")
+        throw IllegalStateException("داده کافی یا سالم برای $canonical یافت نشد (${errors.take(3).joinToString(" | ")})")
     }
 
     /**
@@ -681,33 +868,43 @@ class MarketDataRepository {
     }
 
     /**
-     * Fetch all USDT spot tickers for Storm Radar / Trending / Gainers / Losers / New Listings.
+     * Concurrent cross-exchange USDT spot ticker aggregator across all available providers
+     * (Binance, OKX, KuCoin, Gate, MEXC + Kraken USD/USDT majors) with discrepancy auditing.
      */
-    suspend fun fetchAllUsdtTickers(): List<MarketTicker> {
+    suspend fun fetchAllUsdtTickers(): List<MarketTicker> = coroutineScope {
         val sources: List<Pair<String, suspend () -> List<MarketTicker>>> = listOf(
             "BINANCE" to { fetchBinanceTickers(minQuoteVol = 150_000.0) },
             "OKX" to { fetchOkxTickers(minQuoteVol = 150_000.0) },
             "KUCOIN" to { fetchKucoinTickers(minQuoteVol = 150_000.0) },
             "GATE" to { fetchGateTickers(minQuoteVol = 150_000.0) },
-            "MEXC" to { fetchMexcTickers(minQuoteVol = 150_000.0) }
+            "MEXC" to { fetchMexcTickers(minQuoteVol = 150_000.0) },
+            "KRAKEN" to { fetchKrakenTickers(minQuoteVol = 150_000.0) }
         )
-        for ((name, fetcher) in sources) {
-            val start = System.currentTimeMillis()
-            try {
-                val list = fetcher()
-                if (list.isNotEmpty()) {
-                    recordHealth(name, true, System.currentTimeMillis() - start)
-                    return list.sortedByDescending { it.quoteVolume24h }
+        val jobs = sources.map { (name, fetcher) ->
+            async {
+                val start = System.currentTimeMillis()
+                try {
+                    val list = fetcher()
+                    val lat = System.currentTimeMillis() - start
+                    if (list.isNotEmpty()) {
+                        recordHealth(name, true, lat)
+                        list
+                    } else {
+                        recordHealth(name, false, lat, "Empty ticker payload")
+                        emptyList()
+                    }
+                } catch (e: Exception) {
+                    recordHealth(name, false, System.currentTimeMillis() - start, e.message)
+                    emptyList()
                 }
-            } catch (e: Exception) {
-                recordHealth(name, false, 0L, e.message)
             }
         }
-        return emptyList()
+        val lists = jobs.map { it.await() }.filter { it.isNotEmpty() }
+        mergeExchangeTickers(lists)
     }
 
     /**
-     * Preloads and merges full USDT spot coin catalogs across Binance, OKX, KuCoin, Gate & MEXC
+     * Preloads and merges full USDT spot coin catalogs across Binance, OKX, KuCoin, Gate, MEXC & Kraken
      * (plus Gold & Silver commodities) for instant first-letter autocomplete across the whole market.
      */
     suspend fun preloadMarketCatalog(forceRefresh: Boolean = false): List<MarketSearchResult> = catalogMutex.withLock {
@@ -721,6 +918,7 @@ class MarketDataRepository {
             val kucoinJob = async { runCatching { fetchKucoinTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
             val gateJob = async { runCatching { fetchGateTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
             val mexcJob = async { runCatching { fetchMexcTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
+            val krakenJob = async { runCatching { fetchKrakenTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
             val silverJob = async { runCatching { fetchSilverGlance() }.getOrNull() }
 
             val allLists = listOf(
@@ -728,7 +926,8 @@ class MarketDataRepository {
                 okxJob.await(),
                 kucoinJob.await(),
                 gateJob.await(),
-                mexcJob.await()
+                mexcJob.await(),
+                krakenJob.await()
             )
             val bySymbol = LinkedHashMap<String, MarketSearchResult>()
             for (list in allLists) {
@@ -1081,6 +1280,47 @@ class MarketDataRepository {
         return score.coerceIn(-1.0, 1.0) to impact
     }
 
+    private suspend fun fetchKrakenTickers(minQuoteVol: Double): List<MarketTicker> {
+        val pairs = "XBTUSD,ETHUSD,SOLUSD,XRPUSD,ADAUSD,DOGEUSD,AVAXUSD,LINKUSD,DOTUSD,LTCUSD"
+        val root = JSONObject(httpGet("https://api.kraken.com/0/public/Ticker?pair=$pairs", 8_000L))
+        val res = root.optJSONObject("result") ?: return emptyList()
+        val out = mutableListOf<MarketTicker>()
+        val keys = res.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            val o = res.optJSONObject(k) ?: continue
+            val price = parseFinitePositive(o.optJSONArray("c")?.optString(0)) ?: continue
+            val open = parseFinitePositive(o.optString("o")) ?: price
+            val baseVol = parseFiniteNonNeg(o.optJSONArray("v")?.optString(1)) ?: 0.0
+            val qVol = baseVol * price
+            if (qVol < minQuoteVol) continue
+            val high = parseFinitePositive(o.optJSONArray("h")?.optString(1)) ?: price
+            val low = parseFinitePositive(o.optJSONArray("l")?.optString(1)) ?: price
+            val baseClean = when {
+                "XBT" in k -> "BTC"
+                "XETH" in k || k.startsWith("ETH") -> "ETH"
+                "XXRP" in k || k.startsWith("XRP") -> "XRP"
+                "XLTC" in k || k.startsWith("LTC") -> "LTC"
+                else -> k.removeSuffix("ZUSD").removeSuffix("USD").removeSuffix("USDT")
+            }
+            val sym = "${baseClean}USDT"
+            val chg = ((price - open) / open) * 100.0
+            out.add(
+                MarketTicker(
+                    symbol = sym,
+                    baseAsset = baseClean,
+                    price = price,
+                    change24hPct = if (chg.isFinite()) chg else 0.0,
+                    high24h = high,
+                    low24h = low,
+                    quoteVolume24h = qVol,
+                    source = "KRAKEN"
+                )
+            )
+        }
+        return out
+    }
+
     // ---- Individual Exchange Parsers ----
 
     private suspend fun fetchBinanceKlines(symbol: String, interval: String, limit: Int): List<Candle> {
@@ -1088,21 +1328,19 @@ class MarketDataRepository {
         return parseBinanceArray(httpGet(url))
     }
 
-    private fun parseBinanceArray(body: String): List<Candle> {
+    internal fun parseBinanceArray(body: String): List<Candle> {
         val arr = JSONArray(body)
         val out = ArrayList<Candle>(arr.length())
         for (i in 0 until arr.length()) {
-            val row = arr.getJSONArray(i)
-            out.add(
-                Candle(
-                    timeSec = row.getLong(0) / 1000L,
-                    open = row.getString(1).toDouble(),
-                    high = row.getString(2).toDouble(),
-                    low = row.getString(3).toDouble(),
-                    close = row.getString(4).toDouble(),
-                    volume = row.getString(5).toDouble()
-                )
-            )
+            val row = arr.optJSONArray(i) ?: continue
+            val timeSec = row.optLong(0, -1L).let { if (it > 0L) it / 1000L else -1L }
+            val open = parseFinitePositive(row.optString(1)) ?: continue
+            val high = parseFinitePositive(row.optString(2)) ?: continue
+            val low = parseFinitePositive(row.optString(3)) ?: continue
+            val close = parseFinitePositive(row.optString(4)) ?: continue
+            val vol = parseFiniteNonNeg(row.optString(5)) ?: continue
+            if (timeSec <= 0L) continue
+            out.add(Candle(timeSec = timeSec, open = open, high = high, low = low, close = close, volume = vol))
         }
         return out
     }
@@ -1117,21 +1355,22 @@ class MarketDataRepository {
             else -> "1H"
         }
         val url = "https://www.okx.com/api/v5/market/candles?instId=$instId&bar=$bar&limit=${limit.coerceIn(50, 300)}"
-        val root = JSONObject(httpGet(url))
+        return parseOkxBody(httpGet(url))
+    }
+
+    internal fun parseOkxBody(body: String): List<Candle> {
+        val root = JSONObject(body)
         val arr = root.getJSONArray("data")
         val out = ArrayList<Candle>(arr.length())
         for (i in 0 until arr.length()) {
-            val r = arr.getJSONArray(i)
-            out.add(
-                Candle(
-                    timeSec = r.getString(0).toLong() / 1000L,
-                    open = r.getString(1).toDouble(),
-                    high = r.getString(2).toDouble(),
-                    low = r.getString(3).toDouble(),
-                    close = r.getString(4).toDouble(),
-                    volume = r.getString(5).toDouble()
-                )
-            )
+            val r = arr.optJSONArray(i) ?: continue
+            val timeSec = r.optString(0).toLongOrNull()?.let { it / 1000L } ?: continue
+            val open = parseFinitePositive(r.optString(1)) ?: continue
+            val high = parseFinitePositive(r.optString(2)) ?: continue
+            val low = parseFinitePositive(r.optString(3)) ?: continue
+            val close = parseFinitePositive(r.optString(4)) ?: continue
+            val vol = parseFiniteNonNeg(r.optString(5)) ?: continue
+            out.add(Candle(timeSec = timeSec, open = open, high = high, low = low, close = close, volume = vol))
         }
         return out.sortedBy { it.timeSec }
     }
@@ -1146,22 +1385,23 @@ class MarketDataRepository {
             else -> "1hour"
         }
         val url = "https://api.kucoin.com/api/v1/market/candles?symbol=$kSym&type=$type"
-        val root = JSONObject(httpGet(url))
+        return parseKucoinBody(httpGet(url), limit)
+    }
+
+    internal fun parseKucoinBody(body: String, limit: Int): List<Candle> {
+        val root = JSONObject(body)
         val arr = root.getJSONArray("data")
         val out = ArrayList<Candle>(minOf(arr.length(), limit))
         // KuCoin returns newest-first: [time, open, close, high, low, volume, turnover]
         for (i in 0 until minOf(arr.length(), limit)) {
-            val r = arr.getJSONArray(i)
-            out.add(
-                Candle(
-                    timeSec = r.getString(0).toLong(),
-                    open = r.getString(1).toDouble(),
-                    high = r.getString(3).toDouble(),
-                    low = r.getString(4).toDouble(),
-                    close = r.getString(2).toDouble(),
-                    volume = r.getString(5).toDouble()
-                )
-            )
+            val r = arr.optJSONArray(i) ?: continue
+            val timeSec = r.optString(0).toLongOrNull() ?: continue
+            val open = parseFinitePositive(r.optString(1)) ?: continue
+            val close = parseFinitePositive(r.optString(2)) ?: continue
+            val high = parseFinitePositive(r.optString(3)) ?: continue
+            val low = parseFinitePositive(r.optString(4)) ?: continue
+            val vol = parseFiniteNonNeg(r.optString(5)) ?: continue
+            out.add(Candle(timeSec = timeSec, open = open, high = high, low = low, close = close, volume = vol))
         }
         return out.sortedBy { it.timeSec }
     }
@@ -1169,21 +1409,24 @@ class MarketDataRepository {
     private suspend fun fetchGateKlines(symbol: String, interval: String, limit: Int): List<Candle> {
         val pair = if (symbol.endsWith("USDT")) "${symbol.removeSuffix("USDT")}_USDT" else symbol
         val url = "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=$pair&interval=$interval&limit=${limit.coerceIn(50, 500)}"
-        val arr = JSONArray(httpGet(url))
+        return parseGateBody(httpGet(url))
+    }
+
+    internal fun parseGateBody(body: String): List<Candle> {
+        val arr = JSONArray(body)
         val out = ArrayList<Candle>(arr.length())
         // Gate: [time, quoteVol, close, high, low, open, baseVol]
         for (i in 0 until arr.length()) {
-            val r = arr.getJSONArray(i)
-            out.add(
-                Candle(
-                    timeSec = r.getString(0).toLong(),
-                    open = r.getString(5).toDouble(),
-                    high = r.getString(3).toDouble(),
-                    low = r.getString(4).toDouble(),
-                    close = r.getString(2).toDouble(),
-                    volume = r.optString(6).toDoubleOrNull() ?: r.getString(1).toDouble()
-                )
-            )
+            val r = arr.optJSONArray(i) ?: continue
+            val timeSec = r.optString(0).toLongOrNull() ?: continue
+            val close = parseFinitePositive(r.optString(2)) ?: continue
+            val high = parseFinitePositive(r.optString(3)) ?: continue
+            val low = parseFinitePositive(r.optString(4)) ?: continue
+            val open = parseFinitePositive(r.optString(5)) ?: continue
+            val vol = parseFiniteNonNeg(r.optString(6))
+                ?: parseFiniteNonNeg(r.optString(1))?.let { it / close }
+                ?: continue
+            out.add(Candle(timeSec = timeSec, open = open, high = high, low = low, close = close, volume = vol))
         }
         return out.sortedBy { it.timeSec }
     }
@@ -1205,23 +1448,25 @@ class MarketDataRepository {
             else -> 60
         }
         val url = "https://api.kraken.com/0/public/OHLC?pair=$pair&interval=$kInt"
-        val root = JSONObject(httpGet(url))
+        return parseKrakenBody(httpGet(url), limit)
+    }
+
+    internal fun parseKrakenBody(body: String, limit: Int): List<Candle> {
+        val root = JSONObject(body)
         val res = root.getJSONObject("result")
         val key = res.keys().asSequence().firstOrNull { it != "last" } ?: return emptyList()
         val arr = res.getJSONArray(key)
         val out = ArrayList<Candle>(arr.length())
         for (i in max(0, arr.length() - limit) until arr.length()) {
-            val r = arr.getJSONArray(i)
-            out.add(
-                Candle(
-                    timeSec = r.getLong(0),
-                    open = r.getString(1).toDouble(),
-                    high = r.getString(2).toDouble(),
-                    low = r.getString(3).toDouble(),
-                    close = r.getString(4).toDouble(),
-                    volume = r.getString(6).toDouble()
-                )
-            )
+            val r = arr.optJSONArray(i) ?: continue
+            val timeSec = r.optLong(0, -1L)
+            val open = parseFinitePositive(r.optString(1)) ?: continue
+            val high = parseFinitePositive(r.optString(2)) ?: continue
+            val low = parseFinitePositive(r.optString(3)) ?: continue
+            val close = parseFinitePositive(r.optString(4)) ?: continue
+            val vol = parseFiniteNonNeg(r.optString(6)) ?: continue
+            if (timeSec <= 0L) continue
+            out.add(Candle(timeSec = timeSec, open = open, high = high, low = low, close = close, volume = vol))
         }
         return out.sortedBy { it.timeSec }
     }

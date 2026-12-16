@@ -10,18 +10,42 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "model_blobs")
 data class ModelBlobEntity(
     @PrimaryKey val modelKey: String,
     val jsonPayload: String,
+    val updatedAtMs: Long,
+    val schemaVersion: Int = 2,
+    val checksumSha256: String = ""
+)
+
+@Entity(tableName = "model_backups")
+data class ModelBackupEntity(
+    @PrimaryKey val backupKey: String,
+    val modelKey: String,
+    val jsonPayload: String,
+    val checksumSha256: String,
+    val schemaVersion: Int = 2,
+    val createdAtMs: Long,
+    val isChampion: Boolean = false
+)
+
+@Entity(tableName = "training_checkpoints")
+data class TrainingCheckpointEntity(
+    @PrimaryKey val checkpointKey: String,
+    val payloadJson: String,
+    val progress: Float,
     val updatedAtMs: Long
 )
 
 @Entity(tableName = "radar_episodes")
 data class RadarEpisodeEntity(
-    @PrimaryKey val episodeKey: String, // e.g., FETUSDT|LONG|2026-12-14
+    @PrimaryKey val episodeKey: String, // e.g., FETUSDT|LONG|4h|2026-12-14
     val symbol: String,
     val direction: String,
     val bucket: String,
@@ -39,7 +63,16 @@ data class RadarEpisodeEntity(
     val lastCheckedPrice: Double? = null,
     val lastCheckedAtMs: Long? = null,
     val peakReturnPct: Double? = null,
-    val sourceType: String = "RADAR"
+    val sourceType: String = "RADAR",
+    val tp2Price: Double = 0.0,
+    val maePct: Double = 0.0,
+    val mfePct: Double = 0.0,
+    val netReturnAfterFeePct: Double? = null,
+    val timeToResolutionMs: Long? = null,
+    val resolutionReason: String = "",
+    val decisionSnapshotJson: String = "",
+    val genesisApprovalStatus: String = "UNKNOWN",
+    val genesisQualityScore: Double = 0.0
 )
 
 @Entity(tableName = "signal_history")
@@ -58,7 +91,13 @@ data class SignalHistoryEntity(
     val rr1: Double,
     val evNetPct: Double,
     val summaryFa: String,
-    val analyzedAtMs: Long
+    val analyzedAtMs: Long,
+    val tp2: Double = 0.0,
+    val rejectionCodesCsv: String = "",
+    val genesisQualityGate: Double = 5.0,
+    val historicalRegime: String = "",
+    val isCalibrated: Boolean = false,
+    val decisionSnapshotJson: String = ""
 )
 
 @Dao
@@ -68,6 +107,40 @@ interface StormDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertModelBlob(blob: ModelBlobEntity)
+
+    @Query("SELECT * FROM model_backups WHERE modelKey = :modelKey ORDER BY createdAtMs DESC LIMIT 5")
+    suspend fun getBackupsForModel(modelKey: String): List<ModelBackupEntity>
+
+    @Query("SELECT * FROM model_backups WHERE backupKey = :backupKey LIMIT 1")
+    suspend fun getModelBackup(backupKey: String): ModelBackupEntity?
+
+    @Query("SELECT * FROM model_backups WHERE modelKey = :modelKey AND isChampion = 1 ORDER BY createdAtMs DESC LIMIT 1")
+    suspend fun getChampionBackup(modelKey: String): ModelBackupEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertModelBackup(backup: ModelBackupEntity)
+
+    @Query("UPDATE model_backups SET isChampion = 0 WHERE modelKey = :modelKey")
+    suspend fun clearChampionFlag(modelKey: String)
+
+    @Transaction
+    suspend fun promoteModelAtomically(
+        blob: ModelBlobEntity,
+        backup: ModelBackupEntity
+    ) {
+        clearChampionFlag(blob.modelKey)
+        upsertModelBackup(backup.copy(isChampion = true))
+        upsertModelBlob(blob)
+    }
+
+    @Query("SELECT * FROM training_checkpoints WHERE checkpointKey = :key LIMIT 1")
+    suspend fun getCheckpoint(key: String): TrainingCheckpointEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCheckpoint(cp: TrainingCheckpointEntity)
+
+    @Query("DELETE FROM training_checkpoints WHERE checkpointKey = :key")
+    suspend fun deleteCheckpoint(key: String)
 
     @Query("SELECT * FROM radar_episodes ORDER BY openedAtMs DESC LIMIT 200")
     fun observeRadarEpisodes(): Flow<List<RadarEpisodeEntity>>
@@ -95,8 +168,14 @@ interface StormDao {
 }
 
 @Database(
-    entities = [ModelBlobEntity::class, RadarEpisodeEntity::class, SignalHistoryEntity::class],
-    version = 2,
+    entities = [
+        ModelBlobEntity::class,
+        ModelBackupEntity::class,
+        TrainingCheckpointEntity::class,
+        RadarEpisodeEntity::class,
+        SignalHistoryEntity::class
+    ],
+    version = 3,
     exportSchema = false
 )
 abstract class StormDatabase : RoomDatabase() {
@@ -106,13 +185,126 @@ abstract class StormDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: StormDatabase? = null
 
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS model_blobs (
+                        modelKey TEXT NOT NULL PRIMARY KEY,
+                        jsonPayload TEXT NOT NULL,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS radar_episodes (
+                        episodeKey TEXT NOT NULL PRIMARY KEY,
+                        symbol TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        bucket TEXT NOT NULL,
+                        entryPrice REAL NOT NULL,
+                        scoreAtEntry REAL NOT NULL,
+                        atrPctAtEntry REAL NOT NULL,
+                        featuresCsv TEXT NOT NULL,
+                        openedAtMs INTEGER NOT NULL,
+                        resolvedAtMs INTEGER,
+                        resolvedPrice REAL,
+                        realizedReturnPct REAL,
+                        outcome TEXT NOT NULL,
+                        targetPrice REAL NOT NULL,
+                        stopPrice REAL NOT NULL,
+                        lastCheckedPrice REAL,
+                        lastCheckedAtMs INTEGER,
+                        peakReturnPct REAL,
+                        sourceType TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS signal_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        symbol TEXT NOT NULL,
+                        interval TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        verdict TEXT NOT NULL,
+                        direction TEXT NOT NULL,
+                        unifiedScore REAL NOT NULL,
+                        confidence REAL NOT NULL,
+                        entryPrice REAL NOT NULL,
+                        stopLoss REAL NOT NULL,
+                        tp1 REAL NOT NULL,
+                        rr1 REAL NOT NULL,
+                        evNetPct REAL NOT NULL,
+                        summaryFa TEXT NOT NULL,
+                        analyzedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE model_blobs ADD COLUMN schemaVersion INTEGER NOT NULL DEFAULT 2")
+                db.execSQL("ALTER TABLE model_blobs ADD COLUMN checksumSha256 TEXT NOT NULL DEFAULT ''")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS model_backups (
+                        backupKey TEXT NOT NULL PRIMARY KEY,
+                        modelKey TEXT NOT NULL,
+                        jsonPayload TEXT NOT NULL,
+                        checksumSha256 TEXT NOT NULL,
+                        schemaVersion INTEGER NOT NULL,
+                        createdAtMs INTEGER NOT NULL,
+                        isChampion INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS training_checkpoints (
+                        checkpointKey TEXT NOT NULL PRIMARY KEY,
+                        payloadJson TEXT NOT NULL,
+                        progress REAL NOT NULL,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN tp2Price REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN maePct REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN mfePct REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN netReturnAfterFeePct REAL")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN timeToResolutionMs INTEGER")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN resolutionReason TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN decisionSnapshotJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN genesisApprovalStatus TEXT NOT NULL DEFAULT 'UNKNOWN'")
+                db.execSQL("ALTER TABLE radar_episodes ADD COLUMN genesisQualityScore REAL NOT NULL DEFAULT 0.0")
+
+                db.execSQL("ALTER TABLE signal_history ADD COLUMN tp2 REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE signal_history ADD COLUMN rejectionCodesCsv TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE signal_history ADD COLUMN genesisQualityGate REAL NOT NULL DEFAULT 5.0")
+                db.execSQL("ALTER TABLE signal_history ADD COLUMN historicalRegime TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE signal_history ADD COLUMN isCalibrated INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE signal_history ADD COLUMN decisionSnapshotJson TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+
         fun getInstance(context: Context): StormDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     StormDatabase::class.java,
                     "storm_signal_v2.db"
-                ).fallbackToDestructiveMigration(dropAllTables = true).build().also { INSTANCE = it }
+                )
+                    .addMigrations(*ALL_MIGRATIONS)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

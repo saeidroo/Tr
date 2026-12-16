@@ -55,7 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.engine.TechnicalBrainEngine
+import com.example.domain.model.GenesisApprovalStatus
 import com.example.domain.model.MarketTicker
+import com.example.domain.model.OpportunityLifecycle
 import com.example.domain.model.RadarBucket
 import com.example.domain.model.RadarCandidate
 import com.example.domain.model.RadarEpisode
@@ -591,14 +593,32 @@ private fun RadarTrackingCard(
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                MetricBadge("قیمت ورود", pFmt(episode.entryPrice), StormTextPrimary, Modifier.weight(1f))
-                MetricBadge("قیمت فعلی", pFmt(curPrice), pnlColor, Modifier.weight(1f))
-                MetricBadge(
-                    "سقف سود",
-                    episode.peakReturnPct?.let { "${"%+.2f".format(it)}%" } ?: "—",
-                    BullEmeraldGlow,
-                    Modifier.weight(1f)
-                )
+                MetricBadge("ورود", pFmt(episode.entryPrice), StormTextPrimary, Modifier.weight(1f))
+                MetricBadge("فعلی", pFmt(curPrice), pnlColor, Modifier.weight(1f))
+                MetricBadge("MFE / MAE", "${"%+.1f".format(episode.mfePct)}% / ${"%+.1f".format(episode.maePct)}%", AccentCyan, Modifier.weight(1f))
+            }
+
+            if (episode.netReturnAfterFeePct != null || episode.resolutionReason.isNotBlank() || episode.genesisApprovalStatus != "UNKNOWN") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = buildString {
+                            episode.netReturnAfterFeePct?.let { append("سود خالص پس از کارمزد: ${"%+.2f".format(it)}% ") }
+                            if (episode.resolutionReason.isNotBlank()) append("· ${episode.resolutionReason}")
+                        },
+                        style = MonoNumberStyle.copy(fontSize = 10.sp),
+                        color = StormTextSecondary
+                    )
+                    if (episode.genesisApprovalStatus != "UNKNOWN") {
+                        NeonColorPill(
+                            text = if (episode.genesisApprovalStatus == "APPROVED") "تایید جنسیس" else "رد جنسیس",
+                            color = if (episode.genesisApprovalStatus == "APPROVED") BullEmeraldGlow else WarnAmberGlow
+                        )
+                    }
+                }
             }
 
             // Visual SL -> Entry -> TP progress bar
@@ -631,11 +651,12 @@ private fun RadarTrackingCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tpText = if (episode.targetPrice > 0.0) "TP ${pFmt(episode.targetPrice)}" else ""
+                val tpText = if (episode.targetPrice > 0.0) "TP1 ${pFmt(episode.targetPrice)}" else ""
+                val tp2Text = if (episode.tp2Price > 0.0) "TP2 ${pFmt(episode.tp2Price)}" else ""
                 val slText = if (episode.stopPrice > 0.0) "SL ${pFmt(episode.stopPrice)}" else ""
                 Text(
-                    text = listOf(tpText, slText).filter { it.isNotEmpty() }.joinToString(" · ").ifBlank { episode.bucket },
-                    style = MonoNumberStyle.copy(fontSize = 11.sp),
+                    text = listOf(tpText, tp2Text, slText).filter { it.isNotEmpty() }.joinToString(" · ").ifBlank { episode.bucket },
+                    style = MonoNumberStyle.copy(fontSize = 10.5.sp),
                     color = StormTextSecondary
                 )
                 Text("ثبت: $dateStr", style = MonoNumberStyle.copy(fontSize = 10.sp), color = StormTextMuted)
@@ -720,7 +741,45 @@ private fun RadarCandidateCard(
                 )
             }
 
+            val lifeCol = when (candidate.lifecycle) {
+                OpportunityLifecycle.EARLY -> NeonEmerald
+                OpportunityLifecycle.CONFIRMED -> AccentCyan
+                OpportunityLifecycle.LATE -> WarnAmberGlow
+                OpportunityLifecycle.FAILED -> BearCrimsonGlow
+                OpportunityLifecycle.INSUFFICIENT_EVIDENCE -> StormTextMuted
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                NeonColorPill(text = candidate.lifecycle.labelFa, color = lifeCol)
+                candidate.genesisAudit?.let { ga ->
+                    val gaCol = when (ga.approvalStatus) {
+                        GenesisApprovalStatus.APPROVED -> BullEmeraldGlow
+                        GenesisApprovalStatus.REJECTED -> WarnAmberGlow
+                        GenesisApprovalStatus.UNKNOWN -> StormTextMuted
+                    }
+                    NeonColorPill(
+                        text = "${ga.approvalStatus.labelFa} (${ga.evidenceScore0To100.toInt()}%)",
+                        color = gaCol
+                    )
+                }
+            }
+
             Text(candidate.reasonFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+
+            candidate.genesisAudit?.let { ga ->
+                val auditSummary = buildString {
+                    if (ga.positiveEvidenceFa.isNotEmpty()) append("مثبت: ${ga.positiveEvidenceFa.first()} ")
+                    if (ga.negativeEvidenceFa.isNotEmpty()) append("· هشدار: ${ga.negativeEvidenceFa.first()}")
+                }.trim()
+                if (auditSummary.isNotEmpty()) {
+                    Text(
+                        text = "ممیزی مستقل جنسیس: $auditSummary",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = StormTextMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 MetricBadge("پامپ", "${"%.0f".format(candidate.pumpScore)}%", BullEmeraldGlow, Modifier.weight(1f))
