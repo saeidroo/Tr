@@ -40,7 +40,8 @@ import kotlin.math.roundToInt
  * + Strict Closed-Candle Separation, Cross-Exchange Spread Discrepancy Audit & Real OHLCV Gap Audit
  *
  * Provenance design:
- * - Spot tickers & catalog are concurrently aggregated across all 6 exchanges to compute cross-exchange median spreads.
+ * - Spot tickers & catalog are concurrently aggregated across all 6 exchanges while strictly preserving
+ *   each market's actual quote currency (USDT, USDC, FDUSD, USD) so cross-exchange spreads are never distorted.
  * - OHLCV candles use prioritized single-provider failover (never silently stitching bars from different exchanges into one series).
  */
 class MarketDataRepository {
@@ -241,7 +242,7 @@ class MarketDataRepository {
                 "GOLD", "XAU", "XAUUSD", "XAUUSDT", "PAXG", "PAXGUSDT", "طلا", "انسطلا" -> "PAXGUSDT"
                 "SILVER", "XAG", "XAGUSD", "XAGUSDT", "SI=F", "SLV", "نقره", "انسنقره" -> "XAGUSD"
                 else -> {
-                    if (clean.endsWith("USDT") || clean.endsWith("USD") || clean.endsWith("USDC") || clean.endsWith("FDUSD")) clean
+                    if (SUPPORTED_QUOTES.any { clean.endsWith(it) && clean.length > it.length }) clean
                     else "${clean}USDT"
                 }
             }
@@ -304,8 +305,10 @@ class MarketDataRepository {
                     val isGenericName = existing.displayName.isBlank() ||
                         existing.displayName.equals(existing.baseAsset, ignoreCase = true) ||
                         existing.displayName.equals(existing.symbol, ignoreCase = true) ||
-                        existing.displayName.endsWith("/USDT", ignoreCase = true) ||
-                        existing.displayName.endsWith("/ USDT", ignoreCase = true)
+                        SUPPORTED_QUOTES.any { q ->
+                            existing.displayName.endsWith("/$q", ignoreCase = true) ||
+                                existing.displayName.endsWith("/ $q", ignoreCase = true)
+                        }
                     val betterName = if (rem.displayName.isNotBlank() && isGenericName) {
                         rem.displayName
                     } else existing.displayName
@@ -399,6 +402,7 @@ class MarketDataRepository {
 
         /**
          * Pure helper for multi-exchange ticker merging & cross-exchange discrepancy flagging.
+         * Groups strictly by canonical symbol (including quote currency) so USD/USDC/USDT markets never mix.
          */
         fun mergeExchangeTickers(
             exchangeLists: List<List<MarketTicker>>,
@@ -421,10 +425,12 @@ class MarketDataRepository {
                 val sourceLabel = if (distinctSources.size > 1) {
                     "${primary.source}+${distinctSources.size - 1}"
                 } else primary.source
+                val baseAsset = extractBaseAndQuote(canonical)?.first
+                    ?: canonical.removeSuffix("USDT").removeSuffix("USDC").removeSuffix("FDUSD").removeSuffix("USD")
                 merged.add(
                     primary.copy(
                         symbol = canonical,
-                        baseAsset = canonical.removeSuffix("USDT").removeSuffix("USDC").removeSuffix("FDUSD").removeSuffix("USD"),
+                        baseAsset = baseAsset,
                         quoteVolume24h = entries.maxOf { it.quoteVolume24h },
                         source = sourceLabel,
                         fetchedAtMs = nowMs,
@@ -805,30 +811,29 @@ class MarketDataRepository {
     }
 
     /**
-     * Fast single-symbol cross-exchange spot spread check (Binance / OKX / Gate) used when
-     * spreadCache has no recent multi-exchange entry yet. Never fails fetchCandles if offline.
+     * Fast single-symbol cross-exchange spot spread check (Binance / OKX / Gate) strictly comparing
+     * identical quote-currency pairs. Never fails fetchCandles if offline.
      */
     private suspend fun fetchQuickCrossExchangeSpreadPct(canonical: String): Double? {
-        if (!canonical.endsWith("USDT") || isSilverSymbol(canonical)) return null
+        if (isSilverSymbol(canonical)) return null
+        val (base, quote) = extractBaseAndQuote(canonical) ?: return null
         return runCatching {
             coroutineScope {
                 val binJob = async {
                     runCatching {
-                        val root = JSONObject(httpGet("https://data-api.binance.vision/api/v3/ticker/price?symbol=$canonical", 3_500L))
+                        val root = JSONObject(httpGet("https://data-api.binance.vision/api/v3/ticker/price?symbol=${base}${quote}", 3_500L))
                         parseFinitePositive(root.optString("price"))
                     }.getOrNull()
                 }
                 val okxJob = async {
                     runCatching {
-                        val inst = "${canonical.removeSuffix("USDT")}-USDT"
-                        val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/ticker?instId=$inst", 3_500L))
+                        val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/ticker?instId=${base}-${quote}", 3_500L))
                         parseFinitePositive(root.optJSONArray("data")?.optJSONObject(0)?.optString("last"))
                     }.getOrNull()
                 }
                 val gateJob = async {
                     runCatching {
-                        val pair = "${canonical.removeSuffix("USDT")}_USDT"
-                        val arr = JSONArray(httpGet("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=$pair", 3_500L))
+                        val arr = JSONArray(httpGet("https://api.gateio.ws/api/v4/spot/tickers?currency_pair=${base}_${quote}", 3_500L))
                         parseFinitePositive(arr.optJSONObject(0)?.optString("last"))
                     }.getOrNull()
                 }
@@ -917,7 +922,7 @@ class MarketDataRepository {
             )
         } catch (_: Exception) {
             try {
-                val inst = symbol.replace("USDT", "-USDT")
+                val inst = extractBaseAndQuote(symbol)?.let { (b, q) -> "$b-$q" } ?: symbol
                 val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/ticker?instId=$inst", 7_000L))
                 val item = root.getJSONArray("data").getJSONObject(0)
                 val last = item.optString("last").toDoubleOrNull() ?: 0.0
@@ -1046,7 +1051,7 @@ class MarketDataRepository {
     /**
      * Concurrent cross-exchange spot ticker aggregator across all available providers
      * (Binance, OKX, KuCoin, Gate, MEXC & full Kraken catalog) supporting USDT/USDC/FDUSD/USD
-     * with per-exchange drop-reason auditing and cross-exchange spread calculation.
+     * while preserving exact quote currencies with per-exchange drop-reason auditing.
      */
     suspend fun fetchAllUsdtTickers(minQuoteVol: Double = DEFAULT_TICKER_MIN_QUOTE_VOL): List<MarketTicker> = coroutineScope {
         val sources: List<Pair<String, suspend () -> List<MarketTicker>>> = listOf(
@@ -1124,11 +1129,12 @@ class MarketDataRepository {
                     }
                     val prev = bySymbol[t.symbol]
                     val meta = KNOWN_BY_SYMBOL[t.symbol]
+                    val quote = extractBaseAndQuote(t.symbol)?.second ?: "USDT"
                     if (prev == null) {
                         bySymbol[t.symbol] = MarketSearchResult(
                             symbol = t.symbol,
                             baseAsset = t.baseAsset,
-                            displayName = meta?.name ?: "${t.baseAsset} / USDT",
+                            displayName = meta?.name ?: "${t.baseAsset} / $quote",
                             price = t.price,
                             change24hPct = t.change24hPct,
                             quoteVolume24h = t.quoteVolume24h,
@@ -1206,7 +1212,7 @@ class MarketDataRepository {
                 val name = c.optString("name").trim()
                 if (sym.isBlank() || sym.length > 14 || !sym.all { it.isLetterOrDigit() }) continue
                 val rank = if (c.isNull("market_cap_rank")) null else c.optInt("market_cap_rank", 0).takeIf { it > 0 }
-                val usdtSym = if (sym.endsWith("USDT") || sym.endsWith("USD")) sym else "${sym}USDT"
+                val usdtSym = if (SUPPORTED_QUOTES.any { sym.endsWith(it) && sym.length > it.length }) sym else "${sym}USDT"
                 out.add(
                     MarketSearchResult(
                         symbol = usdtSym,
@@ -1236,7 +1242,7 @@ class MarketDataRepository {
                 audit.drop("unsupported_quote")
                 continue
             }
-            val (base, _) = parsed
+            val (base, quote) = parsed
             if (base in EXCLUDED_STABLE_BASES) {
                 audit.drop("excluded_stablecoin")
                 continue
@@ -1258,7 +1264,7 @@ class MarketDataRepository {
             audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = "${base}USDT",
+                    symbol = "${base}${quote}",
                     baseAsset = base,
                     price = price,
                     change24hPct = o.optString("priceChangePercent").toDoubleOrNull() ?: 0.0,
@@ -1287,7 +1293,7 @@ class MarketDataRepository {
                 audit.drop("unsupported_quote")
                 continue
             }
-            val (base, _) = parsed
+            val (base, quote) = parsed
             if (base in EXCLUDED_STABLE_BASES) {
                 audit.drop("excluded_stablecoin")
                 continue
@@ -1311,7 +1317,7 @@ class MarketDataRepository {
             audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = "${base}USDT",
+                    symbol = "${base}${quote}",
                     baseAsset = base,
                     price = price,
                     change24hPct = if (chg.isFinite()) chg else 0.0,
@@ -1340,7 +1346,7 @@ class MarketDataRepository {
                 audit.drop("unsupported_quote")
                 continue
             }
-            val (base, _) = parsed
+            val (base, quote) = parsed
             if (base in EXCLUDED_STABLE_BASES) {
                 audit.drop("excluded_stablecoin")
                 continue
@@ -1363,7 +1369,7 @@ class MarketDataRepository {
             audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = "${base}USDT",
+                    symbol = "${base}${quote}",
                     baseAsset = base,
                     price = price,
                     change24hPct = if (chg.isFinite()) chg else 0.0,
@@ -1391,7 +1397,7 @@ class MarketDataRepository {
                 audit.drop("unsupported_quote")
                 continue
             }
-            val (base, _) = parsed
+            val (base, quote) = parsed
             if (base in EXCLUDED_STABLE_BASES) {
                 audit.drop("excluded_stablecoin")
                 continue
@@ -1413,7 +1419,7 @@ class MarketDataRepository {
             audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = "${base}USDT",
+                    symbol = "${base}${quote}",
                     baseAsset = base,
                     price = price,
                     change24hPct = o.optString("change_percentage").toDoubleOrNull() ?: 0.0,
@@ -1441,7 +1447,7 @@ class MarketDataRepository {
                 audit.drop("unsupported_quote")
                 continue
             }
-            val (base, _) = parsed
+            val (base, quote) = parsed
             if (base in EXCLUDED_STABLE_BASES) {
                 audit.drop("excluded_stablecoin")
                 continue
@@ -1463,7 +1469,7 @@ class MarketDataRepository {
             audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = "${base}USDT",
+                    symbol = "${base}${quote}",
                     baseAsset = base,
                     price = price,
                     change24hPct = o.optString("priceChangePercent").toDoubleOrNull() ?: 0.0,
@@ -1480,7 +1486,7 @@ class MarketDataRepository {
 
     /**
      * Full Kraken market scanner: fetches all online AssetPairs (USD/USDT/USDC) and queries
-     * their live tickers in batches instead of a hardcoded major-only list.
+     * their live tickers in batches while preserving each pair's real quote currency.
      */
     private suspend fun fetchKrakenTickers(minQuoteVol: Double): List<MarketTicker> {
         val audit = AuditCounter("KRAKEN")
@@ -1491,7 +1497,7 @@ class MarketDataRepository {
             return emptyList()
         }
 
-        val validPairs = LinkedHashMap<String, String>() // pairKey -> normalizedBase
+        val validPairs = LinkedHashMap<String, Pair<String, String>>() // pairKey -> (normalizedBase, quote)
         val pairKeys = pairsResult.keys()
         while (pairKeys.hasNext()) {
             val pairKey = pairKeys.next()
@@ -1513,6 +1519,7 @@ class MarketDataRepository {
                 continue
             }
             val baseClean = normalizeKrakenBase(parsed.first)
+            val quote = parsed.second
             if (baseClean in EXCLUDED_STABLE_BASES) {
                 audit.drop("excluded_stablecoin")
                 continue
@@ -1521,7 +1528,7 @@ class MarketDataRepository {
                 audit.drop("leveraged_token")
                 continue
             }
-            validPairs[pairKey] = baseClean
+            validPairs[pairKey] = baseClean to quote
         }
 
         val out = mutableListOf<MarketTicker>()
@@ -1542,7 +1549,7 @@ class MarketDataRepository {
                     audit.drop("missing_ticker_payload")
                     continue
                 }
-                val baseClean = validPairs[pairKey] ?: continue
+                val (baseClean, quote) = validPairs[pairKey] ?: continue
                 val price = parseFinitePositive(o.optJSONArray("c")?.optString(0))
                 if (price == null) {
                     audit.drop("invalid_price")
@@ -1561,7 +1568,7 @@ class MarketDataRepository {
                 audit.accepted++
                 out.add(
                     MarketTicker(
-                        symbol = "${baseClean}USDT",
+                        symbol = "${baseClean}${quote}",
                         baseAsset = baseClean,
                         price = price,
                         change24hPct = if (chg.isFinite()) chg else 0.0,
@@ -1581,7 +1588,9 @@ class MarketDataRepository {
      * 4-Source Live News + Alternative.me Fear & Greed Index
      */
     suspend fun fetchNewsAndSentiment(symbol: String): NewsSnapshot = coroutineScope {
-        val base = normalizeSymbol(symbol).removeSuffix("USDT").removeSuffix("USD")
+        val canonical = normalizeSymbol(symbol)
+        val base = extractBaseAndQuote(canonical)?.first
+            ?: canonical.removeSuffix("USDT").removeSuffix("USDC").removeSuffix("FDUSD").removeSuffix("USD")
         val fngJob = async { fetchFearAndGreed() }
         val newsJob = async { fetchNewsItems(base) }
 
@@ -1714,7 +1723,7 @@ class MarketDataRepository {
     }
 
     private suspend fun fetchOkxKlines(symbol: String, interval: String, limit: Int): List<Candle> {
-        val instId = if (symbol.endsWith("USDT")) "${symbol.removeSuffix("USDT")}-USDT" else symbol
+        val instId = extractBaseAndQuote(symbol)?.let { (b, q) -> "$b-$q" } ?: symbol
         val bar = when (interval) {
             "15m" -> "15m"
             "1h" -> "1H"
@@ -1745,7 +1754,7 @@ class MarketDataRepository {
     }
 
     private suspend fun fetchKucoinKlines(symbol: String, interval: String, limit: Int): List<Candle> {
-        val kSym = if (symbol.endsWith("USDT")) "${symbol.removeSuffix("USDT")}-USDT" else symbol
+        val kSym = extractBaseAndQuote(symbol)?.let { (b, q) -> "$b-$q" } ?: symbol
         val type = when (interval) {
             "15m" -> "15min"
             "1h" -> "1hour"
@@ -1777,7 +1786,7 @@ class MarketDataRepository {
     }
 
     private suspend fun fetchGateKlines(symbol: String, interval: String, limit: Int): List<Candle> {
-        val pair = if (symbol.endsWith("USDT")) "${symbol.removeSuffix("USDT")}_USDT" else symbol
+        val pair = extractBaseAndQuote(symbol)?.let { (b, q) -> "${b}_${q}" } ?: symbol
         val url = "https://api.gateio.ws/api/v4/spot/candlesticks?currency_pair=$pair&interval=$interval&limit=${limit.coerceIn(50, 500)}"
         return parseGateBody(httpGet(url))
     }
@@ -1812,8 +1821,13 @@ class MarketDataRepository {
     }
 
     private suspend fun fetchKrakenKlines(symbol: String, interval: String, limit: Int): List<Candle> {
-        val base = symbol.removeSuffix("USDT").let { if (it == "BTC") "XBT" else it }
-        val pair = "${base}USD"
+        val (rawBase, quote) = extractBaseAndQuote(symbol) ?: (symbol to "USD")
+        val krakenBase = when (rawBase) {
+            "BTC" -> "XBT"
+            "DOGE" -> "XDG"
+            else -> rawBase
+        }
+        val pair = "${krakenBase}${quote}"
         val kInt = when (interval) {
             "15m" -> 15
             "1h" -> 60
