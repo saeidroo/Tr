@@ -57,7 +57,7 @@ object TriBrainConsensusEngine {
             else -> SignalDirection.NEUTRAL
         }
 
-        // Real Multi-Timeframe agreement check (especially 4h & 1d macro structure!)
+        // Real Multi-Timeframe agreement check (only evaluating non-null timeframes with valid direction)
         val validMtf = mtfAlignments.filter { it.available }
         val mtfAlignedCount = if (candidateDir == SignalDirection.NEUTRAL) 0
         else validMtf.count { it.direction == candidateDir }
@@ -65,24 +65,29 @@ object TriBrainConsensusEngine {
         else validMtf.count { it.direction != SignalDirection.NEUTRAL && it.direction != candidateDir }
         val mtfAgreementRatio = if (validMtf.isNotEmpty()) mtfAlignedCount.toDouble() / validMtf.size.toDouble() else 0.5
 
-        val htf4h = validMtf.firstOrNull { it.timeframe == "4h" }
-        val htf1d = validMtf.firstOrNull { it.timeframe == "1d" }
-        val htf1w = validMtf.firstOrNull { it.timeframe == "1w" }
+        val htf4h = validMtf.firstOrNull { it.timeframe == "4h" }?.takeIf { it.direction != SignalDirection.NEUTRAL }
+        val htf1d = validMtf.firstOrNull { it.timeframe == "1d" }?.takeIf { it.direction != SignalDirection.NEUTRAL }
+        val htf1w = validMtf.firstOrNull { it.timeframe == "1w" }?.takeIf { it.direction != SignalDirection.NEUTRAL }
         val macroHtf = htf1w ?: htf1d ?: htf4h
-        val strictHtfConflict = candidateDir != SignalDirection.NEUTRAL &&
-            (
-                (htf4h?.direction != SignalDirection.NEUTRAL && htf4h?.direction != candidateDir &&
-                    htf1d?.direction != SignalDirection.NEUTRAL && htf1d?.direction != candidateDir) ||
-                    (htf1d != null && htf1d.direction != SignalDirection.NEUTRAL && htf1d.direction != candidateDir && htf1d.adx >= 18.0) ||
-                    (htf1w != null && htf1w.direction != SignalDirection.NEUTRAL && htf1w.direction != candidateDir)
-                )
-        // Alexander Elder Triple Screen: when higher-timeframe tide (1w/1d) is available, require active HTF tide confirmation (no neutral HTF chop)
+
+        val htf4hOpposes = candidateDir != SignalDirection.NEUTRAL && htf4h != null && htf4h.direction != candidateDir
+        val htf1dOpposes = candidateDir != SignalDirection.NEUTRAL && htf1d != null && htf1d.direction != candidateDir
+        val htf1wOpposes = candidateDir != SignalDirection.NEUTRAL && htf1w != null && htf1w.direction != candidateDir
+
+        val strictHtfConflict = candidateDir != SignalDirection.NEUTRAL && (
+            (htf4hOpposes && htf1dOpposes) ||
+                (htf1dOpposes && htf1d.adx >= 18.0) ||
+                htf1wOpposes
+            )
+
+        // Alexander Elder Triple Screen: evaluate tide only when an active (non-neutral) higher timeframe exists
         val htfNoTideConfirmation = candidateDir != SignalDirection.NEUTRAL &&
             macroHtf != null &&
             macroHtf.direction != candidateDir
+
         val htfFullConfluence = candidateDir != SignalDirection.NEUTRAL && (
             (htf1w != null && htf1w.direction == candidateDir) ||
-                (htf4h?.direction == candidateDir && htf1d?.direction == candidateDir)
+                (htf4h != null && htf4h.direction == candidateDir && htf1d != null && htf1d.direction == candidateDir)
             )
 
         val atrSafe = tech.atr14.coerceAtLeast(tech.lastClose * 0.002)
@@ -326,10 +331,10 @@ object TriBrainConsensusEngine {
             rejCodes.add("MACRO_RISK_OFF")
         }
         if (strictHtfConflict) {
-            vetoes.add("تضاد مستقیم با روند واقعی تایم‌فریم‌های بالاتر (4h / 1d / 1w)")
+            vetoes.add("تضاد مستقیم با روند تایم‌فریم‌های بالاتر در دسترس (4h / 1d / 1w)")
             rejCodes.add("MTF_HTF_CONFLICT")
         } else if (htfNoTideConfirmation) {
-            vetoes.add("عدم تایید روند تایم‌فریم بالاتر (${macroHtf.timeframe} خنثی/رنج است؛ ورود خلاف قانون سه‌صفحه‌ای)")
+            vetoes.add("عدم تایید روند تایم‌فریم بالاتر (${macroHtf?.timeframe} خلاف جهت است؛ ورود خلاف قانون سه‌صفحه‌ای)")
             rejCodes.add("MTF_NO_TIDE")
         } else if (candidateDir != SignalDirection.NEUTRAL && mtfOppositeCount >= 2 && mtfAlignedCount < 2) {
             vetoes.add("عدم تایید کافی در تایم‌فریم‌های چندگانه (MTF)")
