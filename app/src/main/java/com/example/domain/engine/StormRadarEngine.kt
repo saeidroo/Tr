@@ -17,6 +17,7 @@ import com.example.domain.model.TimeframeAlignment
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
@@ -26,19 +27,30 @@ import kotlin.math.ln
 /**
  * Whole-Market Early-Move Radar & Opportunity Scanner (NO AutoPilot!).
  *
- * V6.1 Upgrades:
- * - Excludes stablecoins/wrapped pegged tokens AND (by default) mega-cap coins to hunt true
- *   early-ignition setups across the ENTIRE active market (~400+ coins, up to 48 deep-scanned).
- * - Coiled-volatility pre-screen favors tight-range breakout coils (2.5%..10% 24h range) over
- *   already-exhausted >30% vertical spikes.
- * - Early-Ignition-aware structure alignment: doesn't falsely reject fresh squeeze breakouts
- *   just because slower EMA200 is still neutral, while still blocking true counter-trend traps.
+ * V8.0 Upgrades:
+ * - Removes the fixed 48-coin deep-scan cap; scans the entire eligible market in fair batches.
+ * - Preserves newly-active & lower-volume (MICRO) opportunities with dedicated liquidity risk controls.
+ * - Reports exact deep-analyzed, skipped/failed, and total market ticker counts.
+ * - Evaluates the full 5-timeframe stack: 15m, 1h, 4h, 1d, 1w with true HTF hierarchy filtering.
  */
 class StormRadarEngine(
     private val marketRepo: MarketDataRepository
 ) {
 
     companion object {
+        val SUPPORTED_TIMEFRAMES = listOf("15m", "1h", "4h", "1d", "1w")
+
+        private val TIMEFRAME_RANK = mapOf(
+            "15m" to 1,
+            "1h" to 2,
+            "4h" to 3,
+            "1d" to 4,
+            "1w" to 5
+        )
+
+        private const val STANDARD_MIN_QUOTE_VOL = 300_000.0
+        private const val MICRO_MIN_QUOTE_VOL = 100_000.0
+
         val MAJOR_COINS = setOf(
             "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT",
             "DOGEUSDT", "TRXUSDT", "TONUSDT", "AVAXUSDT", "LINKUSDT", "LTCUSDT"
@@ -50,20 +62,36 @@ class StormRadarEngine(
             "WBTCUSDT", "WBETHUSDT"
         )
 
+        fun normalizeInterval(interval: String): String {
+            val normalized = interval.lowercase()
+            return if (normalized in SUPPORTED_TIMEFRAMES) normalized else "4h"
+        }
+
+        private fun isFreshLowCapCandidate(t: MarketTicker): Boolean {
+            if (t.quoteVolume24h !in MICRO_MIN_QUOTE_VOL..<STANDARD_MIN_QUOTE_VOL) return false
+            val absChg = abs(t.change24hPct)
+            val rangePct = ((t.high24h - t.low24h).coerceAtLeast(0.0) / t.price.coerceAtLeast(1e-9)) * 100.0
+            // تازه فعال شده: تحرک واقعی دارد اما هنوز در فاز پامپ/دامپ افراطی و غیرقابل کنترل نیست
+            return absChg in 1.5..22.0 && rangePct in 2.0..28.0
+        }
+
         /**
-         * Pure helper for selecting diverse whole-market radar scan targets (testable offline!).
+         * انتخاب عادلانه هدف‌های کل بازار بدون محدودیت ثابت ۴۸ ارز.
+         * - اگر maxTargets برابر null یا <= 0 باشد، کل فهرست واجد شرایط برگردانده می‌شود.
+         * - در صورت ارسال maxTargets، پوشش دوره‌ای (Round-Robin) روی کل فهرست انجام می‌شود.
          */
         fun selectMarketTargets(
             allTickers: List<MarketTicker>,
             excludeMajors: Boolean,
             batchCursor: Int,
-            maxTargets: Int = 48
+            maxTargets: Int? = null
         ): List<MarketTicker> {
             val basePool = allTickers.filter { t ->
+                val volEligible = t.quoteVolume24h >= STANDARD_MIN_QUOTE_VOL || isFreshLowCapCandidate(t)
                 t.symbol.endsWith("USDT") &&
                     t.symbol !in STABLE_OR_PEGGED &&
                     t.price > 0.0 &&
-                    t.quoteVolume24h >= 300_000.0 &&
+                    volEligible &&
                     (!excludeMajors || t.symbol !in MAJOR_COINS)
             }.distinctBy { it.symbol }
             if (basePool.isEmpty()) return emptyList()
@@ -87,37 +115,37 @@ class StormRadarEngine(
                     rangePos in 0.14..0.38 -> 11.0
                     else -> 4.0
                 }
-                val liqScore = ln((t.quoteVolume24h / 300_000.0).coerceAtLeast(1.0)) * 3.0
-                val nonMajorBoost = if (t.quoteVolume24h in 450_000.0..150_000_000.0 && t.symbol !in MAJOR_COINS) 13.0 else 0.0
-                return freshMoveScore + coilTightnessBonus + coilPosBonus + liqScore + nonMajorBoost
+                val liqScore = ln((t.quoteVolume24h / MICRO_MIN_QUOTE_VOL).coerceAtLeast(1.0)) * 2.5
+                val nonMajorBoost = if (t.quoteVolume24h in MICRO_MIN_QUOTE_VOL..150_000_000.0 && t.symbol !in MAJOR_COINS) 13.0 else 0.0
+                val freshMicroBonus = if (isFreshLowCapCandidate(t)) 8.0 else 0.0
+                return freshMoveScore + coilTightnessBonus + coilPosBonus + liqScore + nonMajorBoost + freshMicroBonus
             }
 
             val ranked = basePool.sortedByDescending { preScreenScore(it) }
-            val topHalfCount = (maxTargets * 2) / 3
-            val selected = LinkedHashMap<String, MarketTicker>()
 
-            ranked.take(topHalfCount).forEach { selected[it.symbol] = it }
-
-            val rest = ranked.drop(topHalfCount)
-            if (rest.isNotEmpty() && selected.size < maxTargets) {
-                val need = maxTargets - selected.size
-                val startIdx = ((batchCursor * need) % rest.size).coerceAtLeast(0)
-                for (k in 0 until minOf(need, rest.size)) {
-                    val item = rest[(startIdx + k) % rest.size]
-                    selected.putIfAbsent(item.symbol, item)
-                }
+            // حالت پوشش کامل بازار (بدون سقف ثابت ۴۸ ارز)
+            if (maxTargets == null || maxTargets <= 0 || ranked.size <= maxTargets) {
+                return ranked
             }
-            return selected.values.take(maxTargets)
+
+            // حالت دسته‌ای با پوشش عادلانه کل فهرست (چرخش روی همه ارزها، نه فقط یک‌سوم پایانی)
+            val startIdx = ((batchCursor * maxTargets) % ranked.size).coerceAtLeast(0)
+            val selected = ArrayList<MarketTicker>(maxTargets)
+            for (k in 0 until maxTargets) {
+                selected.add(ranked[(startIdx + k) % ranked.size])
+            }
+            return selected
         }
 
         fun classifyMarketTier(symbol: String, quoteVolume24h: Double): String = when {
             symbol in MAJOR_COINS || quoteVolume24h >= 250_000_000.0 -> "MAJOR"
             quoteVolume24h >= 25_000_000.0 -> "MID"
-            else -> "SMALL"
+            quoteVolume24h >= 2_000_000.0 -> "SMALL"
+            else -> "MICRO"
         }
 
         /**
-         * Pure, deterministic Early-Move Radar candidate evaluator (V7.5 Institutional Precision).
+         * Pure, deterministic Early-Move Radar candidate evaluator.
          * Shared by live scanning AND walk-forward historical benchmarking so zero divergence exists.
          */
         fun evaluateCandidate(
@@ -137,12 +165,16 @@ class StormRadarEngine(
             dailyClosedBars: List<com.example.domain.model.Candle>? = null
         ): RadarCandidate? {
             if (closed.size < 45) return null
+            val normInterval = normalizeInterval(interval)
             val tech = precomputedTech ?: TechnicalBrainEngine.analyze(closed)
             val hist = precomputedHist ?: HistoricalBrainEngine.evaluate(closed, histModel, btcClosed)
             val rScore = RadarLearningEngine.scoreLatest(closed, radarModel, btcTrend)
 
             val price = closed.last().close.coerceAtLeast(1e-9)
             val atr = tech.atr14.coerceAtLeast(price * 0.002)
+            val tier = classifyMarketTier(ticker.symbol, ticker.quoteVolume24h)
+            val isLowLiquidity = ticker.quoteVolume24h < STANDARD_MIN_QUOTE_VOL
+            val isMicroTier = tier == "MICRO"
 
             val coinRet6Pct = if (closed.size >= 7) {
                 val b6 = closed[closed.size - 7].close.coerceAtLeast(1e-9)
@@ -154,16 +186,17 @@ class StormRadarEngine(
                 val b3 = closed[closed.size - 4].close.coerceAtLeast(1e-9)
                 abs(((price - b3) / b3) * 100.0)
             } else 0.0
-            val parabolicChase = ret3AbsPct >= 14.0
+            // کنترل ریسک سخت‌گیرانه‌تر برای ارزهای کم‌حجم در برابر اسپایک‌های ناگهانی
+            val parabolicChase = ret3AbsPct >= if (isLowLiquidity) 11.0 else 14.0
 
             // 12-Bar True Base Breakout / Breakdown detection (VCP / Wyckoff early move)
+            val minBreakoutRvol = if (isLowLiquidity) 1.35 else 1.15
             val prior12 = closed.subList(closed.size - 13, closed.size - 1)
             val prior12High = prior12.maxOf { it.high }
             val prior12Low = prior12.minOf { it.low }
-            val bullBreakout = !parabolicChase && price > prior12High && tech.rvol >= 1.15
-            val bearBreakdown = !parabolicChase && price < prior12Low && tech.rvol >= 1.15
+            val bullBreakout = !parabolicChase && price > prior12High && tech.rvol >= minBreakoutRvol
+            val bearBreakdown = !parabolicChase && price < prior12Low && tech.rvol >= minBreakoutRvol
 
-            // Determine primary direction from aligned Radar Learner + Technical/Historical structure
             val pumpDominant = when {
                 tech.direction == SignalDirection.LONG && hist.direction == SignalDirection.LONG -> true
                 tech.direction == SignalDirection.SHORT && hist.direction == SignalDirection.SHORT -> false
@@ -173,7 +206,7 @@ class StormRadarEngine(
             val isLong = rawDir == SignalDirection.LONG
             val isBaseBreakout = (isLong && bullBreakout) || (!isLong && bearBreakdown)
 
-            // Volatility Contraction Ratio (VCR = ATR5 / ATR20) for true VCP early coiling
+            // Volatility Contraction Ratio (VCR = ATR5 / ATR20)
             val atr5Last = IndicatorMath.atr(closed, 5).lastOrNull() ?: atr
             val atr20Last = IndicatorMath.atr(closed, 20).lastOrNull()?.coerceAtLeast(1e-9) ?: atr
             val vcr = atr5Last / atr20Last
@@ -184,10 +217,10 @@ class StormRadarEngine(
             val bosConfirmed = tech.priceAction.bosBodyConfirmed
             val isFreshIgnition = !parabolicChase && (
                 bosConfirmed || isBaseBreakout || kumoAlignedBreakout || tech.squeezeRelease ||
-                    (tightVcpCoil && tech.rvol >= 1.15)
+                    (tightVcpCoil && tech.rvol >= minBreakoutRvol)
                 )
 
-            // Institutional Anti-Trap Shield (eliminates choppy, Chikou-blocked, counter-SuperTrend, mid-range, & rejection-bar traps)
+            // Institutional Anti-Trap Shield
             val signedEma20DistAtr = if (isLong) (price - tech.ema20) / atr else (tech.ema20 - price) / atr
             val signedKijunDistAtr = if (isLong) tech.ichimoku.kijunDistAtr else -tech.ichimoku.kijunDistAtr
             val signedRet3Atr = if (isLong) tech.ret3Atr else -tech.ret3Atr
@@ -213,16 +246,28 @@ class StormRadarEngine(
             val notClimaxOk = !parabolicChase && (signedEma20DistAtr <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60)
             val opposingFakeout = (isLong && tech.priceAction.fakeoutWarningFa.contains("صعودی")) ||
                 (!isLong && tech.priceAction.fakeoutWarningFa.contains("نزولی"))
+            // کنترل ریسک ارز کم‌حجم: عدم وجود اختلاف قیمت شدید بین‌صرافی و تایید حجم نسبی
+            val lowLiquidityRiskOk = !isLowLiquidity || (!ticker.priceDiscrepancyFlag && tech.rvol >= 1.25)
 
             val eliteRadarShieldOk = outsideKumoOk && chikouOk && tkAlignedOk &&
                 cmfAlignedOk && stAlignedOk && ppoAlignedOk && analogOk && adxOk &&
                 erOk && chopOk && momentumThrustOk && kijunOk &&
-                triggerCandleOk && frontierEdgeOk && notClimaxOk && !opposingFakeout
+                triggerCandleOk && frontierEdgeOk && notClimaxOk && !opposingFakeout &&
+                lowLiquidityRiskOk
 
-            val validHtf = mtfAlignments?.filter { it.available && it.timeframe != interval } ?: emptyList()
+            // فیلتر دقیق HTF بر اساس سلسله‌مراتب تایم‌فریم‌ها (15m < 1h < 4h < 1d < 1w)
+            val currentRank = TIMEFRAME_RANK[normInterval] ?: 3
+            val validHtf = mtfAlignments?.filter {
+                it.available && (TIMEFRAME_RANK[it.timeframe.lowercase()] ?: 0) > currentRank
+            } ?: emptyList()
+
             val strongHtfConflict = validHtf.any {
                 it.direction != SignalDirection.NEUTRAL && it.direction != rawDir && it.adx >= 22.0 && it.trendStrength >= 0.45
             }
+            val alignedMtfCount = mtfAlignments?.count {
+                it.available && it.direction == rawDir
+            } ?: 0
+
             val structureAgrees = eliteRadarShieldOk && !strongHtfConflict && if (isLong) {
                 tech.direction == SignalDirection.LONG && hist.direction == SignalDirection.LONG &&
                     tech.score0To10 >= 5.65 && hist.netEdge >= 0.04
@@ -242,22 +287,23 @@ class StormRadarEngine(
             val vcpCoilBonus = if (tightVcpCoil && isFreshIgnition && structureAgrees) 3.0 else 0.0
             val ichiPaBonus = (if (kumoAlignedBreakout && structureAgrees) 3.5 else 0.0) +
                 (if (tech.priceAction.patternDirection == rawDir && abs(tech.priceAction.patternStrength) >= 0.65 && structureAgrees) 3.0 else 0.0)
+            val mtfConsensusBonus = if (structureAgrees && alignedMtfCount >= 3) 2.5 else 0.0
             val marketWindBonus = if (finalDir != SignalDirection.NEUTRAL && marketTrend != null && finalDir == marketTrend.direction) 2.0 else 0.0
             val chasePenalty = if (!notClimaxOk) 10.0 else 0.0
+            val lowLiqPenalty = if (isLowLiquidity) 4.0 else 0.0
 
             val rawUnified = IndicatorMath.clamp(
                 bestProb * 0.38 +
                     (if (isLong) tech.score0To100 else 100.0 - tech.score0To100) * 0.38 +
                     (if (isLong) hist.score0To100 else 100.0 - hist.score0To100) * 0.24 +
-                    rsBonus + breakoutBonus + vcpCoilBonus + ichiPaBonus + marketWindBonus - chasePenalty,
+                    rsBonus + breakoutBonus + vcpCoilBonus + ichiPaBonus + mtfConsensusBonus + marketWindBonus -
+                    chasePenalty - lowLiqPenalty,
                 5.0, 98.0
             )
-            // Honest conflict discount: unshielded or contradictory WATCH items never outscore aligned hunts
             val unifiedScore = if (structureAgrees) rawUnified else minOf(52.0, rawUnified * 0.72)
 
             val pThr = (radarModel.metrics.pumpThreshold * 100.0).coerceIn(55.0, 68.0)
             val dThr = (radarModel.metrics.dumpThreshold * 100.0).coerceIn(54.0, 68.0)
-            val tier = classifyMarketTier(ticker.symbol, ticker.quoteVolume24h)
             val riskOffGuardOk = (marketTrend == null) || marketTrend.score0To100 > 38.0 || rsVsBtcPct >= 1.5
 
             val bucket = when {
@@ -277,11 +323,13 @@ class StormRadarEngine(
                 else -> RadarBucket.WATCH
             }
 
+            // محدودیت گرید S برای ارزهای بسیار کم‌حجم جهت کنترل ریسک
             val huntGrade = when {
                 finalDir != SignalDirection.NEUTRAL &&
                     (bucket == RadarBucket.EARLY_IGNITION || bucket == RadarBucket.ACTIVE_DUMP) &&
                     dirClosePos >= 0.50 &&
-                    unifiedScore >= 68.0 -> "S"
+                    unifiedScore >= 68.0 &&
+                    (!isLowLiquidity || tech.rvol >= 1.6) -> "S"
                 finalDir != SignalDirection.NEUTRAL &&
                     bucket != RadarBucket.WATCH &&
                     unifiedScore >= 62.0 -> "A"
@@ -290,15 +338,18 @@ class StormRadarEngine(
             }
 
             val targetPct = maxOf(1.8, tech.atrPct * 1.6)
-            val stopPct = maxOf(1.2, tech.atrPct * 1.4)
+            // حد ضرر منطقی‌تر برای ارزهای کم‌حجم‌تر با نوسان بالاتر
+            val stopPct = maxOf(if (isMicroTier) 1.5 else 1.2, tech.atrPct * if (isMicroTier) 1.55 else 1.4)
 
             val tierLabel = when (tier) {
+                "MICRO" -> "خُرد/کم‌حجم"
                 "SMALL" -> "کوچک‌مارکت"
                 "MID" -> "میان‌مارکت"
                 else -> "شاخص"
             }
             val reasonFa = buildString {
-                append("[$tierLabel · $interval] ")
+                append("[$tierLabel · $normInterval] ")
+                if (isLowLiquidity) append("کنترل ریسک حجم پایین | ")
                 if (!notClimaxOk) append("هشدار کشیدگی سریع | ")
                 else if (bosConfirmed) append("شکست ساختاری بدنه BOS | ")
                 else if (kumoAlignedBreakout) append("شکست ابر کومو | ")
@@ -309,10 +360,12 @@ class StormRadarEngine(
                 if (tech.priceAction.patternDirection == rawDir && abs(tech.priceAction.patternStrength) >= 0.65) {
                     append("${tech.priceAction.patternNameFa} | ")
                 }
+                if (alignedMtfCount >= 2) append("هم‌راستایی MTF ($alignedMtfCount/5) | ")
                 if (abs(rsVsBtcPct) >= 1.5) append("RS=${"%+.1f".format(rsVsBtcPct)}% | ")
                 append("RVOL ${"%.1f".format(tech.rvol)}x | ")
                 append("تکنیکال ${"%.1f".format(tech.score0To10)}/10 | ")
                 when {
+                    !lowLiquidityRiskOk -> append("ریسک نقدینگی/حجم پایین")
                     !outsideKumoOk -> append("داخل ابر کومو")
                     !chikouOk -> append("چیکو مسدود")
                     !erOk -> append("ER پایین")
@@ -324,11 +377,10 @@ class StormRadarEngine(
                 }
             }
 
-            // Mandatory Genesis 64 Candidate Audit before final CONFIRMED lifecycle assignment
             val genesisAudit = evaluateGenesisAudit(
                 closed = closed,
                 tech = tech,
-                interval = interval,
+                interval = normInterval,
                 source = source,
                 candidateDir = finalDir,
                 btcClosed = btcClosed,
@@ -381,10 +433,6 @@ class StormRadarEngine(
             )
         }
 
-        /**
-         * Independent Genesis 64 candidate evaluation. Evaluates quality & directional evidence cleanly
-         * without altering candidate membership or ranking.
-         */
         fun evaluateGenesisAudit(
             closed: List<com.example.domain.model.Candle>,
             tech: com.example.domain.model.TechnicalBrainResult,
@@ -447,6 +495,9 @@ class StormRadarEngine(
             if (ticker.priceDiscrepancyFlag) {
                 negatives.add("اختلاف قیمت بین‌صرافی (${"%.2f".format(ticker.crossExchangeSpreadPct ?: 0.0)}%)")
             }
+            if (ticker.quoteVolume24h < STANDARD_MIN_QUOTE_VOL) {
+                negatives.add("نقدینگی پایین ۲۴ ساعته (${"%.0f".format(ticker.quoteVolume24h)}$)")
+            }
             val missing = mutableListOf<String>()
             if (mtfAlignments.isNullOrEmpty() || mtfAlignments.count { it.available } < 2) {
                 missing.add("اخبار و MTF کامل در اسکن سریع محدود است (توصیه: تحلیل کامل)")
@@ -496,11 +547,15 @@ class StormRadarEngine(
         val topLosers: List<MarketTicker>,
         val topVolume: List<MarketTicker>,
         val newListings: List<MarketTicker>,
-        val totalTickersScanned: Int,
+        val totalTickersScanned: Int, // شمارش واقعی ارزهای تحلیل‌شده با موفقیت
         val excludedMajors: Boolean = true,
         val scanInterval: String = "4h",
         val scannedAtMs: Long,
-        val marketTrend: MarketTrendPulse? = null
+        val marketTrend: MarketTrendPulse? = null,
+        val totalMarketTickers: Int = 0,
+        val deepTargetsCount: Int = 0,
+        val failedOrSkippedCount: Int = 0,
+        val evaluatedTimeframes: List<String> = SUPPORTED_TIMEFRAMES
     )
 
     suspend fun runLiveScan(
@@ -508,15 +563,36 @@ class StormRadarEngine(
         histModel: HistoricalModelState,
         interval: String = "4h",
         excludeMajors: Boolean = true,
-        maxDeepAnalyze: Int = 48
+        maxDeepAnalyze: Int? = null,
+        batchSize: Int = 32,
+        mtfTimeframes: List<String> = SUPPORTED_TIMEFRAMES,
+        interBatchDelayMs: Long = 120L
     ): RadarScanOutput = coroutineScope {
+        val normInterval = normalizeInterval(interval)
+        val activeTimeframes = mtfTimeframes
+            .map { normalizeInterval(it) }
+            .distinct()
+            .sortedBy { TIMEFRAME_RANK[it] ?: 99 }
+
         val allTickers = marketRepo.fetchAllUsdtTickers()
             .filter { it.symbol !in STABLE_OR_PEGGED }
             .distinctBy { it.symbol }
         if (allTickers.isEmpty()) {
             return@coroutineScope RadarScanOutput(
-                emptyList(), emptyList(), emptyList(), emptyList(), emptyList(),
-                0, excludeMajors, interval, System.currentTimeMillis(), null
+                candidates = emptyList(),
+                topGainers = emptyList(),
+                topLosers = emptyList(),
+                topVolume = emptyList(),
+                newListings = emptyList(),
+                totalTickersScanned = 0,
+                excludedMajors = excludeMajors,
+                scanInterval = normInterval,
+                scannedAtMs = System.currentTimeMillis(),
+                marketTrend = null,
+                totalMarketTickers = 0,
+                deepTargetsCount = 0,
+                failedOrSkippedCount = 0,
+                evaluatedTimeframes = activeTimeframes
             )
         }
 
@@ -525,14 +601,14 @@ class StormRadarEngine(
         val topGainers = marketPool.filter { it.quoteVolume24h >= 500_000.0 }.sortedByDescending { it.change24hPct }.take(15)
         val topLosers = marketPool.filter { it.quoteVolume24h >= 500_000.0 }.sortedBy { it.change24hPct }.take(15)
         val newListings = marketPool
-            .filter { it.quoteVolume24h in 300_000.0..20_000_000.0 && abs(it.change24hPct) >= 2.5 }
+            .filter { it.quoteVolume24h in MICRO_MIN_QUOTE_VOL..20_000_000.0 && abs(it.change24hPct) >= 2.0 }
             .sortedByDescending { abs(it.change24hPct) }
             .take(15)
 
         val cursor = scanCursor.getAndIncrement()
         val targets = selectMarketTargets(allTickers, excludeMajors, cursor, maxDeepAnalyze)
 
-        val btcBatch = runCatching { marketRepo.fetchCandles("BTCUSDT", interval, 120) }.getOrNull()
+        val btcBatch = runCatching { marketRepo.fetchCandles("BTCUSDT", normInterval, 120) }.getOrNull()
         val btcClosed = btcBatch?.closedBars
         val marketTrend = MarketTrendEngine.compute(allTickers, btcClosed)
         val btcTrend = if (btcClosed != null && btcClosed.size >= 50) {
@@ -544,35 +620,29 @@ class StormRadarEngine(
             ((btcClosed.last().close - base) / base) * 100.0
         } else 0.0
 
-        val htfInterval = when (interval.lowercase()) {
-            "15m" -> "1h"
-            "1h" -> "4h"
-            "4h" -> "1d"
-            "1d" -> "1w"
-            else -> "1w"
-        }
-
         val semaphore = Semaphore(8)
-        val candidates = targets.map { ticker ->
-            async {
-                semaphore.withPermit {
-                    runCatching {
-                        val batch = if (ticker.symbol == "BTCUSDT" && btcBatch != null) btcBatch
-                        else marketRepo.fetchCandles(ticker.symbol, interval, 120)
-                        val htfBatch = if (htfInterval != interval) {
-                            runCatching { marketRepo.fetchCandles(ticker.symbol, htfInterval, 120) }.getOrNull()
-                        } else null
-                        val dailyBatch = when {
-                            interval == "1d" -> batch
-                            htfInterval == "1d" -> htfBatch
-                            else -> runCatching { marketRepo.fetchCandles(ticker.symbol, "1d", 60) }.getOrNull()
-                        }
-                        val techLocal = if (batch.closedBars.size >= 45) TechnicalBrainEngine.analyze(batch.closedBars) else null
-                        val mtfList = buildList {
-                            if (techLocal != null) {
+        val effectiveBatchSize = batchSize.coerceAtLeast(1)
+        val allCandidates = mutableListOf<RadarCandidate>()
+        val batches = targets.chunked(effectiveBatchSize)
+
+        for ((batchIndex, batchTargets) in batches.withIndex()) {
+            val batchResults = batchTargets.map { ticker ->
+                async {
+                    semaphore.withPermit {
+                        runCatching {
+                            val primaryBatch = if (ticker.symbol == "BTCUSDT" && btcBatch != null) btcBatch
+                            else marketRepo.fetchCandles(ticker.symbol, normInterval, 120)
+
+                            if (primaryBatch.closedBars.size < 45) return@runCatching null
+
+                            val techLocal = TechnicalBrainEngine.analyze(primaryBatch.closedBars)
+                            var dailyClosedBars: List<com.example.domain.model.Candle>? =
+                                if (normInterval == "1d") primaryBatch.closedBars else null
+
+                            val mtfList = buildList {
                                 add(
                                     TimeframeAlignment(
-                                        interval,
+                                        normInterval,
                                         techLocal.direction,
                                         (techLocal.adx14 / 40.0).coerceIn(0.0, 1.0),
                                         techLocal.bosChochFa,
@@ -581,45 +651,68 @@ class StormRadarEngine(
                                         true
                                     )
                                 )
+                                for (tf in activeTimeframes) {
+                                    if (tf == normInterval) continue
+                                    val limit = if (tf == "1w") 60 else 100
+                                    val tfBatch = runCatching { marketRepo.fetchCandles(ticker.symbol, tf, limit) }.getOrNull()
+                                    if (tf == "1d" && tfBatch != null) {
+                                        dailyClosedBars = tfBatch.closedBars
+                                    }
+                                    if (tfBatch != null && tfBatch.closedBars.size >= 35) {
+                                        add(TechnicalBrainEngine.evaluateTimeframe(tf, tfBatch.closedBars))
+                                    }
+                                }
                             }
-                            if (htfBatch != null && htfBatch.closedBars.size >= 35) {
-                                add(TechnicalBrainEngine.evaluateTimeframe(htfInterval, htfBatch.closedBars))
-                            }
-                            if (dailyBatch != null && dailyBatch !== htfBatch && dailyBatch !== batch && dailyBatch.closedBars.size >= 35) {
-                                add(TechnicalBrainEngine.evaluateTimeframe("1d", dailyBatch.closedBars))
-                            }
-                        }
-                        evaluateCandidate(
-                            ticker = ticker,
-                            closed = batch.closedBars,
-                            btcClosed = btcClosed,
-                            radarModel = radarModel,
-                            histModel = histModel,
-                            interval = interval,
-                            source = batch.source,
-                            marketTrend = marketTrend,
-                            btcTrend = btcTrend,
-                            btcRet6Pct = btcRet6Pct,
-                            precomputedTech = techLocal,
-                            mtfAlignments = mtfList,
-                            dailyClosedBars = dailyBatch?.closedBars
-                        )
-                    }.getOrNull()
+
+                            evaluateCandidate(
+                                ticker = ticker,
+                                closed = primaryBatch.closedBars,
+                                btcClosed = btcClosed,
+                                radarModel = radarModel,
+                                histModel = histModel,
+                                interval = normInterval,
+                                source = primaryBatch.source,
+                                marketTrend = marketTrend,
+                                btcTrend = btcTrend,
+                                btcRet6Pct = btcRet6Pct,
+                                precomputedTech = techLocal,
+                                mtfAlignments = mtfList,
+                                dailyClosedBars = dailyClosedBars
+                            )
+                        }.getOrNull()
+                    }
                 }
+            }.awaitAll().filterNotNull()
+
+            allCandidates.addAll(batchResults)
+
+            if (interBatchDelayMs > 0L && batchIndex < batches.lastIndex) {
+                delay(interBatchDelayMs)
             }
-        }.awaitAll().filterNotNull().distinctBy { it.symbol }.sortedByDescending { candidatePriority(it) }
+        }
+
+        val finalCandidates = allCandidates
+            .distinctBy { it.symbol }
+            .sortedByDescending { candidatePriority(it) }
+
+        val analyzedCount = finalCandidates.size
+        val failedOrSkippedCount = (targets.size - analyzedCount).coerceAtLeast(0)
 
         RadarScanOutput(
-            candidates = candidates,
+            candidates = finalCandidates,
             topGainers = topGainers,
             topLosers = topLosers,
             topVolume = topVolume,
             newListings = newListings,
-            totalTickersScanned = allTickers.size,
+            totalTickersScanned = analyzedCount,
             excludedMajors = excludeMajors,
-            scanInterval = interval,
+            scanInterval = normInterval,
             scannedAtMs = System.currentTimeMillis(),
-            marketTrend = marketTrend
+            marketTrend = marketTrend,
+            totalMarketTickers = allTickers.size,
+            deepTargetsCount = targets.size,
+            failedOrSkippedCount = failedOrSkippedCount,
+            evaluatedTimeframes = activeTimeframes
         )
     }
 
@@ -640,6 +733,7 @@ class StormRadarEngine(
         val capBonus = when (c.marketTier) {
             "SMALL" -> 4.5
             "MID" -> 3.0
+            "MICRO" -> 2.0
             else -> 0.0
         }
         val breakoutBonus = if (c.isBaseBreakout && c.direction != SignalDirection.NEUTRAL) 4.0 else 0.0
