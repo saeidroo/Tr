@@ -728,8 +728,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         radarModel = _uiState.value.radarModel,
                         histModel = _uiState.value.historicalModel,
                         interval = scanTf,
-                        excludeMajors = excludeMajors,
-                        maxDeepAnalyze = 48
+                        excludeMajors = excludeMajors
                     )
                 }
                 // Log actionable direction-keyed episodes without clobbering already-open or resolved episodes today
