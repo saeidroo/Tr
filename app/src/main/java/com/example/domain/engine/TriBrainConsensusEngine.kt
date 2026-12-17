@@ -76,7 +76,7 @@ object TriBrainConsensusEngine {
 
         val strictHtfConflict = candidateDir != SignalDirection.NEUTRAL && (
             (htf4hOpposes && htf1dOpposes) ||
-                (htf1dOpposes && htf1d.adx >= 18.0) ||
+                (htf1d != null && htf1dOpposes && htf1d.adx >= 18.0) ||
                 htf1wOpposes
             )
 
@@ -327,7 +327,7 @@ object TriBrainConsensusEngine {
             rejCodes.add("LIQUIDITY_SWEEP_FAKEOUT")
         }
         if (severeMacroRiskOff) {
-            vetoes.add("نبض کل بازار در وضعیت ریسک‌گریز شدید است (${marketTrend.score0To100.toInt()}/100)؛ ریسک خرید بالا")
+            vetoes.add("نبض کل بازار در وضعیت ریسک‌گریز شدید است (${marketTrend?.score0To100?.toInt() ?: 0}/100)؛ ریسک خرید بالا")
             rejCodes.add("MACRO_RISK_OFF")
         }
         if (strictHtfConflict) {
