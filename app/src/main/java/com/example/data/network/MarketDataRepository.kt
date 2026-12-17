@@ -45,12 +45,99 @@ import kotlin.math.roundToInt
  */
 class MarketDataRepository {
 
+    data class ExchangeCatalogAudit(
+        val exchange: String,
+        val totalReceived: Int,
+        val accepted: Int,
+        val dropped: Int,
+        val dropReasons: Map<String, Int>,
+        val auditedAtMs: Long = System.currentTimeMillis()
+    ) {
+        fun toLogString(): String {
+            val reasons = dropReasons.entries.joinToString(", ") { "${it.key}=${it.value}" }
+            return "[$exchange] received=$totalReceived | accepted=$accepted | dropped=$dropped | reasons={$reasons}"
+        }
+    }
+
+    private class AuditCounter(private val exchange: String) {
+        var received = 0
+        var accepted = 0
+        private val reasons = LinkedHashMap<String, Int>()
+
+        fun drop(reason: String) {
+            reasons[reason] = (reasons[reason] ?: 0) + 1
+        }
+
+        fun build(): ExchangeCatalogAudit {
+            val dropped = reasons.values.sum()
+            return ExchangeCatalogAudit(
+                exchange = exchange,
+                totalReceived = received,
+                accepted = accepted,
+                dropped = dropped,
+                dropReasons = reasons.toMap()
+            )
+        }
+    }
+
     companion object {
         private const val TAG = "MarketDataRepo"
         const val MIN_CLOSED_BARS_FOR_ANALYSIS = 30
         const val CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT = 3.0
+        const val DEFAULT_TICKER_MIN_QUOTE_VOL = 10_000.0
+        const val DEFAULT_CATALOG_MIN_QUOTE_VOL = 2_000.0
         val SUPPORTED_SOURCES = listOf("AUTO", "BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN")
         val SUPPORTED_INTERVALS = listOf("15m", "1h", "4h", "1d", "1w")
+        val SUPPORTED_QUOTES = listOf("USDT", "USDC", "FDUSD", "USD")
+
+        private val EXCLUDED_STABLE_BASES = setOf(
+            "USDT", "USDC", "FDUSD", "TUSD", "USDP", "DAI", "BUSD", "EUR", "GBP", "AUD", "USD1", "PYUSD", "USDE"
+        )
+
+        private val KRAKEN_BASE_ALIASES = mapOf(
+            "XBT" to "BTC",
+            "XXBT" to "BTC",
+            "XDG" to "DOGE",
+            "XETH" to "ETH",
+            "XXRP" to "XRP",
+            "XLTC" to "LTC",
+            "XXLM" to "XLM",
+            "XETC" to "ETC",
+            "XXMR" to "XMR",
+            "XZEC" to "ZEC",
+            "XREP" to "REP"
+        )
+
+        internal fun normalizeKrakenBase(rawBase: String): String {
+            val upper = rawBase.uppercase()
+            return KRAKEN_BASE_ALIASES[upper] ?: upper
+        }
+
+        internal fun isLeveragedBase(base: String): Boolean {
+            return base.endsWith("UP") ||
+                base.endsWith("DOWN") ||
+                base.endsWith("BULL") ||
+                base.endsWith("BEAR") ||
+                base.endsWith("3L") ||
+                base.endsWith("3S") ||
+                base.endsWith("5L") ||
+                base.endsWith("5S")
+        }
+
+        internal fun extractBaseAndQuote(rawSymbol: String): Pair<String, String>? {
+            val clean = rawSymbol.trim().uppercase()
+                .replace("/", "")
+                .replace("-", "")
+                .replace("_", "")
+                .replace(" ", "")
+            for (quote in SUPPORTED_QUOTES) {
+                if (clean.endsWith(quote) && clean.length > quote.length) {
+                    val base = clean.removeSuffix(quote)
+                    if (base.isNotBlank()) return base to quote
+                }
+            }
+            return null
+        }
 
         fun intervalToSeconds(interval: String): Long = when (interval.lowercase()) {
             "1m" -> 60L
@@ -154,7 +241,7 @@ class MarketDataRepository {
                 "GOLD", "XAU", "XAUUSD", "XAUUSDT", "PAXG", "PAXGUSDT", "طلا", "انسطلا" -> "PAXGUSDT"
                 "SILVER", "XAG", "XAGUSD", "XAGUSDT", "SI=F", "SLV", "نقره", "انسنقره" -> "XAGUSD"
                 else -> {
-                    if (clean.endsWith("USDT") || clean.endsWith("USD") || clean.endsWith("USDC")) clean
+                    if (clean.endsWith("USDT") || clean.endsWith("USD") || clean.endsWith("USDC") || clean.endsWith("FDUSD")) clean
                     else "${clean}USDT"
                 }
             }
@@ -337,7 +424,7 @@ class MarketDataRepository {
                 merged.add(
                     primary.copy(
                         symbol = canonical,
-                        baseAsset = canonical.removeSuffix("USDT").removeSuffix("USD"),
+                        baseAsset = canonical.removeSuffix("USDT").removeSuffix("USDC").removeSuffix("FDUSD").removeSuffix("USD"),
                         quoteVolume24h = entries.maxOf { it.quoteVolume24h },
                         source = sourceLabel,
                         fetchedAtMs = nowMs,
@@ -372,6 +459,7 @@ class MarketDataRepository {
         }
     }
 
+    private val catalogAuditMap = ConcurrentHashMap<String, ExchangeCatalogAudit>()
     private val candleCache = ConcurrentHashMap<String, Pair<Long, CandleBatch>>()
     private val spreadCache = ConcurrentHashMap<String, Pair<Long, Double>>()
     private val catalogMutex = Mutex()
@@ -379,6 +467,14 @@ class MarketDataRepository {
     private var cachedMarketCatalog: List<MarketSearchResult> = emptyList()
     @Volatile
     private var catalogFetchedAtMs: Long = 0L
+
+    fun getCatalogAuditList(): List<ExchangeCatalogAudit> =
+        listOf("BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN").mapNotNull { catalogAuditMap[it] }
+
+    private fun recordCatalogAudit(audit: ExchangeCatalogAudit) {
+        catalogAuditMap[audit.exchange] = audit
+        Log.i(TAG, audit.toLogString())
+    }
 
     internal fun updateSpreadCache(
         symbol: String,
@@ -948,17 +1044,18 @@ class MarketDataRepository {
     }
 
     /**
-     * Concurrent cross-exchange USDT spot ticker aggregator across all available providers
-     * (Binance, OKX, KuCoin, Gate, MEXC + Kraken USD/USDT majors) with discrepancy auditing.
+     * Concurrent cross-exchange spot ticker aggregator across all available providers
+     * (Binance, OKX, KuCoin, Gate, MEXC & full Kraken catalog) supporting USDT/USDC/FDUSD/USD
+     * with per-exchange drop-reason auditing and cross-exchange spread calculation.
      */
-    suspend fun fetchAllUsdtTickers(): List<MarketTicker> = coroutineScope {
+    suspend fun fetchAllUsdtTickers(minQuoteVol: Double = DEFAULT_TICKER_MIN_QUOTE_VOL): List<MarketTicker> = coroutineScope {
         val sources: List<Pair<String, suspend () -> List<MarketTicker>>> = listOf(
-            "BINANCE" to { fetchBinanceTickers(minQuoteVol = 150_000.0) },
-            "OKX" to { fetchOkxTickers(minQuoteVol = 150_000.0) },
-            "KUCOIN" to { fetchKucoinTickers(minQuoteVol = 150_000.0) },
-            "GATE" to { fetchGateTickers(minQuoteVol = 150_000.0) },
-            "MEXC" to { fetchMexcTickers(minQuoteVol = 150_000.0) },
-            "KRAKEN" to { fetchKrakenTickers(minQuoteVol = 150_000.0) }
+            "BINANCE" to { fetchBinanceTickers(minQuoteVol = minQuoteVol) },
+            "OKX" to { fetchOkxTickers(minQuoteVol = minQuoteVol) },
+            "KUCOIN" to { fetchKucoinTickers(minQuoteVol = minQuoteVol) },
+            "GATE" to { fetchGateTickers(minQuoteVol = minQuoteVol) },
+            "MEXC" to { fetchMexcTickers(minQuoteVol = minQuoteVol) },
+            "KRAKEN" to { fetchKrakenTickers(minQuoteVol = minQuoteVol) }
         )
         val jobs = sources.map { (name, fetcher) ->
             async {
@@ -991,7 +1088,7 @@ class MarketDataRepository {
     }
 
     /**
-     * Preloads and merges full USDT spot coin catalogs across Binance, OKX, KuCoin, Gate, MEXC & Kraken
+     * Preloads and merges full spot coin catalogs across Binance, OKX, KuCoin, Gate, MEXC & Kraken
      * (plus Gold & Silver commodities) for instant first-letter autocomplete across the whole market
      * and populates the per-symbol cross-exchange spread cache.
      */
@@ -1001,12 +1098,13 @@ class MarketDataRepository {
             return@withLock cachedMarketCatalog
         }
         val merged = coroutineScope {
-            val binanceJob = async { runCatching { fetchBinanceTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
-            val okxJob = async { runCatching { fetchOkxTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
-            val kucoinJob = async { runCatching { fetchKucoinTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
-            val gateJob = async { runCatching { fetchGateTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
-            val mexcJob = async { runCatching { fetchMexcTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
-            val krakenJob = async { runCatching { fetchKrakenTickers(minQuoteVol = 25_000.0) }.getOrDefault(emptyList()) }
+            val minVol = DEFAULT_CATALOG_MIN_QUOTE_VOL
+            val binanceJob = async { runCatching { fetchBinanceTickers(minQuoteVol = minVol) }.getOrDefault(emptyList()) }
+            val okxJob = async { runCatching { fetchOkxTickers(minQuoteVol = minVol) }.getOrDefault(emptyList()) }
+            val kucoinJob = async { runCatching { fetchKucoinTickers(minQuoteVol = minVol) }.getOrDefault(emptyList()) }
+            val gateJob = async { runCatching { fetchGateTickers(minQuoteVol = minVol) }.getOrDefault(emptyList()) }
+            val mexcJob = async { runCatching { fetchMexcTickers(minQuoteVol = minVol) }.getOrDefault(emptyList()) }
+            val krakenJob = async { runCatching { fetchKrakenTickers(minQuoteVol = minVol) }.getOrDefault(emptyList()) }
             val silverJob = async { runCatching { fetchSilverGlance() }.getOrNull() }
 
             val allLists = listOf(
@@ -1083,7 +1181,7 @@ class MarketDataRepository {
     }
 
     /**
-     * Full market search: combines merged 5-exchange spot catalog with live CoinGecko search
+     * Full market search: combines merged 6-exchange spot catalog with live CoinGecko search
      * so typing the first few letters of a coin's project name OR symbol finds it immediately.
      */
     suspend fun searchCoinsAcrossMarkets(query: String, limit: Int = 18): List<MarketSearchResult> {
@@ -1126,143 +1224,356 @@ class MarketDataRepository {
     }
 
     private suspend fun fetchBinanceTickers(minQuoteVol: Double): List<MarketTicker> {
+        val audit = AuditCounter("BINANCE")
         val arr = JSONArray(httpGet("https://data-api.binance.vision/api/v3/ticker/24hr", 10_000L))
         val out = mutableListOf<MarketTicker>()
-        val excludedStable = setOf("USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "USDPUSDT", "DAIUSDT", "BUSDUSDT", "EURUSDT", "USD1USDT")
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            val sym = o.optString("symbol")
-            if (!sym.endsWith("USDT") || sym in excludedStable) continue
-            if (sym.contains("UPUSDT") || sym.contains("DOWNUSDT") || sym.contains("BULL") || sym.contains("BEAR")) continue
-            val price = o.optString("lastPrice").toDoubleOrNull() ?: continue
-            val qVol = o.optString("quoteVolume").toDoubleOrNull() ?: 0.0
-            if (price <= 0.0 || qVol < minQuoteVol) continue
+            val o = arr.optJSONObject(i) ?: continue
+            audit.received++
+            val rawSym = o.optString("symbol")
+            val parsed = extractBaseAndQuote(rawSym)
+            if (parsed == null) {
+                audit.drop("unsupported_quote")
+                continue
+            }
+            val (base, _) = parsed
+            if (base in EXCLUDED_STABLE_BASES) {
+                audit.drop("excluded_stablecoin")
+                continue
+            }
+            if (isLeveragedBase(base)) {
+                audit.drop("leveraged_token")
+                continue
+            }
+            val price = parseFinitePositive(o.optString("lastPrice"))
+            if (price == null) {
+                audit.drop("invalid_price")
+                continue
+            }
+            val qVol = parseFiniteNonNeg(o.optString("quoteVolume")) ?: 0.0
+            if (qVol < minQuoteVol) {
+                audit.drop("low_volume_lt_${minQuoteVol.toInt()}")
+                continue
+            }
+            audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = sym,
-                    baseAsset = sym.removeSuffix("USDT"),
+                    symbol = "${base}USDT",
+                    baseAsset = base,
                     price = price,
                     change24hPct = o.optString("priceChangePercent").toDoubleOrNull() ?: 0.0,
-                    high24h = o.optString("highPrice").toDoubleOrNull() ?: price,
-                    low24h = o.optString("lowPrice").toDoubleOrNull() ?: price,
+                    high24h = parseFinitePositive(o.optString("highPrice")) ?: price,
+                    low24h = parseFinitePositive(o.optString("lowPrice")) ?: price,
                     quoteVolume24h = qVol,
                     source = "BINANCE"
                 )
             )
         }
+        recordCatalogAudit(audit.build())
         return out
     }
 
     private suspend fun fetchOkxTickers(minQuoteVol: Double): List<MarketTicker> {
+        val audit = AuditCounter("OKX")
         val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/tickers?instType=SPOT", 10_000L))
         val arr = root.getJSONArray("data")
         val out = mutableListOf<MarketTicker>()
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
+            audit.received++
             val inst = o.optString("instId")
-            if (!inst.endsWith("-USDT")) continue
-            val sym = inst.replace("-", "")
-            val price = o.optString("last").toDoubleOrNull() ?: continue
-            val open = o.optString("open24h").toDoubleOrNull() ?: price
-            val qVol = o.optString("volCcy24h").toDoubleOrNull() ?: 0.0
-            if (price <= 0.0 || qVol < minQuoteVol) continue
+            val parsed = extractBaseAndQuote(inst)
+            if (parsed == null) {
+                audit.drop("unsupported_quote")
+                continue
+            }
+            val (base, _) = parsed
+            if (base in EXCLUDED_STABLE_BASES) {
+                audit.drop("excluded_stablecoin")
+                continue
+            }
+            if (isLeveragedBase(base)) {
+                audit.drop("leveraged_token")
+                continue
+            }
+            val price = parseFinitePositive(o.optString("last"))
+            if (price == null) {
+                audit.drop("invalid_price")
+                continue
+            }
+            val open = parseFinitePositive(o.optString("open24h")) ?: price
+            val qVol = parseFiniteNonNeg(o.optString("volCcy24h")) ?: 0.0
+            if (qVol < minQuoteVol) {
+                audit.drop("low_volume_lt_${minQuoteVol.toInt()}")
+                continue
+            }
             val chg = if (open > 0.0) ((price - open) / open) * 100.0 else 0.0
+            audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = sym,
-                    baseAsset = sym.removeSuffix("USDT"),
+                    symbol = "${base}USDT",
+                    baseAsset = base,
                     price = price,
-                    change24hPct = chg,
-                    high24h = o.optString("high24h").toDoubleOrNull() ?: price,
-                    low24h = o.optString("low24h").toDoubleOrNull() ?: price,
+                    change24hPct = if (chg.isFinite()) chg else 0.0,
+                    high24h = parseFinitePositive(o.optString("high24h")) ?: price,
+                    low24h = parseFinitePositive(o.optString("low24h")) ?: price,
                     quoteVolume24h = qVol,
                     source = "OKX"
                 )
             )
         }
+        recordCatalogAudit(audit.build())
         return out
     }
 
     private suspend fun fetchKucoinTickers(minQuoteVol: Double): List<MarketTicker> {
+        val audit = AuditCounter("KUCOIN")
         val root = JSONObject(httpGet("https://api.kucoin.com/api/v1/market/allTickers", 10_000L))
         val arr = root.getJSONObject("data").getJSONArray("ticker")
         val out = mutableListOf<MarketTicker>()
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
+            audit.received++
             val rawSym = o.optString("symbol")
-            if (!rawSym.endsWith("-USDT")) continue
-            val sym = rawSym.replace("-", "")
-            val price = o.optString("last").toDoubleOrNull() ?: continue
-            val qVol = o.optString("volValue").toDoubleOrNull() ?: 0.0
-            if (price <= 0.0 || qVol < minQuoteVol) continue
+            val parsed = extractBaseAndQuote(rawSym)
+            if (parsed == null) {
+                audit.drop("unsupported_quote")
+                continue
+            }
+            val (base, _) = parsed
+            if (base in EXCLUDED_STABLE_BASES) {
+                audit.drop("excluded_stablecoin")
+                continue
+            }
+            if (isLeveragedBase(base)) {
+                audit.drop("leveraged_token")
+                continue
+            }
+            val price = parseFinitePositive(o.optString("last"))
+            if (price == null) {
+                audit.drop("invalid_price")
+                continue
+            }
+            val qVol = parseFiniteNonNeg(o.optString("volValue")) ?: 0.0
+            if (qVol < minQuoteVol) {
+                audit.drop("low_volume_lt_${minQuoteVol.toInt()}")
+                continue
+            }
             val chg = (o.optString("changeRate").toDoubleOrNull() ?: 0.0) * 100.0
+            audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = sym,
-                    baseAsset = sym.removeSuffix("USDT"),
+                    symbol = "${base}USDT",
+                    baseAsset = base,
                     price = price,
-                    change24hPct = chg,
-                    high24h = o.optString("high").toDoubleOrNull() ?: price,
-                    low24h = o.optString("low").toDoubleOrNull() ?: price,
+                    change24hPct = if (chg.isFinite()) chg else 0.0,
+                    high24h = parseFinitePositive(o.optString("high")) ?: price,
+                    low24h = parseFinitePositive(o.optString("low")) ?: price,
                     quoteVolume24h = qVol,
                     source = "KUCOIN"
                 )
             )
         }
+        recordCatalogAudit(audit.build())
         return out
     }
 
     private suspend fun fetchGateTickers(minQuoteVol: Double): List<MarketTicker> {
+        val audit = AuditCounter("GATE")
         val arr = JSONArray(httpGet("https://api.gateio.ws/api/v4/spot/tickers", 10_000L))
         val out = mutableListOf<MarketTicker>()
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
+            audit.received++
             val pair = o.optString("currency_pair")
-            if (!pair.endsWith("_USDT")) continue
-            val sym = pair.replace("_", "")
-            val price = o.optString("last").toDoubleOrNull() ?: continue
-            val qVol = o.optString("quote_volume").toDoubleOrNull() ?: 0.0
-            if (price <= 0.0 || qVol < minQuoteVol) continue
+            val parsed = extractBaseAndQuote(pair)
+            if (parsed == null) {
+                audit.drop("unsupported_quote")
+                continue
+            }
+            val (base, _) = parsed
+            if (base in EXCLUDED_STABLE_BASES) {
+                audit.drop("excluded_stablecoin")
+                continue
+            }
+            if (isLeveragedBase(base)) {
+                audit.drop("leveraged_token")
+                continue
+            }
+            val price = parseFinitePositive(o.optString("last"))
+            if (price == null) {
+                audit.drop("invalid_price")
+                continue
+            }
+            val qVol = parseFiniteNonNeg(o.optString("quote_volume")) ?: 0.0
+            if (qVol < minQuoteVol) {
+                audit.drop("low_volume_lt_${minQuoteVol.toInt()}")
+                continue
+            }
+            audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = sym,
-                    baseAsset = sym.removeSuffix("USDT"),
+                    symbol = "${base}USDT",
+                    baseAsset = base,
                     price = price,
                     change24hPct = o.optString("change_percentage").toDoubleOrNull() ?: 0.0,
-                    high24h = o.optString("high_24h").toDoubleOrNull() ?: price,
-                    low24h = o.optString("low_24h").toDoubleOrNull() ?: price,
+                    high24h = parseFinitePositive(o.optString("high_24h")) ?: price,
+                    low24h = parseFinitePositive(o.optString("low_24h")) ?: price,
                     quoteVolume24h = qVol,
                     source = "GATE"
                 )
             )
         }
+        recordCatalogAudit(audit.build())
         return out
     }
 
     private suspend fun fetchMexcTickers(minQuoteVol: Double): List<MarketTicker> {
+        val audit = AuditCounter("MEXC")
         val arr = JSONArray(httpGet("https://api.mexc.com/api/v3/ticker/24hr", 10_000L))
         val out = mutableListOf<MarketTicker>()
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            val sym = o.optString("symbol")
-            if (!sym.endsWith("USDT")) continue
-            if (sym.contains("3LUSDT") || sym.contains("3SUSDT") || sym.contains("5LUSDT") || sym.contains("5SUSDT")) continue
-            val price = o.optString("lastPrice").toDoubleOrNull() ?: continue
-            val qVol = o.optString("quoteVolume").toDoubleOrNull() ?: 0.0
-            if (price <= 0.0 || qVol < minQuoteVol) continue
+            val o = arr.optJSONObject(i) ?: continue
+            audit.received++
+            val rawSym = o.optString("symbol")
+            val parsed = extractBaseAndQuote(rawSym)
+            if (parsed == null) {
+                audit.drop("unsupported_quote")
+                continue
+            }
+            val (base, _) = parsed
+            if (base in EXCLUDED_STABLE_BASES) {
+                audit.drop("excluded_stablecoin")
+                continue
+            }
+            if (isLeveragedBase(base)) {
+                audit.drop("leveraged_token")
+                continue
+            }
+            val price = parseFinitePositive(o.optString("lastPrice"))
+            if (price == null) {
+                audit.drop("invalid_price")
+                continue
+            }
+            val qVol = parseFiniteNonNeg(o.optString("quoteVolume")) ?: 0.0
+            if (qVol < minQuoteVol) {
+                audit.drop("low_volume_lt_${minQuoteVol.toInt()}")
+                continue
+            }
+            audit.accepted++
             out.add(
                 MarketTicker(
-                    symbol = sym,
-                    baseAsset = sym.removeSuffix("USDT"),
+                    symbol = "${base}USDT",
+                    baseAsset = base,
                     price = price,
                     change24hPct = o.optString("priceChangePercent").toDoubleOrNull() ?: 0.0,
-                    high24h = o.optString("highPrice").toDoubleOrNull() ?: price,
-                    low24h = o.optString("lowPrice").toDoubleOrNull() ?: price,
+                    high24h = parseFinitePositive(o.optString("highPrice")) ?: price,
+                    low24h = parseFinitePositive(o.optString("lowPrice")) ?: price,
                     quoteVolume24h = qVol,
                     source = "MEXC"
                 )
             )
         }
+        recordCatalogAudit(audit.build())
+        return out
+    }
+
+    /**
+     * Full Kraken market scanner: fetches all online AssetPairs (USD/USDT/USDC) and queries
+     * their live tickers in batches instead of a hardcoded major-only list.
+     */
+    private suspend fun fetchKrakenTickers(minQuoteVol: Double): List<MarketTicker> {
+        val audit = AuditCounter("KRAKEN")
+        val pairsRoot = JSONObject(httpGet("https://api.kraken.com/0/public/AssetPairs", 10_000L))
+        val pairsResult = pairsRoot.optJSONObject("result")
+        if (pairsResult == null) {
+            recordCatalogAudit(audit.build())
+            return emptyList()
+        }
+
+        val validPairs = LinkedHashMap<String, String>() // pairKey -> normalizedBase
+        val pairKeys = pairsResult.keys()
+        while (pairKeys.hasNext()) {
+            val pairKey = pairKeys.next()
+            audit.received++
+            val obj = pairsResult.optJSONObject(pairKey)
+            if (obj == null) {
+                audit.drop("malformed_pair")
+                continue
+            }
+            val status = obj.optString("status", "online")
+            if (status != "online") {
+                audit.drop("status_$status")
+                continue
+            }
+            val wsName = obj.optString("wsname", "")
+            val parsed = extractBaseAndQuote(wsName.ifBlank { pairKey })
+            if (parsed == null) {
+                audit.drop("unsupported_quote")
+                continue
+            }
+            val baseClean = normalizeKrakenBase(parsed.first)
+            if (baseClean in EXCLUDED_STABLE_BASES) {
+                audit.drop("excluded_stablecoin")
+                continue
+            }
+            if (isLeveragedBase(baseClean)) {
+                audit.drop("leveraged_token")
+                continue
+            }
+            validPairs[pairKey] = baseClean
+        }
+
+        val out = mutableListOf<MarketTicker>()
+        for (chunk in validPairs.keys.chunked(50)) {
+            val encodedPairs = URLEncoder.encode(chunk.joinToString(","), "UTF-8")
+            val tickerRoot = runCatching {
+                JSONObject(httpGet("https://api.kraken.com/0/public/Ticker?pair=$encodedPairs", 10_000L))
+            }.getOrNull()
+            val res = tickerRoot?.optJSONObject("result")
+            if (res == null) {
+                repeat(chunk.size) { audit.drop("batch_ticker_failed") }
+                continue
+            }
+
+            for (pairKey in chunk) {
+                val o = res.optJSONObject(pairKey)
+                if (o == null) {
+                    audit.drop("missing_ticker_payload")
+                    continue
+                }
+                val baseClean = validPairs[pairKey] ?: continue
+                val price = parseFinitePositive(o.optJSONArray("c")?.optString(0))
+                if (price == null) {
+                    audit.drop("invalid_price")
+                    continue
+                }
+                val open = parseFinitePositive(o.optString("o")) ?: price
+                val baseVol = parseFiniteNonNeg(o.optJSONArray("v")?.optString(1)) ?: 0.0
+                val qVol = baseVol * price
+                if (qVol < minQuoteVol) {
+                    audit.drop("low_volume_lt_${minQuoteVol.toInt()}")
+                    continue
+                }
+                val high = parseFinitePositive(o.optJSONArray("h")?.optString(1)) ?: price
+                val low = parseFinitePositive(o.optJSONArray("l")?.optString(1)) ?: price
+                val chg = if (open > 0.0) ((price - open) / open) * 100.0 else 0.0
+                audit.accepted++
+                out.add(
+                    MarketTicker(
+                        symbol = "${baseClean}USDT",
+                        baseAsset = baseClean,
+                        price = price,
+                        change24hPct = if (chg.isFinite()) chg else 0.0,
+                        high24h = high,
+                        low24h = low,
+                        quoteVolume24h = qVol,
+                        source = "KRAKEN"
+                    )
+                )
+            }
+        }
+        recordCatalogAudit(audit.build())
         return out
     }
 
@@ -1376,47 +1687,6 @@ class MarketDataRepository {
         for (w in bearWords) if (w in low) score -= 0.42
         val impact = if (macroWords.any { it in low }) 0.85 else if (score != 0.0) 0.55 else 0.25
         return score.coerceIn(-1.0, 1.0) to impact
-    }
-
-    private suspend fun fetchKrakenTickers(minQuoteVol: Double): List<MarketTicker> {
-        val pairs = "XBTUSD,ETHUSD,SOLUSD,XRPUSD,ADAUSD,DOGEUSD,AVAXUSD,LINKUSD,DOTUSD,LTCUSD"
-        val root = JSONObject(httpGet("https://api.kraken.com/0/public/Ticker?pair=$pairs", 8_000L))
-        val res = root.optJSONObject("result") ?: return emptyList()
-        val out = mutableListOf<MarketTicker>()
-        val keys = res.keys()
-        while (keys.hasNext()) {
-            val k = keys.next()
-            val o = res.optJSONObject(k) ?: continue
-            val price = parseFinitePositive(o.optJSONArray("c")?.optString(0)) ?: continue
-            val open = parseFinitePositive(o.optString("o")) ?: price
-            val baseVol = parseFiniteNonNeg(o.optJSONArray("v")?.optString(1)) ?: 0.0
-            val qVol = baseVol * price
-            if (qVol < minQuoteVol) continue
-            val high = parseFinitePositive(o.optJSONArray("h")?.optString(1)) ?: price
-            val low = parseFinitePositive(o.optJSONArray("l")?.optString(1)) ?: price
-            val baseClean = when {
-                "XBT" in k -> "BTC"
-                "XETH" in k || k.startsWith("ETH") -> "ETH"
-                "XXRP" in k || k.startsWith("XRP") -> "XRP"
-                "XLTC" in k || k.startsWith("LTC") -> "LTC"
-                else -> k.removeSuffix("ZUSD").removeSuffix("USD").removeSuffix("USDT")
-            }
-            val sym = "${baseClean}USDT"
-            val chg = ((price - open) / open) * 100.0
-            out.add(
-                MarketTicker(
-                    symbol = sym,
-                    baseAsset = baseClean,
-                    price = price,
-                    change24hPct = if (chg.isFinite()) chg else 0.0,
-                    high24h = high,
-                    low24h = low,
-                    quoteVolume24h = qVol,
-                    source = "KRAKEN"
-                )
-            )
-        }
-        return out
     }
 
     // ---- Individual Exchange Parsers ----
