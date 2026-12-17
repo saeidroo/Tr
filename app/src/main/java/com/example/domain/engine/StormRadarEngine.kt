@@ -1,6 +1,7 @@
 package com.example.domain.engine
 
 import com.example.data.network.MarketDataRepository
+import com.example.data.network.MarketDataRepository.Companion.runCatchingCancellable
 import com.example.domain.model.DataContract
 import com.example.domain.model.GenesisApprovalStatus
 import com.example.domain.model.GenesisCandidateAudit
@@ -17,7 +18,9 @@ import com.example.domain.model.TimeframeAlignment
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.util.concurrent.atomic.AtomicInteger
@@ -36,6 +39,13 @@ import kotlin.math.ln
 class StormRadarEngine(
     private val marketRepo: MarketDataRepository
 ) {
+
+    data class FailedRadarSymbol(
+        val symbol: String,
+        val stage: String, // PRIMARY_FETCH | INSUFFICIENT_BARS | EVALUATE
+        val reason: String,
+        val exchangeErrors: Map<String, String> = emptyMap()
+    )
 
     companion object {
         val SUPPORTED_TIMEFRAMES = listOf("15m", "1h", "4h", "1d", "1w")
@@ -555,6 +565,7 @@ class StormRadarEngine(
         val totalMarketTickers: Int = 0,
         val deepTargetsCount: Int = 0,
         val failedOrSkippedCount: Int = 0,
+        val failedSymbols: List<FailedRadarSymbol> = emptyList(),
         val evaluatedTimeframes: List<String> = SUPPORTED_TIMEFRAMES
     )
 
@@ -568,6 +579,7 @@ class StormRadarEngine(
         mtfTimeframes: List<String> = SUPPORTED_TIMEFRAMES,
         interBatchDelayMs: Long = 120L
     ): RadarScanOutput = coroutineScope {
+        currentCoroutineContext().ensureActive()
         val normInterval = normalizeInterval(interval)
         val activeTimeframes = mtfTimeframes
             .map { normalizeInterval(it) }
@@ -592,6 +604,7 @@ class StormRadarEngine(
                 totalMarketTickers = 0,
                 deepTargetsCount = 0,
                 failedOrSkippedCount = 0,
+                failedSymbols = emptyList(),
                 evaluatedTimeframes = activeTimeframes
             )
         }
@@ -608,7 +621,9 @@ class StormRadarEngine(
         val cursor = scanCursor.getAndIncrement()
         val targets = selectMarketTargets(allTickers, excludeMajors, cursor, maxDeepAnalyze)
 
-        val btcBatch = runCatching { marketRepo.fetchCandles("BTCUSDT", normInterval, 120) }.getOrNull()
+        val btcBatch = runCatchingCancellable {
+            marketRepo.fetchCandles("BTCUSDT", normInterval, 120)
+        }.getOrNull()
         val btcClosed = btcBatch?.closedBars
         val marketTrend = MarketTrendEngine.compute(allTickers, btcClosed)
         val btcTrend = if (btcClosed != null && btcClosed.size >= 50) {
@@ -623,21 +638,60 @@ class StormRadarEngine(
         val semaphore = Semaphore(8)
         val effectiveBatchSize = batchSize.coerceAtLeast(1)
         val allCandidates = mutableListOf<RadarCandidate>()
+        val failedList = mutableListOf<FailedRadarSymbol>()
         val batches = targets.chunked(effectiveBatchSize)
 
         for ((batchIndex, batchTargets) in batches.withIndex()) {
+            currentCoroutineContext().ensureActive()
+
             val batchResults = batchTargets.map { ticker ->
                 async {
                     semaphore.withPermit {
-                        runCatching {
-                            val primaryBatch = if (ticker.symbol == "BTCUSDT" && btcBatch != null) btcBatch
+                        currentCoroutineContext().ensureActive()
+
+                        val primaryResult = runCatchingCancellable {
+                            if (ticker.symbol == "BTCUSDT" && btcBatch != null) btcBatch
                             else marketRepo.fetchCandles(ticker.symbol, normInterval, 120)
+                        }
 
-                            if (primaryBatch.closedBars.size < 45) return@runCatching null
+                        val primaryBatch = primaryResult.getOrElse { err ->
+                            val exErrors = (err as? MarketDataRepository.CandlesFetchException)?.exchangeErrors.orEmpty()
+                            synchronized(failedList) {
+                                failedList.add(
+                                    FailedRadarSymbol(
+                                        symbol = ticker.symbol,
+                                        stage = "PRIMARY_FETCH",
+                                        reason = err.message ?: err::class.simpleName.orEmpty(),
+                                        exchangeErrors = exErrors
+                                    )
+                                )
+                            }
+                            return@withPermit null
+                        }
 
+                        if (primaryBatch.closedBars.size < 45) {
+                            synchronized(failedList) {
+                                failedList.add(
+                                    FailedRadarSymbol(
+                                        symbol = ticker.symbol,
+                                        stage = "INSUFFICIENT_BARS",
+                                        reason = "تعداد کندل بسته (${primaryBatch.closedBars.size}) کمتر از ۴۵ است"
+                                    )
+                                )
+                            }
+                            return@withPermit null
+                        }
+
+                        runCatchingCancellable {
                             val techLocal = TechnicalBrainEngine.analyze(primaryBatch.closedBars)
                             var dailyClosedBars: List<com.example.domain.model.Candle>? =
                                 if (normInterval == "1d") primaryBatch.closedBars else null
+
+                            // دریافت دو مرحله‌ای MTF: جلوگیری از ارسال ۴ درخواست اضافه برای نمادهای بدون نشانه حرکتی
+                            val worthDeepMtf = techLocal.direction != SignalDirection.NEUTRAL ||
+                                techLocal.squeezeOn ||
+                                techLocal.squeezeRelease ||
+                                techLocal.rvol >= 1.25
 
                             val mtfList = buildList {
                                 add(
@@ -651,15 +705,25 @@ class StormRadarEngine(
                                         true
                                     )
                                 )
-                                for (tf in activeTimeframes) {
-                                    if (tf == normInterval) continue
-                                    val limit = if (tf == "1w") 60 else 100
-                                    val tfBatch = runCatching { marketRepo.fetchCandles(ticker.symbol, tf, limit) }.getOrNull()
-                                    if (tf == "1d" && tfBatch != null) {
-                                        dailyClosedBars = tfBatch.closedBars
-                                    }
-                                    if (tfBatch != null && tfBatch.closedBars.size >= 35) {
-                                        add(TechnicalBrainEngine.evaluateTimeframe(tf, tfBatch.closedBars))
+                                if (worthDeepMtf) {
+                                    for (tf in activeTimeframes) {
+                                        if (tf == normInterval) continue
+                                        currentCoroutineContext().ensureActive()
+                                        val limit = if (tf == "1w") 60 else 100
+                                        val tfBatch = runCatchingCancellable {
+                                            marketRepo.fetchCandles(
+                                                rawSymbol = ticker.symbol,
+                                                interval = tf,
+                                                limit = limit,
+                                                preferredSource = primaryBatch.source
+                                            )
+                                        }.getOrNull()
+                                        if (tf == "1d" && tfBatch != null) {
+                                            dailyClosedBars = tfBatch.closedBars
+                                        }
+                                        if (tfBatch != null && tfBatch.closedBars.size >= 35) {
+                                            add(TechnicalBrainEngine.evaluateTimeframe(tf, tfBatch.closedBars))
+                                        }
                                     }
                                 }
                             }
@@ -679,7 +743,18 @@ class StormRadarEngine(
                                 mtfAlignments = mtfList,
                                 dailyClosedBars = dailyClosedBars
                             )
-                        }.getOrNull()
+                        }.getOrElse { err ->
+                            synchronized(failedList) {
+                                failedList.add(
+                                    FailedRadarSymbol(
+                                        symbol = ticker.symbol,
+                                        stage = "EVALUATE",
+                                        reason = err.message ?: err::class.simpleName.orEmpty()
+                                    )
+                                )
+                            }
+                            null
+                        }
                     }
                 }
             }.awaitAll().filterNotNull()
@@ -696,7 +771,7 @@ class StormRadarEngine(
             .sortedByDescending { candidatePriority(it) }
 
         val analyzedCount = finalCandidates.size
-        val failedOrSkippedCount = (targets.size - analyzedCount).coerceAtLeast(0)
+        val failedSnapshot = synchronized(failedList) { failedList.toList() }
 
         RadarScanOutput(
             candidates = finalCandidates,
@@ -711,7 +786,8 @@ class StormRadarEngine(
             marketTrend = marketTrend,
             totalMarketTickers = allTickers.size,
             deepTargetsCount = targets.size,
-            failedOrSkippedCount = failedOrSkippedCount,
+            failedOrSkippedCount = failedSnapshot.size,
+            failedSymbols = failedSnapshot,
             evaluatedTimeframes = activeTimeframes
         )
     }
