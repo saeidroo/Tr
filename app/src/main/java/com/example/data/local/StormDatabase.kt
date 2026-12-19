@@ -100,6 +100,36 @@ data class SignalHistoryEntity(
     val decisionSnapshotJson: String = ""
 )
 
+@Entity(tableName = "radar_scan_state")
+data class RadarScanStateEntity(
+    @PrimaryKey val stateKey: String = "DEFAULT",
+    val totalEligible: Int = 0,
+    val scanned: Int = 0,
+    val pending: Int = 0,
+    val failed: Int = 0,
+    val skipped: Int = 0,
+    val coveragePercent: Double = 0.0,
+    val lastCursor: Int = 0,
+    val lastScanTimeMs: Long = 0L,
+    val activeBatchSize: Int = 0,
+    val lastError: String = ""
+)
+
+@Entity(tableName = "radar_candidate_queue")
+data class RadarQueueItemEntity(
+    @PrimaryKey val symbol: String,
+    val interval: String,
+    val stage: String = "BROAD", // BROAD | DEEP
+    val status: String = "PENDING", // PENDING | SCANNED | FAILED | SKIPPED
+    val prelimScore: Double = 0.0,
+    val direction: String = "NEUTRAL",
+    val phase: String = "NEUTRAL",
+    val lastError: String = "",
+    val retryCount: Int = 0,
+    val discoveredAtMs: Long = 0L,
+    val updatedAtMs: Long = 0L
+)
+
 @Dao
 interface StormDao {
     @Query("SELECT * FROM model_blobs WHERE modelKey = :key LIMIT 1")
@@ -165,6 +195,24 @@ interface StormDao {
 
     @Query("DELETE FROM signal_history")
     suspend fun clearSignalHistory()
+
+    @Query("SELECT * FROM radar_scan_state WHERE stateKey = :key LIMIT 1")
+    suspend fun getRadarScanState(key: String = "DEFAULT"): RadarScanStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRadarScanState(state: RadarScanStateEntity)
+
+    @Query("SELECT * FROM radar_candidate_queue ORDER BY prelimScore DESC LIMIT 300")
+    suspend fun getRadarQueueItems(): List<RadarQueueItemEntity>
+
+    @Query("SELECT * FROM radar_candidate_queue WHERE status = 'PENDING' ORDER BY prelimScore DESC LIMIT :limit")
+    suspend fun getPendingRadarQueue(limit: Int = 64): List<RadarQueueItemEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertRadarQueueItems(items: List<RadarQueueItemEntity>)
+
+    @Query("DELETE FROM radar_candidate_queue")
+    suspend fun clearRadarQueue()
 }
 
 @Database(
@@ -173,9 +221,11 @@ interface StormDao {
         ModelBackupEntity::class,
         TrainingCheckpointEntity::class,
         RadarEpisodeEntity::class,
-        SignalHistoryEntity::class
+        SignalHistoryEntity::class,
+        RadarScanStateEntity::class,
+        RadarQueueItemEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class StormDatabase : RoomDatabase() {
@@ -293,7 +343,46 @@ abstract class StormDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3)
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS radar_scan_state (
+                        stateKey TEXT NOT NULL PRIMARY KEY,
+                        totalEligible INTEGER NOT NULL,
+                        scanned INTEGER NOT NULL,
+                        pending INTEGER NOT NULL,
+                        failed INTEGER NOT NULL,
+                        skipped INTEGER NOT NULL,
+                        coveragePercent REAL NOT NULL,
+                        lastCursor INTEGER NOT NULL,
+                        lastScanTimeMs INTEGER NOT NULL,
+                        activeBatchSize INTEGER NOT NULL,
+                        lastError TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS radar_candidate_queue (
+                        symbol TEXT NOT NULL PRIMARY KEY,
+                        interval TEXT NOT NULL,
+                        stage TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        prelimScore REAL NOT NULL,
+                        direction TEXT NOT NULL,
+                        phase TEXT NOT NULL,
+                        lastError TEXT NOT NULL,
+                        retryCount INTEGER NOT NULL,
+                        discoveredAtMs INTEGER NOT NULL,
+                        updatedAtMs INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
 
         fun getInstance(context: Context): StormDatabase {
             return INSTANCE ?: synchronized(this) {

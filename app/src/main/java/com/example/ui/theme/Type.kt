@@ -49,16 +49,10 @@ val MonoLargeStyle = TextStyle(
 )
 
 /**
- * Adds a refined Cyber-Neon luminous glow shadow to any TextStyle.
+ * Institutional calm mode: intentionally suppresses heavy neon text shadows for long-session readability.
  */
-fun TextStyle.withNeonGlow(glowColor: Color, blurRadius: Float = 16f, alpha: Float = 0.78f): TextStyle =
-    copy(
-        shadow = Shadow(
-            color = glowColor.copy(alpha = alpha),
-            offset = Offset(0f, 0f),
-            blurRadius = blurRadius
-        )
-    )
+@Suppress("UNUSED_PARAMETER")
+fun TextStyle.withNeonGlow(glowColor: Color, blurRadius: Float = 0f, alpha: Float = 0f): TextStyle = this
 
 val StormTypography = Typography(
     displaySmall = TextStyle(

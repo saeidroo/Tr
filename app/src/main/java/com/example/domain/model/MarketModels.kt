@@ -45,7 +45,11 @@ data class DataContract(
     val dailyBoundaryOk: Boolean = true,
     val volumeOk: Boolean = true,
     val insufficientData: Boolean = false,
-    val providerNotes: List<String> = emptyList()
+    val providerNotes: List<String> = emptyList(),
+    val rejectedInvalidOhlcCount: Int = 0,
+    val nanOrInfCount: Int = 0,
+    val negativeVolumeCount: Int = 0,
+    val duplicateTimestampsRemoved: Int = 0
 )
 
 data class CandleBatch(

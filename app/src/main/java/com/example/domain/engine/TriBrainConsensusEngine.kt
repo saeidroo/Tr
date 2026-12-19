@@ -327,14 +327,14 @@ object TriBrainConsensusEngine {
             rejCodes.add("LIQUIDITY_SWEEP_FAKEOUT")
         }
         if (severeMacroRiskOff) {
-            vetoes.add("نبض کل بازار در وضعیت ریسک‌گریز شدید است (${marketTrend?.score0To100?.toInt() ?: 0}/100)؛ ریسک خرید بالا")
+            vetoes.add("نبض کل بازار در وضعیت ریسک‌گریز شدید است (${marketTrend.score0To100.toInt()}/100)؛ ریسک خرید بالا")
             rejCodes.add("MACRO_RISK_OFF")
         }
         if (strictHtfConflict) {
             vetoes.add("تضاد مستقیم با روند تایم‌فریم‌های بالاتر در دسترس (4h / 1d / 1w)")
             rejCodes.add("MTF_HTF_CONFLICT")
         } else if (htfNoTideConfirmation) {
-            vetoes.add("عدم تایید روند تایم‌فریم بالاتر (${macroHtf?.timeframe} خلاف جهت است؛ ورود خلاف قانون سه‌صفحه‌ای)")
+            vetoes.add("عدم تایید روند تایم‌فریم بالاتر (${macroHtf.timeframe} خلاف جهت است؛ ورود خلاف قانون سه‌صفحه‌ای)")
             rejCodes.add("MTF_NO_TIDE")
         } else if (candidateDir != SignalDirection.NEUTRAL && mtfOppositeCount >= 2 && mtfAlignedCount < 2) {
             vetoes.add("عدم تایید کافی در تایم‌فریم‌های چندگانه (MTF)")

@@ -90,7 +90,10 @@ data class StormUiState(
     val marketCatalogSize: Int = 0,
     val canRollbackHistorical: Boolean = false,
     val canRollbackRadar: Boolean = false,
-    val statusBannerFa: String? = null
+    val statusBannerFa: String? = null,
+    val technicalReport: com.example.domain.model.TechnicalBrainReport? = null,
+    val fullBacktestReport: com.example.domain.model.FullBacktestReport? = null,
+    val radarCoverage: com.example.domain.model.RadarCoverageStats = com.example.domain.model.RadarCoverageStats()
 )
 
 class StormViewModel(application: Application) : AndroidViewModel(application) {
@@ -131,6 +134,23 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     init {
         viewModelScope.launch {
             loadPersistedModels()
+            runCatching { dao.getRadarScanState() }.getOrNull()?.let { st ->
+                _uiState.update {
+                    it.copy(
+                        radarCoverage = com.example.domain.model.RadarCoverageStats(
+                            totalEligible = st.totalEligible,
+                            scanned = st.scanned,
+                            pending = st.pending,
+                            failed = st.failed,
+                            skipped = st.skipped,
+                            coveragePercent = st.coveragePercent,
+                            lastCursor = st.lastCursor,
+                            lastScanTimeMs = st.lastScanTimeMs,
+                            activeBatchSize = st.activeBatchSize
+                        )
+                    )
+                }
+            }
             refreshGlance()
             analyzeSymbol("BTCUSDT", "1h", "AUTO", forceRefresh = false)
             runRadarScan()
@@ -558,6 +578,23 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         )
 
                         val backtest = TechnicalBrainEngine.runWalkForwardBacktest(closed)
+                        val mtfClosedMap = buildMap<String, List<com.example.domain.model.Candle>> {
+                            for ((tf, b) in mtfBatches) put(tf, b.closedBars)
+                            putIfAbsent(interval, closed)
+                        }
+                        val techReport = com.example.domain.engine.TechnicalIntelligenceEngine.analyzeReport(
+                            symbol = batch.canonicalSymbol,
+                            interval = interval,
+                            closedBars = closed,
+                            contract = batch.contract,
+                            mtfClosedBars = mtfClosedMap,
+                            btcClosedBars = btcBars
+                        )
+                        val fullBt = com.example.domain.engine.SameEngineBacktestEngine.run(
+                            symbol = batch.canonicalSymbol,
+                            timeframe = interval,
+                            closedBars = closed
+                        )
 
                         val livePrice = batch.bars.last().close
                         val chg24 = if (interval == "1w") {
@@ -624,13 +661,15 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                                 decisionSnapshotJson = snapshotJson
                             )
                         )
-                        analysis
+                        Triple(analysis, techReport, fullBt)
                     }
                 }
 
                 _uiState.update {
                     it.copy(
-                        analysis = result,
+                        analysis = result.first,
+                        technicalReport = result.second,
+                        fullBacktestReport = result.third,
                         isAnalyzing = false,
                         analysisError = null,
                         exchangeHealth = marketRepo.getExchangeHealthList()
@@ -728,7 +767,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         radarModel = _uiState.value.radarModel,
                         histModel = _uiState.value.historicalModel,
                         interval = scanTf,
-                        excludeMajors = excludeMajors
+                        excludeMajors = excludeMajors,
+                        stormDao = dao
                     )
                 }
                 // Log actionable direction-keyed episodes without clobbering already-open or resolved episodes today
@@ -780,6 +820,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         radarScan = output,
+                        radarCoverage = output.coverageStats,
                         marketTrend = output.marketTrend ?: it.marketTrend,
                         isRadarScanning = false,
                         exchangeHealth = marketRepo.getExchangeHealthList()

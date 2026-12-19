@@ -172,7 +172,8 @@ class StormRadarEngine(
             precomputedTech: com.example.domain.model.TechnicalBrainResult? = null,
             precomputedHist: com.example.domain.model.HistoricalBrainResult? = null,
             mtfAlignments: List<TimeframeAlignment>? = null,
-            dailyClosedBars: List<com.example.domain.model.Candle>? = null
+            dailyClosedBars: List<com.example.domain.model.Candle>? = null,
+            realContract: DataContract? = null
         ): RadarCandidate? {
             if (closed.size < 45) return null
             val normInterval = normalizeInterval(interval)
@@ -396,7 +397,8 @@ class StormRadarEngine(
                 btcClosed = btcClosed,
                 ticker = ticker,
                 mtfAlignments = mtfAlignments,
-                dailyClosedBars = dailyClosedBars
+                dailyClosedBars = dailyClosedBars,
+                realContract = realContract
             )
 
             val lifecycle = when {
@@ -452,7 +454,8 @@ class StormRadarEngine(
             btcClosed: List<com.example.domain.model.Candle>?,
             ticker: MarketTicker,
             mtfAlignments: List<TimeframeAlignment>? = null,
-            dailyClosedBars: List<com.example.domain.model.Candle>? = null
+            dailyClosedBars: List<com.example.domain.model.Candle>? = null,
+            realContract: DataContract? = null
         ): GenesisCandidateAudit {
             val nowMs = System.currentTimeMillis()
             if (closed.size < 30) {
@@ -467,7 +470,7 @@ class StormRadarEngine(
                     reasonCodes = listOf("INSUFFICIENT_CLOSED_BARS")
                 )
             }
-            val contract = DataContract(
+            val contract = realContract ?: DataContract(
                 source = source,
                 interval = interval,
                 rawBars = closed.size,
@@ -566,7 +569,8 @@ class StormRadarEngine(
         val deepTargetsCount: Int = 0,
         val failedOrSkippedCount: Int = 0,
         val failedSymbols: List<FailedRadarSymbol> = emptyList(),
-        val evaluatedTimeframes: List<String> = SUPPORTED_TIMEFRAMES
+        val evaluatedTimeframes: List<String> = SUPPORTED_TIMEFRAMES,
+        val coverageStats: com.example.domain.model.RadarCoverageStats = com.example.domain.model.RadarCoverageStats()
     )
 
     suspend fun runLiveScan(
@@ -577,7 +581,8 @@ class StormRadarEngine(
         maxDeepAnalyze: Int? = null,
         batchSize: Int = 32,
         mtfTimeframes: List<String> = SUPPORTED_TIMEFRAMES,
-        interBatchDelayMs: Long = 120L
+        interBatchDelayMs: Long = 120L,
+        stormDao: com.example.data.local.StormDao? = null
     ): RadarScanOutput = coroutineScope {
         currentCoroutineContext().ensureActive()
         val normInterval = normalizeInterval(interval)
@@ -618,6 +623,10 @@ class StormRadarEngine(
             .sortedByDescending { abs(it.change24hPct) }
             .take(15)
 
+        val persistedState = stormDao?.getRadarScanState()
+        if (persistedState != null && scanCursor.get() == 0 && persistedState.lastCursor > 0) {
+            scanCursor.set(persistedState.lastCursor)
+        }
         val cursor = scanCursor.getAndIncrement()
         val targets = selectMarketTargets(allTickers, excludeMajors, cursor, maxDeepAnalyze)
 
@@ -709,7 +718,7 @@ class StormRadarEngine(
                                     for (tf in activeTimeframes) {
                                         if (tf == normInterval) continue
                                         currentCoroutineContext().ensureActive()
-                                        val limit = if (tf == "1w") 60 else 100
+                                        val limit = StormRegistries.specFor(tf).fetchLimit
                                         val tfBatch = runCatchingCancellable {
                                             marketRepo.fetchCandles(
                                                 rawSymbol = ticker.symbol,
@@ -741,7 +750,8 @@ class StormRadarEngine(
                                 btcRet6Pct = btcRet6Pct,
                                 precomputedTech = techLocal,
                                 mtfAlignments = mtfList,
-                                dailyClosedBars = dailyClosedBars
+                                dailyClosedBars = dailyClosedBars,
+                                realContract = primaryBatch.contract
                             )
                         }.getOrElse { err ->
                             synchronized(failedList) {
@@ -772,6 +782,66 @@ class StormRadarEngine(
 
         val analyzedCount = finalCandidates.size
         val failedSnapshot = synchronized(failedList) { failedList.toList() }
+        val nowMs = System.currentTimeMillis()
+        val totalEligible = selectMarketTargets(allTickers, excludeMajors, 0, null).size
+        val skippedCount = (targets.size - analyzedCount - failedSnapshot.size).coerceAtLeast(0)
+        val pendingCount = (totalEligible - targets.size).coerceAtLeast(0)
+        val coveragePct = if (totalEligible > 0) ((analyzedCount.toDouble() / totalEligible.toDouble()) * 100.0).coerceIn(0.0, 100.0) else 0.0
+        val coverage = com.example.domain.model.RadarCoverageStats(
+            totalEligible = totalEligible,
+            scanned = analyzedCount,
+            pending = pendingCount,
+            failed = failedSnapshot.size,
+            skipped = skippedCount,
+            coveragePercent = coveragePct,
+            lastCursor = cursor + 1,
+            lastScanTimeMs = nowMs,
+            activeBatchSize = targets.size
+        )
+        if (stormDao != null) {
+            runCatchingCancellable {
+                stormDao.upsertRadarScanState(
+                    com.example.data.local.RadarScanStateEntity(
+                        stateKey = "DEFAULT",
+                        totalEligible = coverage.totalEligible,
+                        scanned = coverage.scanned,
+                        pending = coverage.pending,
+                        failed = coverage.failed,
+                        skipped = coverage.skipped,
+                        coveragePercent = coverage.coveragePercent,
+                        lastCursor = coverage.lastCursor,
+                        lastScanTimeMs = coverage.lastScanTimeMs,
+                        activeBatchSize = coverage.activeBatchSize,
+                        lastError = failedSnapshot.firstOrNull()?.reason.orEmpty()
+                    )
+                )
+                val failedMap = failedSnapshot.associateBy { it.symbol }
+                val candidateMap = finalCandidates.associateBy { it.symbol }
+                val queueRows = targets.map { t ->
+                    val cand = candidateMap[t.symbol]
+                    val fail = failedMap[t.symbol]
+                    val status = when {
+                        cand != null -> "SCANNED"
+                        fail != null -> "FAILED"
+                        else -> "SKIPPED"
+                    }
+                    com.example.data.local.RadarQueueItemEntity(
+                        symbol = t.symbol,
+                        interval = normInterval,
+                        stage = if (cand != null) "DEEP" else "BROAD",
+                        status = status,
+                        prelimScore = cand?.unifiedScore ?: 0.0,
+                        direction = cand?.direction?.name ?: "NEUTRAL",
+                        phase = cand?.bucket?.name ?: "WATCH",
+                        lastError = fail?.reason.orEmpty(),
+                        retryCount = if (fail != null) 1 else 0,
+                        discoveredAtMs = nowMs,
+                        updatedAtMs = nowMs
+                    )
+                }
+                if (queueRows.isNotEmpty()) stormDao.upsertRadarQueueItems(queueRows)
+            }
+        }
 
         RadarScanOutput(
             candidates = finalCandidates,
@@ -782,13 +852,14 @@ class StormRadarEngine(
             totalTickersScanned = analyzedCount,
             excludedMajors = excludeMajors,
             scanInterval = normInterval,
-            scannedAtMs = System.currentTimeMillis(),
+            scannedAtMs = nowMs,
             marketTrend = marketTrend,
             totalMarketTickers = allTickers.size,
             deepTargetsCount = targets.size,
             failedOrSkippedCount = failedSnapshot.size,
             failedSymbols = failedSnapshot,
-            evaluatedTimeframes = activeTimeframes
+            evaluatedTimeframes = activeTimeframes,
+            coverageStats = coverage
         )
     }
 

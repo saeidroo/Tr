@@ -345,6 +345,11 @@ fun RadarScreen(
             }
         }
 
+        // Persistent Room-backed Radar Coverage & Cursor Card
+        item {
+            com.example.ui.components.RadarCoverageCard(stats = state.radarCoverage)
+        }
+
         state.radarError?.let { err ->
             item {
                 StormCard(borderColor = BearCrimson) {

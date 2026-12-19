@@ -612,18 +612,39 @@ class MarketDataRepository {
         val isCommodityFeed = source.startsWith("YAHOO") || isSilverSymbol(canonicalSymbol)
         val notes = mutableListOf<String>()
 
-        val cleaned = rawCandles
-            .filter { c ->
-                c.timeSec > 0L &&
-                    c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite() && c.volume.isFinite() &&
-                    c.open > 0.0 && c.high > 0.0 && c.low > 0.0 && c.close > 0.0 && c.volume >= 0.0 &&
-                    c.high >= c.low &&
-                    c.high >= max(c.open, c.close) &&
-                    c.low <= min(c.open, c.close)
+        var nanOrInfCount = 0
+        var negativeVolumeCount = 0
+        var rejectedInvalidOhlcCount = 0
+        val validBars = mutableListOf<Candle>()
+        for (c in rawCandles) {
+            val allFinite = c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite() && c.volume.isFinite()
+            if (!allFinite) {
+                nanOrInfCount++
+                continue
             }
-            .associateBy { it.timeSec }
-            .values
-            .sortedBy { it.timeSec }
+            if (c.volume < 0.0) {
+                negativeVolumeCount++
+                continue
+            }
+            val ohlcValid = c.timeSec > 0L &&
+                c.open > 0.0 && c.high > 0.0 && c.low > 0.0 && c.close > 0.0 &&
+                c.high >= c.low &&
+                c.high >= max(c.open, c.close) &&
+                c.low <= min(c.open, c.close)
+            if (!ohlcValid) {
+                rejectedInvalidOhlcCount++
+                continue
+            }
+            validBars.add(c)
+        }
+        val byTime = LinkedHashMap<Long, Candle>(validBars.size)
+        for (c in validBars) byTime[c.timeSec] = c
+        val duplicateTimestampsRemoved = (validBars.size - byTime.size).coerceAtLeast(0)
+        val cleaned = byTime.values.sortedBy { it.timeSec }
+
+        if (nanOrInfCount > 0) notes.add("حذف $nanOrInfCount کندل دارای مقدار NaN/Infinity")
+        if (negativeVolumeCount > 0) notes.add("حذف $negativeVolumeCount کندل دارای حجم منفی")
+        if (rejectedInvalidOhlcCount > 0) notes.add("حذف $rejectedInvalidOhlcCount کندل دارای ساختار OHLC نامعتبر")
 
         var missingBars = 0
         var monotonicOk = true
@@ -720,7 +741,11 @@ class MarketDataRepository {
                 dailyBoundaryOk = dailyBoundaryOk,
                 volumeOk = volumeOk,
                 insufficientData = insufficientData,
-                providerNotes = notes
+                providerNotes = notes,
+                rejectedInvalidOhlcCount = rejectedInvalidOhlcCount,
+                nanOrInfCount = nanOrInfCount,
+                negativeVolumeCount = negativeVolumeCount,
+                duplicateTimestampsRemoved = duplicateTimestampsRemoved
             )
         )
     }
@@ -885,7 +910,7 @@ class MarketDataRepository {
         val jobs = tfs.associateWith { tf ->
             async {
                 runCatchingCancellable {
-                    val lim = if (tf == "1w") 160 else 220
+                    val lim = com.example.domain.engine.StormRegistries.specFor(tf).fetchLimit
                     fetchCandles(rawSymbol, tf, limit = lim, preferredSource = preferredSource)
                 }.getOrNull()
             }

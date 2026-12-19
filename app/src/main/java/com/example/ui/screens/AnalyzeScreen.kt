@@ -835,6 +835,25 @@ fun AnalyzeScreen(
             PriceActionIchimokuCard(tech = analysis.technical)
         }
 
+        // ULTRA-50X Independent Technical Intelligence Report (Zero Fake Defaults)
+        state.technicalReport?.let { rep ->
+            item {
+                com.example.ui.components.TechnicalIntelligenceReportCard(report = rep)
+            }
+            rep.mtfDecision?.let { mtf ->
+                item {
+                    com.example.ui.components.MultiTimeframeMatrixCard(decision = mtf)
+                }
+            }
+        }
+
+        // Anti-Repainting Same-Engine Walk-Forward Backtest Gate
+        state.fullBacktestReport?.let { bt ->
+            item {
+                com.example.ui.components.BacktestValidationCard(report = bt)
+            }
+        }
+
         // 16-Engine Professor TechnicalBrain Breakdown
         item {
             SectionHeader(
