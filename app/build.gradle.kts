@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.io.File
 
 plugins {
     alias(libs.plugins.android.application)
@@ -30,14 +31,14 @@ android {
     // and updating Android apps in AI Studio.
     signingConfigs {
         create("release") {
-            val keystorePath = System.getenv("KEYSTORE_PATH") ?: "\${rootDir}/my-upload-key.jks"
+            val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
             storeFile = file(keystorePath)
             storePassword = System.getenv("STORE_PASSWORD")
             keyAlias = "upload"
             keyPassword = System.getenv("KEY_PASSWORD")
         }
         create("debugConfig") {
-            storeFile = file("\${rootDir}/debug.keystore")
+            storeFile = file("${rootDir}/debug.keystore")
             storePassword = "android"
             keyAlias = "androiddebugkey"
             keyPassword = "android"
@@ -93,6 +94,57 @@ secrets {
 
 googleServices {
     missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN
+}
+
+abstract class ValidateReleaseSigningTask : DefaultTask() {
+    @get:Input
+    @get:Optional
+    abstract val keystorePath: Property<String>
+
+    @get:Input
+    abstract val storePasswordPresent: Property<Boolean>
+
+    @get:Input
+    abstract val keyPasswordPresent: Property<Boolean>
+
+    @get:Input
+    abstract val appProjectDirPath: Property<String>
+
+    @TaskAction
+    fun validate() {
+        val ksPath = keystorePath.orNull?.trim()
+        val missing = buildList {
+            if (ksPath.isNullOrEmpty()) add("KEYSTORE_PATH")
+            if (!storePasswordPresent.get()) add("STORE_PASSWORD")
+            if (!keyPasswordPresent.get()) add("KEY_PASSWORD")
+        }
+        if (missing.isNotEmpty()) {
+            throw GradleException(
+                "Missing required release signing environment variable(s): ${missing.joinToString(", ")}. " +
+                    "Configure these variables to build a signed Release APK/AAB (Debug builds are unaffected)."
+            )
+        }
+        val rawFile = File(ksPath!!)
+        val ksFile = if (rawFile.isAbsolute) rawFile else File(appProjectDirPath.get(), ksPath)
+        if (!ksFile.exists() || !ksFile.isFile) {
+            throw GradleException(
+                "Release keystore file not found at KEYSTORE_PATH='$ksPath'."
+            )
+        }
+    }
+}
+
+val validateReleaseSigningEnv = tasks.register<ValidateReleaseSigningTask>("validateReleaseSigningEnv") {
+    group = "verification"
+    description = "Fails fast with a clear error when Release signing environment variables are missing."
+    keystorePath.set(providers.environmentVariable("KEYSTORE_PATH"))
+    storePasswordPresent.set(providers.environmentVariable("STORE_PASSWORD").map { it.isNotEmpty() }.orElse(false))
+    keyPasswordPresent.set(providers.environmentVariable("KEY_PASSWORD").map { it.isNotEmpty() }.orElse(false))
+    appProjectDirPath.set(layout.projectDirectory.asFile.absolutePath)
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn(validateReleaseSigningEnv)
 }
 
 dependencies {
