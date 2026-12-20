@@ -22,7 +22,8 @@ object IndicatorMath {
      * Prefer [StrictIndicatorMath.clampOrNull] in all signal/technical paths.
      */
     fun clamp(v: Double, lo: Double, hi: Double): Double {
-        if (!v.isFinite()) return (lo + hi) * 0.5
+        // Never turn NaN/Infinity into a plausible neutral midpoint.
+        if (!v.isFinite()) return Double.NaN
         return max(lo, min(hi, v))
     }
 
