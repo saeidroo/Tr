@@ -369,7 +369,16 @@ object TriBrainConsensusEngine {
         val histProbForSide = when (candidateDir) {
             SignalDirection.LONG -> historical.longProb
             SignalDirection.SHORT -> historical.shortProb
-            SignalDirection.NEUTRAL -> 0.50
+            SignalDirection.NEUTRAL -> Double.NaN
+        }
+        // An unvalidated Historical baseline is not a probability input. Keep its
+        // contribution absent instead of treating the default 0.50 as evidence.
+        val historicalProbabilityAdjustment = if (
+            historical.isProbabilityCalibrated && histProbForSide.isFinite()
+        ) {
+            (histProbForSide - 0.50) * 0.32
+        } else {
+            0.0
         }
         val edgeMag = abs(rawScore100 - 50.0) / 50.0
         val erBonus = if (tech.priceAction.efficiencyRatio >= 0.42 && tech.priceAction.choppinessIndex <= 44.0) 0.04 else 0.0
@@ -379,7 +388,7 @@ object TriBrainConsensusEngine {
         val volImpulseBonus = if (tech.rvol >= 1.25 && signedEma20DistAtr <= 2.60) 0.02 else 0.0
         val mtfProbAdj = if (mtfAvailable && mtfAgreementRatio.isFinite()) (mtfAgreementRatio - 0.5) * 0.08 else 0.0
         val winProbEst = IndicatorMath.clamp(
-            0.42 + edgeMag * 0.21 + (histProbForSide - 0.50) * 0.32 +
+            0.42 + edgeMag * 0.21 + historicalProbabilityAdjustment +
                 mtfProbAdj + (if (htfFullConfluence) 0.03 else 0.0) +
                 erBonus + bosBonus + chikouBonus + frontierBonus + volImpulseBonus -
                 (if (opposingFakeout) 0.05 else 0.0),
