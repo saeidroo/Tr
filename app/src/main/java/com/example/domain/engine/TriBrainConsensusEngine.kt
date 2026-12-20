@@ -29,6 +29,9 @@ object TriBrainConsensusEngine {
     private const val W_GENESIS = 0.35
     private const val W_HIST = 0.30
 
+    private fun strictClamp(value: Double, lower: Double, upper: Double): Double =
+        StrictIndicatorMath.clampOrNull(value, lower, upper) ?: Double.NaN
+
     fun buildConsensusAndPlan(
         tech: TechnicalBrainResult,
         genesis: Genesis64Result,
@@ -387,7 +390,7 @@ object TriBrainConsensusEngine {
         val frontierBonus = if (dirClosePos >= 0.55 && distToBoundaryAtr <= 0.45 && signedRet3Atr >= 0.75) 0.04 else 0.0
         val volImpulseBonus = if (tech.rvol >= 1.25 && signedEma20DistAtr <= 2.60) 0.02 else 0.0
         val mtfProbAdj = if (mtfAvailable && mtfAgreementRatio.isFinite()) (mtfAgreementRatio - 0.5) * 0.08 else 0.0
-        val winProbEst = IndicatorMath.clamp(
+        val winProbEst = strictClamp(
             0.42 + edgeMag * 0.21 + historicalProbabilityAdjustment +
                 mtfProbAdj + (if (htfFullConfluence) 0.03 else 0.0) +
                 erBonus + bosBonus + chikouBonus + frontierBonus + volImpulseBonus -
@@ -452,7 +455,7 @@ object TriBrainConsensusEngine {
 
         val avgBrainConf = (tech.confidence * W_TECH) + (genesis.confidence * W_GENESIS) + (historical.confidence * W_HIST)
         val mtfConfFactor = if (mtfAvailable && mtfAgreementRatio.isFinite()) (0.72 + 0.28 * mtfAgreementRatio) else 0.72
-        val confidence = IndicatorMath.clamp(
+        val confidence = strictClamp(
             avgBrainConf * mtfConfFactor +
                 (if (htfFullConfluence) 4.5 else 0.0) +
                 (if (tech.priceAction.bosBodyConfirmed) 4.0 else 0.0) +
