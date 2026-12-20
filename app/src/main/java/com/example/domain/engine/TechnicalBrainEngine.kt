@@ -335,9 +335,14 @@ object TechnicalBrainEngine {
         val obvEma = IndicatorMath.ema(obvSeries, 20)
         val obvSlope = if (n >= 6) obvSeries.last() - obvEma.last() else 0.0
         val deltaSlice = closedBars.takeLast(5)
-        val deltaVolSum = deltaSlice.sumOf { it.volume }.coerceAtLeast(1e-9)
-        val obvDir = tanh(obvSlope / (deltaVolSum * 1.4)) * 0.65
-        val intrabarDelta = deltaSlice.sumOf { ((it.close - it.open) / it.range) * it.volume } / deltaVolSum
+        val deltaVolSum = deltaSlice.sumOf { it.volume }
+        val hasDeltaVolume = deltaVolSum.isFinite() && deltaVolSum > 1e-9
+        val obvDir = if (hasDeltaVolume) tanh(obvSlope / (deltaVolSum * 1.4)) * 0.65 else Double.NaN
+        val intrabarDelta = if (hasDeltaVolume && deltaSlice.all { it.range > 0.0 }) {
+            deltaSlice.sumOf { ((it.close - it.open) / it.range) * it.volume } / deltaVolSum
+        } else {
+            Double.NaN
+        }
         val mfiNorm = mfiReading.value?.let { StrictIndicatorMath.clampOrNull((it - 50.0) / 34.0, -1.0, 1.0) }
         val cmfNorm = cmfReading.value?.let { StrictIndicatorMath.clampOrNull(it * 3.0, -1.0, 1.0) }
         val orderflowSignedRaw = weightedAverageStrict(
