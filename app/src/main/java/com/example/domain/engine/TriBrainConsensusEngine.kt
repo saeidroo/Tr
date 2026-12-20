@@ -402,21 +402,17 @@ object TriBrainConsensusEngine {
         // Consensus blend adds uncalibrated heuristics on top of HistoricalBrain; it is NOT calibrated
         // until Consensus itself has an independent out-of-sample calibration evaluation.
         val isProbCalibrated = false
-        val evBasisFa = if (historical.isProbabilityCalibrated) {
-            "تخمین ترکیبی غیرکالیبره (فقط احتمال خام Historical کالیبره است)"
-        } else {
-            "تخمین تحلیلی غیرکالیبره (فیلتر کمکی EV)"
-        }
+        val evBasisFa = "کالیبراسیون مستقل خارج از نمونه برای Consensus موجود نیست؛ احتمال برد و EV قابل گزارش یا استفاده به‌عنوان veto نیست."
         val rawProvisionalPlan = TechnicalBrainEngine.buildStructuralTradePlan(candidateDir, tech, winProbEst)
         val provisionalPlan = rawProvisionalPlan.copy(
+            winProbEst = Double.NaN,
+            evNetPct = Double.NaN,
             isProbabilityCalibrated = isProbCalibrated,
             evIsHeuristic = true,
             evBasisFa = evBasisFa
         )
-        if (candidateDir != SignalDirection.NEUTRAL && provisionalPlan.evNetPct <= 0.05) {
-            vetoes.add("ارزش انتظاری تخمینی (غیرکالیبره) پس از کارمزد منفی/ناچیز است (EV=${"%+.2f".format(provisionalPlan.evNetPct)}%)")
-            rejCodes.add("NEGATIVE_EV")
-        }
+        // Uncalibrated heuristic win probability must never create an EV veto.
+
 
         val hasHardVeto = strictHtfConflict ||
             htfNoTideConfirmation ||
@@ -440,7 +436,7 @@ object TriBrainConsensusEngine {
             opposingFakeout ||
             weakDataQualityVeto ||
             genesis.qualityGateScore0To10 < 5.0 ||
-            (candidateDir != SignalDirection.NEUTRAL && provisionalPlan.evNetPct <= 0.05) ||
+            (candidateDir != SignalDirection.NEUTRAL && isProbCalibrated && provisionalPlan.evNetPct <= 0.05) ||
             (mtfOppositeCount >= 2 && mtfAlignedCount < 2) ||
             genesis.riskVetoReasonsFa.size >= 2
 
@@ -448,6 +444,8 @@ object TriBrainConsensusEngine {
         val finalPlan = if (finalDirection == candidateDir) provisionalPlan
         else TechnicalBrainEngine.buildStructuralTradePlan(SignalDirection.NEUTRAL, tech, winProbEst)
             .copy(
+                winProbEst = Double.NaN,
+                evNetPct = Double.NaN,
                 isProbabilityCalibrated = isProbCalibrated,
                 evIsHeuristic = true,
                 evBasisFa = evBasisFa
@@ -489,9 +487,9 @@ object TriBrainConsensusEngine {
         }
 
         val summaryFa = when (verdict) {
-            SignalVerdict.STRONG_BUY -> "اجماع قدرتمند هر سه مغز به همراه تایید تایم‌فریم‌های بالاتر و ارزش انتظاری مثبت برای خرید."
+            SignalVerdict.STRONG_BUY -> "اجماع قدرتمند هر سه مغز به همراه تایید تایم‌فریم‌های بالاتر برای خرید."
             SignalVerdict.BUY -> "برتری ساختار صعودی با تایید حداقل دو مغز، گیت کیفیت سالم و نسبت ریسک به ریوارد مطلوب."
-            SignalVerdict.STRONG_SELL -> "اجماع قدرتمند نزولی هر سه مغز همراه با هم‌سویی تایم‌فریم‌های بالاتر و ارزش انتظاری مثبت."
+            SignalVerdict.STRONG_SELL -> "اجماع قدرتمند نزولی هر سه مغز همراه با هم‌سویی تایم‌فریم‌های بالاتر."
             SignalVerdict.SELL -> "برتری فشار فروش و ساختار نزولی با تایید حداقل دو مغز و گیت کیفیت سالم."
             SignalVerdict.WAIT -> vetoes.firstOrNull() ?: "شرایط ورود پرریسک یا خنثی است؛ بهترین اقدام در حال حاضر صبر است."
         }
