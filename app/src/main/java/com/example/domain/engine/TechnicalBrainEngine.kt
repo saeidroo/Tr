@@ -857,7 +857,7 @@ object TechnicalBrainEngine {
                 "EMA200" to ema200Reading.status,
                 "EMA20" to StrictIndicatorMath.ema(closes, 20).status,
                 "EMA50" to StrictIndicatorMath.ema(closes, 50).status,
-                "ATR14" to atrReading.status,
+                "ATR14" to if (atrReading.status == IndicatorValidityStatus.VALID && (atrReading.value ?: 0.0) <= 0.0) IndicatorValidityStatus.ZERO_DENOMINATOR else atrReading.status,
                 "ADX14" to adxReading.status,
                 "MACD" to macdReading.status,
                 "VWAP" to vwapReading.status,
