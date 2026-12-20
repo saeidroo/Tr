@@ -194,4 +194,36 @@ class Ultra50xIntelligenceTest {
         assertFalse(StormRegistries.isExcludedBase("SOL"))
         assertEquals(5, StormRegistries.ORDERED_TIMEFRAME_CODES.size)
     }
+
+    @Test
+    fun multiFoldRollingBacktest_buildsMultipleNonOverlappingPurgedFolds() {
+        val windows = SameEngineBacktestEngine.buildRollingFolds(
+            totalBars = 420,
+            warmupBars = 80,
+            purgeBars = 5,
+            trainFraction = 0.60,
+            requestedFolds = 3
+        )
+        assertEquals(3, windows.size)
+        for (i in windows.indices) {
+            val w = windows[i]
+            assertEquals(5, w.oosStartIndex - w.trainEndIndex)
+            assertTrue(w.oosEndIndex > w.oosStartIndex)
+            if (i > 0) {
+                assertTrue(w.oosStartIndex >= windows[i - 1].oosEndIndex)
+            }
+        }
+
+        val report = SameEngineBacktestEngine.run(
+            symbol = "BTCUSDT",
+            timeframe = "1h",
+            closedBars = makeTrendBars(420, stepPct = 0.0025),
+            targetFolds = 3
+        )
+        assertEquals(3, report.walkForwardFolds)
+        assertEquals(3, report.folds.size)
+        assertEquals(ValidationGateStatus.INSUFFICIENT_VALIDATION, report.validationStatus)
+        assertTrue(report.folds.all { it.purgeBars == 5 })
+    }
 }
+

@@ -292,6 +292,19 @@ data class SegmentPerformance(
     val expectancyPct: Double
 )
 
+data class BacktestFoldSummary(
+    val foldNumber: Int,
+    val trainStartIndex: Int,
+    val trainEndIndex: Int,
+    val purgeBars: Int,
+    val oosStartIndex: Int,
+    val oosEndIndex: Int,
+    val oosTrades: Int,
+    val oosWinRatePct: Double,
+    val oosProfitFactor: Double,
+    val oosNetReturnPct: Double
+)
+
 data class FullBacktestReport(
     val totalTrades: Int,
     val wins: Int,
@@ -320,5 +333,6 @@ data class FullBacktestReport(
     val oosTrades: Int,
     val validationStatus: ValidationGateStatus,
     val insufficientReasonFa: String,
-    val trades: List<BacktestTrade>
+    val trades: List<BacktestTrade>,
+    val folds: List<BacktestFoldSummary> = emptyList()
 )

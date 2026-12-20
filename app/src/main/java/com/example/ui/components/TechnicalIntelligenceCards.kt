@@ -315,7 +315,7 @@ fun BacktestValidationCard(report: FullBacktestReport) {
                 MetricCell("Max DD", "${"%.1f".format(report.maxDrawdownPct)}%", BearCrimson, Modifier.weight(1f))
             }
             Text(
-                text = "Sharpe: ${"%.2f".format(report.sharpeRatio)} · Sortino: ${"%.2f".format(report.sortinoRatio)} · Avg R: ${"%+.2f".format(report.avgRMultiple)} · MAE/MFE: ${"%.2f".format(report.avgMaePct)}%/${"%.2f".format(report.avgMfePct)}% · Purge: ${report.purgeBars} کندل",
+                text = "فولدها: ${report.walkForwardFolds} · Sharpe: ${"%.2f".format(report.sharpeRatio)} · Sortino: ${"%.2f".format(report.sortinoRatio)} · Avg R: ${"%+.2f".format(report.avgRMultiple)} · MAE/MFE: ${"%.2f".format(report.avgMaePct)}%/${"%.2f".format(report.avgMfePct)}% · Purge: ${report.purgeBars} کندل",
                 style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                 color = StormTextSecondary
             )

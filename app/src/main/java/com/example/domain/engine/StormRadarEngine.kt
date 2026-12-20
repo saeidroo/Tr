@@ -85,6 +85,31 @@ class StormRadarEngine(
             return absChg in 1.5..22.0 && rangePct in 2.0..28.0
         }
 
+        fun preScreenScore(t: MarketTicker): Double {
+            val range = (t.high24h - t.low24h).coerceAtLeast(1e-9)
+            val rangePos = ((t.price - t.low24h) / range).coerceIn(0.0, 1.0)
+            val rangePct = (range / t.price.coerceAtLeast(1e-9)) * 100.0
+            val absChg = abs(t.change24hPct)
+
+            val freshMoveScore = when {
+                absChg in 1.2..8.5 -> 28.0
+                absChg in 8.5..16.0 -> 18.0
+                absChg < 1.2 -> 14.0
+                absChg <= 25.0 -> 7.0
+                else -> -16.0
+            }
+            val coilTightnessBonus = if (rangePct in 2.5..10.5) 12.0 else if (rangePct < 2.5) 5.0 else 0.0
+            val coilPosBonus = when {
+                rangePos in 0.56..0.88 -> 14.0
+                rangePos in 0.14..0.38 -> 11.0
+                else -> 4.0
+            }
+            val liqScore = ln((t.quoteVolume24h / MICRO_MIN_QUOTE_VOL).coerceAtLeast(1.0)) * 2.5
+            val nonMajorBoost = if (t.quoteVolume24h in MICRO_MIN_QUOTE_VOL..150_000_000.0 && t.symbol !in MAJOR_COINS) 13.0 else 0.0
+            val freshMicroBonus = if (isFreshLowCapCandidate(t)) 8.0 else 0.0
+            return freshMoveScore + coilTightnessBonus + coilPosBonus + liqScore + nonMajorBoost + freshMicroBonus
+        }
+
         /**
          * انتخاب عادلانه هدف‌های کل بازار بدون محدودیت ثابت ۴۸ ارز.
          * - اگر maxTargets برابر null یا <= 0 باشد، کل فهرست واجد شرایط برگردانده می‌شود.
@@ -105,31 +130,6 @@ class StormRadarEngine(
                     (!excludeMajors || t.symbol !in MAJOR_COINS)
             }.distinctBy { it.symbol }
             if (basePool.isEmpty()) return emptyList()
-
-            fun preScreenScore(t: MarketTicker): Double {
-                val range = (t.high24h - t.low24h).coerceAtLeast(1e-9)
-                val rangePos = ((t.price - t.low24h) / range).coerceIn(0.0, 1.0)
-                val rangePct = (range / t.price.coerceAtLeast(1e-9)) * 100.0
-                val absChg = abs(t.change24hPct)
-
-                val freshMoveScore = when {
-                    absChg in 1.2..8.5 -> 28.0
-                    absChg in 8.5..16.0 -> 18.0
-                    absChg < 1.2 -> 14.0
-                    absChg <= 25.0 -> 7.0
-                    else -> -16.0
-                }
-                val coilTightnessBonus = if (rangePct in 2.5..10.5) 12.0 else if (rangePct < 2.5) 5.0 else 0.0
-                val coilPosBonus = when {
-                    rangePos in 0.56..0.88 -> 14.0
-                    rangePos in 0.14..0.38 -> 11.0
-                    else -> 4.0
-                }
-                val liqScore = ln((t.quoteVolume24h / MICRO_MIN_QUOTE_VOL).coerceAtLeast(1.0)) * 2.5
-                val nonMajorBoost = if (t.quoteVolume24h in MICRO_MIN_QUOTE_VOL..150_000_000.0 && t.symbol !in MAJOR_COINS) 13.0 else 0.0
-                val freshMicroBonus = if (isFreshLowCapCandidate(t)) 8.0 else 0.0
-                return freshMoveScore + coilTightnessBonus + coilPosBonus + liqScore + nonMajorBoost + freshMicroBonus
-            }
 
             val ranked = basePool.sortedByDescending { preScreenScore(it) }
 
@@ -623,12 +623,84 @@ class StormRadarEngine(
             .sortedByDescending { abs(it.change24hPct) }
             .take(15)
 
+        val maxRetries = 3
+        val rateBudget = (maxDeepAnalyze?.takeIf { it > 0 } ?: batchSize.coerceAtLeast(1))
         val persistedState = stormDao?.getRadarScanState()
         if (persistedState != null && scanCursor.get() == 0 && persistedState.lastCursor > 0) {
             scanCursor.set(persistedState.lastCursor)
         }
         val cursor = scanCursor.getAndIncrement()
-        val targets = selectMarketTargets(allTickers, excludeMajors, cursor, maxDeepAnalyze)
+        val allEligible = selectMarketTargets(allTickers, excludeMajors, 0, null)
+        val tickerBySymbol = allEligible.associateBy { it.symbol }
+        val seedNowMs = System.currentTimeMillis()
+        val priorRetryCounts = mutableMapOf<String, Int>()
+        val targets: List<MarketTicker> = if (stormDao != null) {
+            runCatchingCancellable {
+                var queueBatch = stormDao.getRetryableOrPendingRadarQueue(maxRetries = maxRetries, limit = rateBudget)
+                val existingCount = stormDao.countAllRadarQueue()
+                if (queueBatch.isEmpty()) {
+                    if (existingCount > 0) stormDao.clearRadarQueue()
+                    val seedRows = allEligible.map { t ->
+                        com.example.data.local.RadarQueueItemEntity(
+                            symbol = t.symbol,
+                            interval = normInterval,
+                            stage = "BROAD",
+                            status = "PENDING",
+                            prelimScore = preScreenScore(t),
+                            direction = "NEUTRAL",
+                            phase = "WATCH",
+                            lastError = "",
+                            retryCount = 0,
+                            discoveredAtMs = seedNowMs,
+                            updatedAtMs = seedNowMs
+                        )
+                    }
+                    if (seedRows.isNotEmpty()) stormDao.insertRadarQueueItemsIfAbsent(seedRows)
+                    queueBatch = stormDao.getRetryableOrPendingRadarQueue(maxRetries = maxRetries, limit = rateBudget)
+                } else {
+                    // Add newly eligible tickers without clobbering in-progress queue progress
+                    val seedRows = allEligible.map { t ->
+                        com.example.data.local.RadarQueueItemEntity(
+                            symbol = t.symbol,
+                            interval = normInterval,
+                            stage = "BROAD",
+                            status = "PENDING",
+                            prelimScore = preScreenScore(t),
+                            direction = "NEUTRAL",
+                            phase = "WATCH",
+                            lastError = "",
+                            retryCount = 0,
+                            discoveredAtMs = seedNowMs,
+                            updatedAtMs = seedNowMs
+                        )
+                    }
+                    if (seedRows.isNotEmpty()) stormDao.insertRadarQueueItemsIfAbsent(seedRows)
+                }
+                val selected = mutableListOf<MarketTicker>()
+                val missingRows = mutableListOf<com.example.data.local.RadarQueueItemEntity>()
+                for (q in queueBatch) {
+                    priorRetryCounts[q.symbol] = q.retryCount
+                    val liveTicker = tickerBySymbol[q.symbol]
+                    if (liveTicker != null) {
+                        selected.add(liveTicker)
+                    } else {
+                        missingRows.add(
+                            q.copy(
+                                status = "SKIPPED",
+                                lastError = "Ticker not present in current eligible market snapshot",
+                                updatedAtMs = seedNowMs
+                            )
+                        )
+                    }
+                }
+                if (missingRows.isNotEmpty()) stormDao.upsertRadarQueueItems(missingRows)
+                selected
+            }.getOrElse {
+                selectMarketTargets(allTickers, excludeMajors, cursor, maxDeepAnalyze)
+            }
+        } else {
+            selectMarketTargets(allTickers, excludeMajors, cursor, maxDeepAnalyze)
+        }
 
         val btcBatch = runCatchingCancellable {
             marketRepo.fetchCandles("BTCUSDT", normInterval, 120)
@@ -783,43 +855,17 @@ class StormRadarEngine(
         val analyzedCount = finalCandidates.size
         val failedSnapshot = synchronized(failedList) { failedList.toList() }
         val nowMs = System.currentTimeMillis()
-        val totalEligible = selectMarketTargets(allTickers, excludeMajors, 0, null).size
-        val skippedCount = (targets.size - analyzedCount - failedSnapshot.size).coerceAtLeast(0)
-        val pendingCount = (totalEligible - targets.size).coerceAtLeast(0)
-        val coveragePct = if (totalEligible > 0) ((analyzedCount.toDouble() / totalEligible.toDouble()) * 100.0).coerceIn(0.0, 100.0) else 0.0
-        val coverage = com.example.domain.model.RadarCoverageStats(
-            totalEligible = totalEligible,
-            scanned = analyzedCount,
-            pending = pendingCount,
-            failed = failedSnapshot.size,
-            skipped = skippedCount,
-            coveragePercent = coveragePct,
-            lastCursor = cursor + 1,
-            lastScanTimeMs = nowMs,
-            activeBatchSize = targets.size
-        )
-        if (stormDao != null) {
+        val totalEligible = allEligible.size
+        val fallbackSkipped = (targets.size - analyzedCount - failedSnapshot.size).coerceAtLeast(0)
+        val fallbackPending = (totalEligible - targets.size).coerceAtLeast(0)
+        val coverage: com.example.domain.model.RadarCoverageStats = if (stormDao != null) {
             runCatchingCancellable {
-                stormDao.upsertRadarScanState(
-                    com.example.data.local.RadarScanStateEntity(
-                        stateKey = "DEFAULT",
-                        totalEligible = coverage.totalEligible,
-                        scanned = coverage.scanned,
-                        pending = coverage.pending,
-                        failed = coverage.failed,
-                        skipped = coverage.skipped,
-                        coveragePercent = coverage.coveragePercent,
-                        lastCursor = coverage.lastCursor,
-                        lastScanTimeMs = coverage.lastScanTimeMs,
-                        activeBatchSize = coverage.activeBatchSize,
-                        lastError = failedSnapshot.firstOrNull()?.reason.orEmpty()
-                    )
-                )
                 val failedMap = failedSnapshot.associateBy { it.symbol }
                 val candidateMap = finalCandidates.associateBy { it.symbol }
                 val queueRows = targets.map { t ->
                     val cand = candidateMap[t.symbol]
                     val fail = failedMap[t.symbol]
+                    val prevRetries = priorRetryCounts[t.symbol] ?: 0
                     val status = when {
                         cand != null -> "SCANNED"
                         fail != null -> "FAILED"
@@ -830,17 +876,74 @@ class StormRadarEngine(
                         interval = normInterval,
                         stage = if (cand != null) "DEEP" else "BROAD",
                         status = status,
-                        prelimScore = cand?.unifiedScore ?: 0.0,
+                        prelimScore = cand?.unifiedScore ?: preScreenScore(t),
                         direction = cand?.direction?.name ?: "NEUTRAL",
                         phase = cand?.bucket?.name ?: "WATCH",
                         lastError = fail?.reason.orEmpty(),
-                        retryCount = if (fail != null) 1 else 0,
-                        discoveredAtMs = nowMs,
+                        retryCount = if (fail != null) prevRetries + 1 else prevRetries,
+                        discoveredAtMs = seedNowMs,
                         updatedAtMs = nowMs
                     )
                 }
                 if (queueRows.isNotEmpty()) stormDao.upsertRadarQueueItems(queueRows)
+                val qTotal = stormDao.countAllRadarQueue().coerceAtLeast(totalEligible)
+                val qScanned = stormDao.countRadarQueueByStatus("SCANNED")
+                val qPending = stormDao.countRadarQueueByStatus("PENDING")
+                val qFailed = stormDao.countRadarQueueByStatus("FAILED")
+                val qSkipped = stormDao.countRadarQueueByStatus("SKIPPED")
+                val qCov = if (qTotal > 0) ((qScanned.toDouble() / qTotal.toDouble()) * 100.0).coerceIn(0.0, 100.0) else 0.0
+                val stats = com.example.domain.model.RadarCoverageStats(
+                    totalEligible = qTotal,
+                    scanned = qScanned,
+                    pending = qPending,
+                    failed = qFailed,
+                    skipped = qSkipped,
+                    coveragePercent = qCov,
+                    lastCursor = cursor + 1,
+                    lastScanTimeMs = nowMs,
+                    activeBatchSize = targets.size
+                )
+                stormDao.upsertRadarScanState(
+                    com.example.data.local.RadarScanStateEntity(
+                        stateKey = "DEFAULT",
+                        totalEligible = stats.totalEligible,
+                        scanned = stats.scanned,
+                        pending = stats.pending,
+                        failed = stats.failed,
+                        skipped = stats.skipped,
+                        coveragePercent = stats.coveragePercent,
+                        lastCursor = stats.lastCursor,
+                        lastScanTimeMs = stats.lastScanTimeMs,
+                        activeBatchSize = stats.activeBatchSize,
+                        lastError = failedSnapshot.firstOrNull()?.reason.orEmpty()
+                    )
+                )
+                stats
+            }.getOrElse {
+                com.example.domain.model.RadarCoverageStats(
+                    totalEligible = totalEligible,
+                    scanned = analyzedCount,
+                    pending = fallbackPending,
+                    failed = failedSnapshot.size,
+                    skipped = fallbackSkipped,
+                    coveragePercent = if (totalEligible > 0) ((analyzedCount.toDouble() / totalEligible.toDouble()) * 100.0).coerceIn(0.0, 100.0) else 0.0,
+                    lastCursor = cursor + 1,
+                    lastScanTimeMs = nowMs,
+                    activeBatchSize = targets.size
+                )
             }
+        } else {
+            com.example.domain.model.RadarCoverageStats(
+                totalEligible = totalEligible,
+                scanned = analyzedCount,
+                pending = fallbackPending,
+                failed = failedSnapshot.size,
+                skipped = fallbackSkipped,
+                coveragePercent = if (totalEligible > 0) ((analyzedCount.toDouble() / totalEligible.toDouble()) * 100.0).coerceIn(0.0, 100.0) else 0.0,
+                lastCursor = cursor + 1,
+                lastScanTimeMs = nowMs,
+                activeBatchSize = targets.size
+            )
         }
 
         RadarScanOutput(

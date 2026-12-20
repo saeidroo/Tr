@@ -208,6 +208,25 @@ interface StormDao {
     @Query("SELECT * FROM radar_candidate_queue WHERE status = 'PENDING' ORDER BY prelimScore DESC LIMIT :limit")
     suspend fun getPendingRadarQueue(limit: Int = 64): List<RadarQueueItemEntity>
 
+    @Query(
+        """
+        SELECT * FROM radar_candidate_queue
+        WHERE status = 'PENDING' OR (status = 'FAILED' AND retryCount < :maxRetries)
+        ORDER BY prelimScore DESC, discoveredAtMs ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRetryableOrPendingRadarQueue(maxRetries: Int = 3, limit: Int = 32): List<RadarQueueItemEntity>
+
+    @Query("SELECT COUNT(*) FROM radar_candidate_queue")
+    suspend fun countAllRadarQueue(): Int
+
+    @Query("SELECT COUNT(*) FROM radar_candidate_queue WHERE status = :status")
+    suspend fun countRadarQueueByStatus(status: String): Int
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRadarQueueItemsIfAbsent(items: List<RadarQueueItemEntity>)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRadarQueueItems(items: List<RadarQueueItemEntity>)
 
