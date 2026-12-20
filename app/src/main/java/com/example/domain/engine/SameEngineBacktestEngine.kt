@@ -413,8 +413,8 @@ object SameEngineBacktestEngine {
         mtfClosedBars: Map<String, List<Candle>>
     ): ReplaySignal? {
         val normTf = timeframe.lowercase()
-        val tech = TechnicalBrainEngine.analyze(prefix)
         val contract = buildRealPrefixContract(prefix, timeframe, expectedIntervalSec, barTimeSec)
+        val tech = TechnicalBrainEngine.analyze(prefix, contract)
 
         // Strictly slice all external series at barTimeSec (ZERO look-ahead!)
         val btcSlice = when {
