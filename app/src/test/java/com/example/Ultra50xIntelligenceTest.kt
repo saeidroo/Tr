@@ -110,6 +110,28 @@ class Ultra50xIntelligenceTest {
     }
 
     @Test
+    fun technicalBrainConsumesAndValidatesRealDataContract() {
+        val bars = makeTrendBars(220, stepPct = 0.003)
+        val contract = com.example.domain.model.DataContract(
+            source = "BINANCE",
+            interval = "1h",
+            rawBars = bars.size,
+            closedBarsCount = bars.size,
+            droppedFormingBar = false,
+            missingBars = 0,
+            monotonicOk = true,
+            integrityScore = 1.0,
+            fetchedAtMs = 1_765_000_000_000L
+        )
+        val tech = TechnicalBrainEngine.analyze(bars, contract)
+        assertEquals(IndicatorValidityStatus.VALID, tech.indicatorValidity["DATA_CONTRACT"])
+
+        val badContract = contract.copy(missingBars = 1)
+        val failure = runCatching { TechnicalBrainEngine.analyze(bars, badContract) }
+        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
     fun historicalTrainingWithoutIndependentBtcReferenceStaysUnvalidated() {
         val symbols = mapOf("ETHUSDT" to makeTrendBars(260, intervalSec = 86_400L))
         val state = com.example.domain.engine.HistoricalBrainEngine.trainWalkForward(
