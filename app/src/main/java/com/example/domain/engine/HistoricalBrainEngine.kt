@@ -466,8 +466,8 @@ object HistoricalBrainEngine {
         if (cm.validationStatus != "VALIDATED_PURGED_OOS" || !cm.purgedSplitVerified) {
             return false to "اعتبارسنجی Purged Walk-Forward رقیب ناقص است (${cm.validationStatus})؛ ارتقا مسدود شد."
         }
-        if (cm.testSamples < 25 || cm.oosTradeCount < 8) {
-            return false to "تعداد نمونه‌های تست OOS کافی نیست (${cm.testSamples} نمونه / ${cm.oosTradeCount} معامله)؛ قهرمان قبلی حفظ شد."
+        if (cm.testSamples < 25 || cm.oosLongTradeCount < 200 || cm.oosShortTradeCount < 200) {
+            return false to "حداقل ۲۰۰ معامله OOS معتبر در هر جهت لازم است (Long=${cm.oosLongTradeCount} / Short=${cm.oosShortTradeCount})؛ قهرمان قبلی حفظ شد."
         }
         if (!cm.oosLongProfitFactor.isFinite() || !cm.oosShortProfitFactor.isFinite() ||
             !cm.oosBalancedAccuracy.isFinite() || !cm.brierScore.isFinite() || !cm.oosNetExpectancyPct.isFinite()
@@ -475,7 +475,7 @@ object HistoricalBrainEngine {
             return false to "معیارهای OOS رقیب ناقص یا نامعتبر هستند (داده کافی برای Long/Short موجود نیست)."
         }
         val chPf = (cm.oosLongProfitFactor + cm.oosShortProfitFactor) * 0.5
-        if (chPf < 1.02 || cm.oosBalancedAccuracy < 0.50) {
+        if (chPf < 1.50 || cm.oosBalancedAccuracy < 0.50) {
             return false to "عملکرد رقیب در OOS کمتر از آستانه سودآوری است (PF=${"%.2f".format(chPf)} | BalAcc=${(cm.oosBalancedAccuracy * 100).toInt()}%)؛ بازگشت به قهرمان."
         }
         val championValidated = pm.validationStatus == "VALIDATED_PURGED_OOS" &&
