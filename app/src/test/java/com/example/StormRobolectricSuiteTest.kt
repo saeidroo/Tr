@@ -291,22 +291,19 @@ class StormRobolectricSuiteTest {
     }
 
     @Test
-    fun phase11_geminiErrorClassificationAndPromptIntegrity() = runBlocking {
-        val svc = GeminiDeepAuditService()
-        val realTimeout = runCatching { withTimeout(1L) { delay(500L) } }.exceptionOrNull()!!
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(UnknownHostException("offline")).contains("شبکه"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(realTimeout).contains("Timeout"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("HTTP 429 resource_exhausted")).contains("429"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("HTTP 403 app check failed")).contains("403"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("HTTP 404 model not found")).contains("404"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("FirebaseApp not initialized")).contains("Firebase"))
-
+    fun phase11_localAuditUsesOnlyExistingAnalysisEvidence() = runBlocking {
         val analysis = sampleAnalysis()
-        val prompt = svc.buildAuditPrompt(analysis, null)
-        assertTrue(prompt.contains("BTCUSDT"))
-        assertTrue(prompt.contains("Data Contract"))
-        assertTrue(prompt.contains("کندل تکمیل‌شده روز قبل"))
-        assertTrue(prompt.contains("۱۶ موتور"))
+        val states = mutableListOf<DeepAuditUiState>()
+        LocalDeepAuditService().streamDeepAudit(analysis, null).collect { states.add(it) }
+        val report = states.filterIsInstance<DeepAuditUiState.Success>().single().text
+
+        assertTrue(report.contains("Technical:"))
+        assertTrue(report.contains("Genesis 64:"))
+        assertTrue(report.contains("Historical:"))
+        assertTrue(report.contains("Consensus:"))
+        assertTrue(report.contains("اعتبار داده‌ها"))
+        assertTrue(report.contains("ابطال سناریو"))
+        assertTrue(report.contains("نیازمند کالیبراسیون") || report.contains("غیرقابل گزارش"))
     }
 
     @Test
