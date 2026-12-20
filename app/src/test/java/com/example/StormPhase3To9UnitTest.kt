@@ -398,13 +398,13 @@ class StormPhase3To9UnitTest {
 
         // Chronological 3-way walk-forward split verification
         val symMap = mapOf(
-            "ALGOUSDT" to generateBars(320, 1.0, +0.0025, intervalSec = 86400L),
-            "BETAUSDT" to generateBars(320, 2.0, -0.0022, intervalSec = 86400L),
-            "GAMMAUSDT" to generateBars(320, 3.0, +0.0018, intervalSec = 86400L),
-            "DELTAUSDT" to generateBars(320, 4.0, -0.0015, intervalSec = 86400L)
+            "ALGOUSDT" to generateBars(400, 1.0, +0.0025, intervalSec = 86400L),
+            "BETAUSDT" to generateBars(400, 2.0, -0.0022, intervalSec = 86400L),
+            "GAMMAUSDT" to generateBars(400, 3.0, +0.0018, intervalSec = 86400L),
+            "DELTAUSDT" to generateBars(400, 4.0, -0.0015, intervalSec = 86400L)
         )
         // BTC reference must be an independent BTC series, never an altcoin's candles.
-        val btcBars = generateBars(320, 50_000.0, +0.0011, intervalSec = 86400L)
+        val btcBars = generateBars(400, 50_000.0, +0.0011, intervalSec = 86400L)
         val trained = HistoricalBrainEngine.trainWalkForward(symMap, btcBars, "OFFLINE_TEST")
         val m = trained.metrics
         assertTrue(m.trainSamples >= 60 && m.validationSamples >= 20 && m.testSamples >= 20)
