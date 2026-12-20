@@ -11,7 +11,7 @@
     <string name="action_refresh">به‌روزرسانی</string>
     <string name="action_analyze">تحلیل جامع سه‌مغز</string>
     <string name="action_scan_radar">اسکن زنده رادار</string>
-    <string name="action_deep_audit">ممیزی عمیق Gemini</string>
+    <string name="action_deep_audit">اجرای ممیزی محلی</string>
     <string name="action_export_audit">خروجی JSON ممیزی</string>
     <string name="action_train_historical">آموزش مدل تاریخی (Live)</string>
     <string name="action_train_radar">آموزش مدل رادار (Walk-Forward)</string>
@@ -27,7 +27,7 @@
     <string name="section_tech_engines">۱۶ موتور پرفسور تکنیکال</string>
     <string name="section_backtest">بک‌تست Walk-Forward روی نمودار</string>
     <string name="section_news">اخبار زنده و شاخص ترس و طمع</string>
-    <string name="section_gemini_audit">ممیزی عمیق هوش مصنوعی (Low Thinking)</string>
+    <string name="section_local_audit">ممیزی آفلاین هشت‌محوره</string>
 
     <string name="badge_no_autopilot">حالت تحلیلی خالص (بدون اتوپایلوت)</string>
     <string name="label_signal_long">سیگنال خرید (LONG)</string>
