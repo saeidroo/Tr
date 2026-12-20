@@ -475,7 +475,7 @@ object HistoricalBrainEngine {
             return false to "معیارهای OOS رقیب ناقص یا نامعتبر هستند (داده کافی برای Long/Short موجود نیست)."
         }
         val chPf = (cm.oosLongProfitFactor + cm.oosShortProfitFactor) * 0.5
-        if (chPf < 1.50 || cm.oosBalancedAccuracy < 0.50) {
+        if (cm.oosLongProfitFactor < 1.50 || cm.oosShortProfitFactor < 1.50 || cm.oosBalancedAccuracy < 0.50) {
             return false to "عملکرد رقیب در OOS کمتر از آستانه سودآوری است (PF=${"%.2f".format(chPf)} | BalAcc=${(cm.oosBalancedAccuracy * 100).toInt()}%)؛ بازگشت به قهرمان."
         }
         val championValidated = pm.validationStatus == "VALIDATED_PURGED_OOS" &&
@@ -801,16 +801,20 @@ object HistoricalBrainEngine {
         val (ciLo, ciHi) = if (totalTrades > 0) {
             wilsonConfidenceInterval95(lCorrect + sCorrect, totalTrades)
         } else (Double.NaN to Double.NaN)
-        // Promotion requires at least 200 resolved OOS trades in each direction.
-        val fullyValidated = lPreds >= 200 && sPreds >= 200 && lPf.isFinite() && sPf.isFinite()
+        // Promotion requires >=200 resolved OOS trades per side, PF >=1.5 per side,
+        // and finite OOS calibration metrics plus a valid confidence interval.
+        val fullyValidated = lPreds >= 200 && sPreds >= 200 && testSet.size >= 25 &&
+            lPf.isFinite() && sPf.isFinite() && lPf >= 1.50 && sPf >= 1.50 &&
+            balAcc.isFinite() && brier.isFinite() && logLoss.isFinite() && ece.isFinite() &&
+            expectancy.isFinite() && ciLo.isFinite() && ciHi.isFinite()
         val valStatus = if (fullyValidated) "VALIDATED_PURGED_OOS" else "INSUFFICIENT_VALIDATION"
         val evalSummary = if (fullyValidated) {
-            "Purged OOS معتبر · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)}"
+            "Purged OOS معتبر · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | PF-L=${"%.2f".format(lPf)} PF-S=${"%.2f".format(sPf)} | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)}"
         } else {
-            "اعتبارسنجی ناکافی: حداقل ۲۰۰ معامله OOS معتبر در هر جهت لازم است (L=$lPreds / S=$sPreds) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size}"
+            "اعتبارسنجی ناکافی: حداقل ۲۰۰ معامله OOS در هر جهت، PF حداقل ۱٫۵ در هر جهت و معیارهای کالیبراسیون/CI معتبر لازم است (L=$lPreds / S=$sPreds | PF-L=${if (lPf.isFinite()) "%.2f".format(lPf) else "—"} | PF-S=${if (sPf.isFinite()) "%.2f".format(sPf) else "—"}) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size}"
         }
 
-        onProgress?.invoke(1.0f, if (fullyValidated) "آموزش Purged Walk-Forward تکمیل شد!" else "اعتبارسنجی ناکافی به دلیل نبود معامله OOS.")
+        onProgress?.invoke(1.0f, if (fullyValidated) "آموزش Purged Walk-Forward تکمیل شد!" else "اعتبارسنجی OOS هنوز معیارهای پذیرش را پاس نکرده است.")
         return HistoricalModelState(
             version = "V4.1-PURGED-WF-${System.currentTimeMillis() / 1000L}",
             longWeights = trainedLong,
