@@ -524,7 +524,7 @@ object HistoricalBrainEngine {
 
         val validBtcBars = btcDaily?.takeIf { bars ->
             bars.size >= 21 &&
-                bars.all { it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 && it.high >= it.low && it.volume >= 0.0 } &&
+                bars.all { it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 && it.high >= maxOf(it.open, it.close) && it.low <= minOf(it.open, it.close) && it.volume >= 0.0 } &&
                 bars.zipWithNext().all { (a, b) -> b.timeSec > a.timeSec }
         }
         if (validBtcBars == null) {
@@ -557,7 +557,7 @@ object HistoricalBrainEngine {
                 "استخراج ویژگی‌های تاریخی $sym (${symIdx + 1}/${entries.size})..."
             )
             val validSymbolBars = bars.size >= 250 &&
-                bars.all { it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 && it.high >= it.low && it.volume >= 0.0 } &&
+                bars.all { it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 && it.high >= maxOf(it.open, it.close) && it.low <= minOf(it.open, it.close) && it.volume >= 0.0 } &&
                 bars.zipWithNext().all { (a, b) -> b.timeSec > a.timeSec }
             if (!validSymbolBars) return@forEachIndexed
             trainedSymbols++
