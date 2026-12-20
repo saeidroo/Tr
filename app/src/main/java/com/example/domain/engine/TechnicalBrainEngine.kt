@@ -56,7 +56,7 @@ object TechnicalBrainEngine {
         require(closedBars.all {
             it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() &&
                 it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 &&
-                it.close > 0.0 && it.high >= it.low && it.volume >= 0.0
+                it.close > 0.0 && it.high >= maxOf(it.open, it.close) && it.low <= minOf(it.open, it.close) && it.volume >= 0.0
         }) { "داده OHLCV نامعتبر است؛ تحلیل تکنیکال متوقف شد." }
         require(closedBars.zipWithNext().all { (a, b) -> b.timeSec > a.timeSec }) {
             "ترتیب زمانی کندل‌ها نامعتبر یا تکراری است؛ تحلیل تکنیکال متوقف شد."
