@@ -223,8 +223,11 @@ class StormRadarEngine(
             val vcr = atr5Last / atr20Last
             val tightVcpCoil = vcr < 0.82
 
-            val kumoAlignedBreakout = (isLong && tech.ichimoku.kumoBreakoutFa.contains("بالا")) ||
-                (!isLong && tech.ichimoku.kumoBreakoutFa.contains("پایین"))
+            val ichiValid = tech.ichimoku.valid && tech.ichimoku.kijunDistAtr.isFinite()
+            val kumoAlignedBreakout = ichiValid && (
+                (isLong && tech.ichimoku.kumoBreakoutFa.contains("بالا")) ||
+                    (!isLong && tech.ichimoku.kumoBreakoutFa.contains("پایین"))
+                )
             val bosConfirmed = tech.priceAction.bosBodyConfirmed
             val isFreshIgnition = !parabolicChase && (
                 bosConfirmed || isBaseBreakout || kumoAlignedBreakout || tech.squeezeRelease ||
@@ -233,15 +236,15 @@ class StormRadarEngine(
 
             // Institutional Anti-Trap Shield
             val signedEma20DistAtr = if (isLong) (price - tech.ema20) / atr else (tech.ema20 - price) / atr
-            val signedKijunDistAtr = if (isLong) tech.ichimoku.kijunDistAtr else -tech.ichimoku.kijunDistAtr
+            val signedKijunDistAtr = if (!ichiValid) Double.NaN else if (isLong) tech.ichimoku.kijunDistAtr else -tech.ichimoku.kijunDistAtr
             val signedRet3Atr = if (isLong) tech.ret3Atr else -tech.ret3Atr
             val dirRsi = if (isLong) tech.rsi14 else 100.0 - tech.rsi14
             val dirClosePos = if (isLong) tech.lastBarClosePos else 1.0 - tech.lastBarClosePos
             val distToBoundaryAtr = if (isLong) (tech.resistance - price) / atr else (price - tech.support) / atr
 
-            val outsideKumoOk = tech.ichimoku.priceVsCloud != "INSIDE" || kumoAlignedBreakout
-            val chikouOk = tech.ichimoku.chikouOpenSpace
-            val tkAlignedOk = if (isLong) tech.ichimoku.tenkan > tech.ichimoku.kijun else tech.ichimoku.tenkan < tech.ichimoku.kijun
+            val outsideKumoOk = ichiValid && (tech.ichimoku.priceVsCloud != "INSIDE" && tech.ichimoku.priceVsCloud != "UNKNOWN" || kumoAlignedBreakout)
+            val chikouOk = ichiValid && tech.ichimoku.chikouOpenSpace
+            val tkAlignedOk = ichiValid && if (isLong) tech.ichimoku.tenkan > tech.ichimoku.kijun else tech.ichimoku.tenkan < tech.ichimoku.kijun
             val cmfAlignedOk = (if (isLong) tech.cmf20 >= -0.05 else tech.cmf20 <= 0.05) || bosConfirmed || isBaseBreakout
             val stAlignedOk = if (isLong) tech.supertrendDir > 0 else tech.supertrendDir < 0
             val ppoAlignedOk = if (isLong) (tech.ppoLine > 0.0 && tech.ppoHist >= -0.18) else (tech.ppoLine < 0.0 && tech.ppoHist <= 0.18)
@@ -251,7 +254,7 @@ class StormRadarEngine(
             val erOk = tech.priceAction.efficiencyRatio >= 0.32
             val chopOk = tech.priceAction.choppinessIndex <= 49.0
             val momentumThrustOk = signedRet3Atr >= 0.25 && dirRsi >= 53.0 && signedEma20DistAtr >= 0.55
-            val kijunOk = signedKijunDistAtr >= 0.40
+            val kijunOk = ichiValid && signedKijunDistAtr >= 0.40
             val triggerCandleOk = dirClosePos >= 0.45
             val frontierEdgeOk = distToBoundaryAtr <= 0.70 || isBaseBreakout || kumoAlignedBreakout
             val notClimaxOk = !parabolicChase && (signedEma20DistAtr <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60)
@@ -401,6 +404,11 @@ class StormRadarEngine(
                 realContract = realContract
             )
 
+            val pendingDaily = genesisAudit.reasonCodes.contains("MISSING_DAILY_CONFIRMATION")
+            val finalReasonFa = if (pendingDaily && !reasonFa.contains("1D")) {
+                "$reasonFa · در انتظار تایید روزانه (1D)"
+            } else reasonFa
+
             val lifecycle = when {
                 closed.size < 45 -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
                 opposingFakeout || !triggerCandleOk -> OpportunityLifecycle.FAILED
@@ -409,7 +417,7 @@ class StormRadarEngine(
                     OpportunityLifecycle.FAILED
                 structureAgrees && isFreshIgnition && genesisAudit.approvalStatus != GenesisApprovalStatus.REJECTED ->
                     OpportunityLifecycle.EARLY
-                structureAgrees && genesisAudit.approvalStatus == GenesisApprovalStatus.APPROVED ->
+                structureAgrees && !pendingDaily && genesisAudit.approvalStatus == GenesisApprovalStatus.APPROVED ->
                     OpportunityLifecycle.CONFIRMED
                 else -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
             }
@@ -429,7 +437,7 @@ class StormRadarEngine(
                 squeezeOn = tech.squeezeOn || tech.squeezeRelease,
                 atrPct = tech.atrPct,
                 rsi14 = tech.rsi14,
-                reasonFa = reasonFa,
+                reasonFa = finalReasonFa,
                 source = source,
                 featuresCsv = rScore.featuresCsv,
                 marketTier = tier,
@@ -470,17 +478,15 @@ class StormRadarEngine(
                     reasonCodes = listOf("INSUFFICIENT_CLOSED_BARS")
                 )
             }
-            val contract = realContract ?: DataContract(
-                source = source,
-                interval = interval,
-                rawBars = closed.size,
-                closedBarsCount = closed.size,
-                droppedFormingBar = false,
-                missingBars = 0,
-                monotonicOk = true,
-                integrityScore = if (closed.size >= 90) 0.94 else 0.78,
-                fetchedAtMs = nowMs,
-                crossExchangeSpreadPct = ticker.crossExchangeSpreadPct
+            val contract = realContract ?: return GenesisCandidateAudit(
+                evidenceScore0To100 = 0.0,
+                approvalStatus = GenesisApprovalStatus.UNKNOWN,
+                positiveEvidenceFa = emptyList(),
+                negativeEvidenceFa = emptyList(),
+                missingEvidenceFa = listOf("قرارداد واقعی داده (DataContract) ارسال نشده است؛ امتیاز سلامت مصنوعی ساخته نمی‌شود"),
+                qualityScore0To10 = 0.0,
+                evaluatedAtMs = nowMs,
+                reasonCodes = listOf("MISSING_DATA_CONTRACT")
             )
             val mtfUsed = if (!mtfAlignments.isNullOrEmpty()) {
                 mtfAlignments
@@ -511,7 +517,13 @@ class StormRadarEngine(
             if (ticker.quoteVolume24h < STANDARD_MIN_QUOTE_VOL) {
                 negatives.add("نقدینگی پایین ۲۴ ساعته (${"%.0f".format(ticker.quoteVolume24h)}$)")
             }
+            val hasDailyAlignment = !mtfAlignments.isNullOrEmpty() &&
+                mtfAlignments.any { it.timeframe.equals("1d", ignoreCase = true) && it.available }
+            val hasDailyBars = !dailyClosedBars.isNullOrEmpty() && dailyClosedBars.size >= 30
             val missing = mutableListOf<String>()
+            if (!hasDailyAlignment || !hasDailyBars) {
+                missing.add("تاییدیه تایم‌فریم روزانه (1D) دریافت نشده است؛ فرصت در انتظار بررسی روزانه می‌ماند")
+            }
             if (mtfAlignments.isNullOrEmpty() || mtfAlignments.count { it.available } < 2) {
                 missing.add("اخبار و MTF کامل در اسکن سریع محدود است (توصیه: تحلیل کامل)")
             } else {
@@ -522,20 +534,26 @@ class StormRadarEngine(
             }
 
             val reasonCodes = mutableListOf<String>()
-            if (genesis.qualityGateScore0To10 < 4.8) reasonCodes.add("QUALITY_GATE_LOW")
+            if (!hasDailyAlignment || !hasDailyBars) {
+                reasonCodes.add("MISSING_DAILY_CONFIRMATION")
+            }
+            val hardRejectionCodes = mutableListOf<String>()
+            if (genesis.qualityGateScore0To10 < 4.8) hardRejectionCodes.add("QUALITY_GATE_LOW")
             if (candidateDir != SignalDirection.NEUTRAL && genesis.direction != SignalDirection.NEUTRAL && genesis.direction != candidateDir) {
-                reasonCodes.add("DIRECTION_MISMATCH")
+                hardRejectionCodes.add("DIRECTION_MISMATCH")
                 negatives.add("تضاد جهت جنسیس (${genesis.direction.name}) با کاندیدا (${candidateDir.name})")
             }
-            if (ticker.priceDiscrepancyFlag) reasonCodes.add("CROSS_EXCHANGE_DISCREPANCY")
+            if (ticker.priceDiscrepancyFlag) hardRejectionCodes.add("CROSS_EXCHANGE_DISCREPANCY")
+            reasonCodes.addAll(hardRejectionCodes)
 
             val status = when {
                 candidateDir == SignalDirection.NEUTRAL -> GenesisApprovalStatus.UNKNOWN
-                reasonCodes.isNotEmpty() || negatives.isNotEmpty() -> GenesisApprovalStatus.REJECTED
+                hardRejectionCodes.isNotEmpty() || negatives.isNotEmpty() -> GenesisApprovalStatus.REJECTED
+                !hasDailyAlignment || !hasDailyBars -> GenesisApprovalStatus.UNKNOWN
                 genesis.direction == candidateDir && genesis.qualityGateScore0To10 >= 5.5 -> GenesisApprovalStatus.APPROVED
                 else -> GenesisApprovalStatus.UNKNOWN
             }
-            if (reasonCodes.isEmpty() && status == GenesisApprovalStatus.APPROVED) {
+            if (status == GenesisApprovalStatus.APPROVED) {
                 reasonCodes.add("GENESIS_QUALITY_VERIFIED")
             }
 
@@ -702,8 +720,9 @@ class StormRadarEngine(
             selectMarketTargets(allTickers, excludeMajors, cursor, maxDeepAnalyze)
         }
 
+        val primaryFetchLimit = StormRegistries.specFor(normInterval).fetchLimit
         val btcBatch = runCatchingCancellable {
-            marketRepo.fetchCandles("BTCUSDT", normInterval, 120)
+            marketRepo.fetchCandles("BTCUSDT", normInterval, primaryFetchLimit)
         }.getOrNull()
         val btcClosed = btcBatch?.closedBars
         val marketTrend = MarketTrendEngine.compute(allTickers, btcClosed)
@@ -732,7 +751,7 @@ class StormRadarEngine(
 
                         val primaryResult = runCatchingCancellable {
                             if (ticker.symbol == "BTCUSDT" && btcBatch != null) btcBatch
-                            else marketRepo.fetchCandles(ticker.symbol, normInterval, 120)
+                            else marketRepo.fetchCandles(ticker.symbol, normInterval, primaryFetchLimit)
                         }
 
                         val primaryBatch = primaryResult.getOrElse { err ->

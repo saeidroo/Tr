@@ -308,9 +308,16 @@ fun BacktestValidationCard(report: FullBacktestReport) {
                 )
                 StatusChip(report.validationStatus.name, badgeCol)
             }
+            Text(
+                text = report.engineScopeFa,
+                style = MaterialTheme.typography.labelSmall,
+                color = AccentCyan
+            )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MetricCell("معاملات OOS", "${report.oosTrades}", StormTextPrimary, Modifier.weight(1f))
-                MetricCell("PF (OOS)", "%.2f".format(report.oosProfitFactor), if (report.oosProfitFactor >= 1.5) BullEmerald else WarnAmber, Modifier.weight(1f))
+                val oosPfText = if (report.oosProfitFactor.isFinite()) "%.2f".format(report.oosProfitFactor) else "—"
+                val oosPfCol = if (report.oosProfitFactor.isFinite() && report.oosProfitFactor >= 1.5) BullEmerald else WarnAmber
+                MetricCell("PF (OOS)", oosPfText, oosPfCol, Modifier.weight(1f))
                 MetricCell("برد", "${"%.1f".format(report.winRatePct)}%", AccentCyan, Modifier.weight(1f))
                 MetricCell("Max DD", "${"%.1f".format(report.maxDrawdownPct)}%", BearCrimson, Modifier.weight(1f))
             }
@@ -319,6 +326,13 @@ fun BacktestValidationCard(report: FullBacktestReport) {
                 style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
                 color = StormTextSecondary
             )
+            if (report.missingContextFa.isNotBlank()) {
+                Text(
+                    text = "محدودیت بازپخش: ${report.missingContextFa}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StormTextMuted
+                )
+            }
             if (!isValid && report.insufficientReasonFa.isNotBlank()) {
                 Text(report.insufficientReasonFa, style = MaterialTheme.typography.labelSmall, color = WarnAmber)
             }

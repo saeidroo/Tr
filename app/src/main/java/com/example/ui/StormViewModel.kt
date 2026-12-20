@@ -593,7 +593,11 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         val fullBt = com.example.domain.engine.SameEngineBacktestEngine.run(
                             symbol = batch.canonicalSymbol,
                             timeframe = interval,
-                            closedBars = closed
+                            closedBars = closed,
+                            historicalModel = _uiState.value.historicalModel,
+                            btcClosedBars = btcBars,
+                            dailyClosedBars = dailyClosed,
+                            mtfClosedBars = mtfClosedMap
                         )
 
                         val livePrice = batch.bars.last().close
@@ -897,20 +901,22 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val openModels = openEntities.map(::entityToDomain)
-        val (checked, updatedModel) = RadarLearningEngine.resolveAndSelfLearn(
+        val (checked, learnReport) = RadarLearningEngine.resolveAndSelfLearnDetailed(
             openEpisodes = openModels,
             livePriceMap = priceMap,
             currentModel = _uiState.value.radarModel,
             barExtremesMap = extremesMap
         )
+        val updatedModel = learnReport.updatedModel
 
         if (checked.isNotEmpty()) {
             dao.upsertRadarEpisodes(checked.map(::domainToEntity))
         }
         val nowMs = System.currentTimeMillis()
         _uiState.update { it.copy(lastTrackingCheckMs = nowMs) }
-        val resolvedCount = checked.count { it.outcome != "OPEN" }
-        if (resolvedCount > 0 && updatedModel !== _uiState.value.radarModel) {
+        val resolvedCount = learnReport.resolvedEpisodes
+        val modelChanged = learnReport.pumpUpdated || learnReport.dumpUpdated
+        if (resolvedCount > 0 && modelChanged) {
             persistPromotedRadar(updatedModel, nowMs)
             val hasRadarRb = dao.getBackupsForModel(KEY_RADAR_MODEL).any { it.createdAtMs != updatedModel.metrics.trainedAtMs }
             _uiState.update { it.copy(radarModel = updatedModel, canRollbackRadar = hasRadarRb) }
@@ -921,7 +927,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     statusBannerFa = when {
                         checked.isEmpty() -> "قیمت لحظه‌ای از صرافی‌ها دریافت نشد؛ اتصال شبکه را بررسی کنید."
-                        resolvedCount > 0 -> "${checked.size} ارز پیگیری به‌روزرسانی شد ($resolvedCount مورد به تارگت/استاپ رسید و در خودآموزی اعمال شد)."
+                        modelChanged -> "${checked.size} ارز پیگیری شد ($resolvedCount حل‌شده · مدل با گیت OOS به‌روزرسانی شد)."
+                        resolvedCount > 0 -> "${checked.size} ارز پیگیری شد ($resolvedCount حل‌شده · مدل تغییر نکرد: ${learnReport.pumpReasonFa})."
                         else -> "قیمت لحظه‌ای ${checked.size} ارز معرفی‌شده به‌روزرسانی شد."
                     }
                 )
@@ -1268,7 +1275,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     radarModel = r,
                     canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).any { b -> b.createdAtMs != nowMs },
                     canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != nowMs + 1L },
-                    statusBannerFa = "مدل‌ها به کالیبراسیون پیش‌آموزش‌دیده عمیق (رادار ۱۳۲ ارز V7.0 و تاریخی ۴۵ ارز V4.0) بازنشانی شدند."
+                    statusBannerFa = "مدل‌ها به وزن‌های اولیه تأییدنشده (UNVALIDATED_BASELINE) بازنشانی شدند؛ تا آموزش Purged Walk-Forward کالیبره محسوب نمی‌شوند."
                 )
             }
         }

@@ -405,10 +405,15 @@ class StormPhase3To9UnitTest {
         val m = trained.metrics
         assertTrue(m.trainSamples >= 60 && m.validationSamples >= 20 && m.testSamples >= 20)
         assertEquals(m.totalSamples, m.trainSamples + m.validationSamples + m.testSamples)
+        assertTrue("Purged split must be strictly verified when validation completes", m.purgedSplitVerified)
         assertEquals(12, trained.featureMeans.size)
         assertEquals(12, trained.featureStds.size)
         assertTrue(m.brierScore in 0.0..0.5 && m.logLoss > 0.0 && m.calibrationErrorEce in 0.0..1.0)
-        assertTrue(m.winRateCiLowerPct <= m.winRateCiUpperPct)
+        if (m.oosTradeCount > 0) {
+            assertTrue(m.winRateCiLowerPct <= m.winRateCiUpperPct)
+        } else {
+            assertTrue(m.winRateCiLowerPct.isNaN() && m.winRateCiUpperPct.isNaN())
+        }
 
         // Champion vs Challenger gates
         val champion = HistoricalBrainEngine.defaultModelState()
@@ -417,7 +422,8 @@ class StormPhase3To9UnitTest {
                 totalSamples = 40, symbolsTrained = 1, oosLongPrecision = 0.9, oosShortPrecision = 0.9,
                 oosLongProfitFactor = 3.0, oosShortProfitFactor = 3.0, oosBalancedAccuracy = 0.9,
                 classBalanced = true, trainedAtMs = 1L, dataSourceLabel = "TINY",
-                testSamples = 10, oosTradeCount = 3
+                testSamples = 10, oosTradeCount = 3,
+                validationStatus = "VALIDATED_PURGED_OOS", purgedSplitVerified = true
             )
         )
         val (promoStarved, _) = HistoricalBrainEngine.compareChallengerVsChampion(champion, starvedChallenger)
@@ -427,15 +433,22 @@ class StormPhase3To9UnitTest {
             metrics = champion.metrics.copy(
                 testSamples = 150,
                 oosTradeCount = 60,
+                oosLongTradeCount = 30,
+                oosShortTradeCount = 30,
+                oosLongPrecision = 0.62,
+                oosShortPrecision = 0.62,
                 oosLongProfitFactor = 1.65,
                 oosShortProfitFactor = 1.60,
                 oosBalancedAccuracy = 0.62,
                 brierScore = 0.215,
-                oosNetExpectancyPct = 0.85
+                calibrationErrorEce = 0.035,
+                oosNetExpectancyPct = 0.85,
+                validationStatus = "VALIDATED_PURGED_OOS",
+                purgedSplitVerified = true
             )
         )
         val (promoStrong, _) = HistoricalBrainEngine.compareChallengerVsChampion(champion, strongerChallenger)
-        assertTrue("Strong statistically valid challenger MUST be promoted", promoStrong)
+        assertTrue("Strong statistically valid challenger MUST be promoted over unvalidated baseline", promoStrong)
     }
 
     // ---------------- PHASE 7 & 8: CONSENSUS REJECTION & RADAR LIFECYCLE ----------------
@@ -444,18 +457,27 @@ class StormPhase3To9UnitTest {
     fun phase7_consensusDefaultsToWaitWithRejectionCodesOnWeakDataOrMtfConflict() {
         val bullBars = generateBars(160, driftPerBar = +0.006)
         val tech = TechnicalBrainEngine.analyze(bullBars)
-        val hist = HistoricalBrainEngine.evaluate(bullBars, HistoricalBrainEngine.defaultModelState(), bullBars)
+        val calModel = HistoricalBrainEngine.defaultModelState().copy(
+            metrics = HistoricalBrainEngine.defaultModelState().metrics.copy(
+                isCalibrated = true,
+                validationStatus = "VALIDATED_PURGED_OOS",
+                purgedSplitVerified = true
+            )
+        )
+        val hist = HistoricalBrainEngine.evaluate(bullBars, calModel, bullBars)
         val mtf = listOf("15m", "1h", "4h", "1d").map {
             TimeframeAlignment(it, SignalDirection.LONG, 0.8, "صعودی", 62.0, 28.0, true)
         }
         val genWeak = Genesis64Engine.evaluate(bullBars, tech, healthyContract(bullBars.size, integrity = 0.45, insufficient = true), mtf, neutralNews(), bullBars)
 
-        val (consWeak, _) = TriBrainConsensusEngine.buildConsensusAndPlan(tech, genWeak, hist, mtf, neutralNews())
+        val (consWeak, planWeak) = TriBrainConsensusEngine.buildConsensusAndPlan(tech, genWeak, hist, mtf, neutralNews())
         assertEquals(SignalVerdict.WAIT, consWeak.verdict)
         assertTrue("Weak Genesis quality gate must populate rejectionCodes", consWeak.rejectionCodes.isNotEmpty())
-        assertTrue("Calibration flag should propagate from HistoricalBrain", consWeak.isProbabilityCalibrated)
+        assertFalse("Consensus MUST NOT claim calibrated just because HistoricalBrain is calibrated", consWeak.isProbabilityCalibrated)
+        assertFalse("TradePlan derived from Consensus heuristic MUST NOT claim calibrated", planWeak.isProbabilityCalibrated)
+        assertTrue("TradePlan EV MUST be marked heuristic", planWeak.evIsHeuristic)
 
-        // Test uncalibrated model propagation
+        // Test uncalibrated model path as well
         val uncalModel = HistoricalBrainEngine.defaultModelState().copy(
             metrics = HistoricalBrainEngine.defaultModelState().metrics.copy(isCalibrated = false)
         )
@@ -559,12 +581,12 @@ class StormPhase3To9UnitTest {
         assertEquals(model.pumpWeights, modelUnchanged.pumpWeights)
         assertEquals(model.dumpWeights, modelUnchanged.dumpWeights)
 
-        // When batch >= minResolvedForUpdate (e.g. 12 episodes), self-learning completes safely
+        // Even with minResolvedForUpdate=10, missing timeframe & identical timestamps must fail closed!
         val batch12 = (0 until 12).map { i ->
             tp2Win.copy(episodeKey = "COIN$i|LONG|B", symbol = "COIN$i")
         }
         val priceMap12 = (0 until 12).associate { i -> "COIN$i" to if (i < 9) 109.0 else 95.0 }
-        val (res12, updatedModel) = RadarLearningEngine.resolveAndSelfLearn(
+        val (res12, report12) = RadarLearningEngine.resolveAndSelfLearnDetailed(
             openEpisodes = batch12,
             livePriceMap = priceMap12,
             currentModel = model,
@@ -572,7 +594,9 @@ class StormPhase3To9UnitTest {
             minResolvedForUpdate = 10
         )
         assertEquals(12, res12.size)
-        assertTrue(updatedModel.pumpWeights.weights.all { it.isFinite() })
+        assertFalse("Unknown-timeframe batch must be rejected by data-quality gate", report12.pumpUpdated)
+        assertEquals(12, report12.rejectedDataQualityCount)
+        assertEquals(model.pumpWeights, report12.updatedModel.pumpWeights)
     }
 
     @Test
@@ -600,7 +624,8 @@ class StormPhase3To9UnitTest {
         val hist = HistoricalBrainEngine.evaluate(shortValid, HistoricalBrainEngine.defaultModelState(), null)
         val radar = RadarLearningEngine.scoreLatest(shortValid, RadarLearningEngine.defaultModelState(), 0.0)
 
-        assertTrue(tech.ema200.isFinite() && tech.score0To10.isFinite())
+        assertFalse(tech.ema200Valid)
+        assertTrue(tech.ema200.isNaN() && tech.ema200Series.isEmpty() && tech.score0To10.isFinite())
         assertTrue(hist.longProb.isFinite() && hist.shortProb.isFinite())
         assertTrue(radar.pumpProb.isFinite() && radar.dumpProb.isFinite())
 
@@ -689,8 +714,11 @@ class StormPhase3To9UnitTest {
             "BETAUSDT" to generateBars(320, 2.0, -0.0022, intervalSec = 14400L)
         )
         val trained = RadarLearningEngine.trainWalkForward(symMap, symMap["ALGOUSDT"])
+        assertTrue(trained.metrics.purgedSplitVerified)
         assertTrue(trained.metrics.validationSamples > 0)
         assertTrue(trained.metrics.testSamples > 0)
         assertTrue(trained.metrics.totalSamples > trained.metrics.validationSamples + trained.metrics.testSamples)
+        assertEquals("INSUFFICIENT_VALIDATION", trained.metrics.validationStatus)
+        assertFalse(trained.metrics.championPromoted)
     }
 }

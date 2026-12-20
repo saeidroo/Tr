@@ -233,14 +233,32 @@ class StormRobolectricSuiteTest {
         val json = ModelJsonSerializer.encodeHistorical(hist)
         val sha = ModelJsonSerializer.sha256Hex(json)
 
-        assertTrue(ModelJsonSerializer.decodeHistoricalChecked(json, sha).isValid)
+        val decodedOk = ModelJsonSerializer.decodeHistoricalChecked(json, sha)
+        assertTrue(decodedOk.isValid)
+        assertEquals("UNVALIDATED_BASELINE", decodedOk.value.metrics.validationStatus)
+        assertTrue(decodedOk.value.metrics.oosLongPrecision.isNaN())
+        assertTrue(decodedOk.value.metrics.brierScore.isNaN())
         // Tamper JSON byte -> checksum mismatch must flag isValid = false
-        val tampered = ModelJsonSerializer.decodeHistoricalChecked(json.replace("V4.0", "V9.9"), sha)
+        val tampered = ModelJsonSerializer.decodeHistoricalChecked(json.replace("UNVALIDATED-PRIOR-V4", "TAMPERED-V9"), sha)
         assertFalse("Tampered payload MUST fail SHA-256 verification", tampered.isValid)
 
         // Malformed JSON must fail cleanly and fall back without crashing
         val malformed = ModelJsonSerializer.decodeRadarChecked("{broken_json")
         assertFalse(malformed.isValid)
+
+        // NaN-safe RadarModelState round-trip
+        val radarJson = ModelJsonSerializer.encodeRadar(radar)
+        val radarSha = ModelJsonSerializer.sha256Hex(radarJson)
+        val radarDecoded = ModelJsonSerializer.decodeRadarChecked(radarJson, radarSha)
+        assertTrue(radarDecoded.isValid)
+        assertEquals("UNVALIDATED-PRIOR-V7", radarDecoded.value.version)
+        assertEquals("UNVALIDATED_BASELINE", radarDecoded.value.metrics.validationStatus)
+        assertFalse(radarDecoded.value.isChampion)
+        assertFalse(radarDecoded.value.metrics.championPromoted)
+        assertTrue(radarDecoded.value.metrics.oosPumpProfitFactor.isNaN())
+        assertTrue(radarDecoded.value.metrics.oosDumpProfitFactor.isNaN())
+        assertTrue(radarDecoded.value.metrics.brierScore.isNaN())
+        assertTrue(radarDecoded.value.featureLifts.all { it.liftPct.isNaN() })
 
         val analysis = sampleAnalysis()
         val snapshot = ModelJsonSerializer.buildDecisionSnapshotJson(analysis)

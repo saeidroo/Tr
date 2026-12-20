@@ -226,10 +226,12 @@ fun RadarScreen(
                                 color = AccentCyan,
                                 fontWeight = FontWeight.Bold
                             )
+                            val pTxt = if (rm.metrics.oosPumpPrecision.isFinite()) "${(rm.metrics.oosPumpPrecision * 100).toInt()}%" else "—"
+                            val dTxt = if (rm.metrics.oosDumpPrecision.isFinite()) "${(rm.metrics.oosDumpPrecision * 100).toInt()}%" else "—"
                             Text(
-                                text = "${rm.metrics.symbolsTrained} ارز · $samplesLabel نمونه · Val ${rm.metrics.validationSamples} / Test ${rm.metrics.testSamples} · دقت پامپ ${(rm.metrics.oosPumpPrecision * 100).toInt()}% / دامپ ${(rm.metrics.oosDumpPrecision * 100).toInt()}%",
+                                text = "${rm.metrics.validationStatus} · ${rm.metrics.symbolsTrained} ارز · $samplesLabel نمونه · دقت پامپ $pTxt / دامپ $dTxt",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = StormTextSecondary
+                                color = if (rm.metrics.validationStatus == "VALIDATED_PURGED_OOS") StormTextSecondary else WarnAmber
                             )
                         }
                         OutlinedButton(
@@ -509,7 +511,7 @@ fun RadarScreen(
                     "SCORE" -> baseFiltered.sortedByDescending { it.unifiedScore }
                     "PUMP" -> baseFiltered.sortedByDescending { it.pumpScore }
                     "DUMP" -> baseFiltered.sortedByDescending { it.dumpScore }
-                    "RVOL" -> baseFiltered.sortedByDescending { it.rvol }
+                    "RVOL" -> baseFiltered.sortedByDescending { it.rvol.takeIf { v -> v.isFinite() } ?: Double.NEGATIVE_INFINITY }
                     "RS" -> baseFiltered.sortedByDescending { it.rsVsBtcPct }
                     else -> baseFiltered
                 }
@@ -821,7 +823,7 @@ private fun RadarCandidateCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "RVOL ${"%.1f".format(candidate.rvol)}x · RSI ${"%.0f".format(candidate.rsi14)} · RS ${"%+.1f".format(candidate.rsVsBtcPct)}%",
+                    text = "RVOL ${if (candidate.rvol.isFinite()) "${"%.1f".format(candidate.rvol)}x" else "—"} · RSI ${if (candidate.rsi14.isFinite()) "%.0f".format(candidate.rsi14) else "—"} · RS ${"%+.1f".format(candidate.rsVsBtcPct)}%",
                     style = MonoNumberStyle.copy(fontSize = 10.5.sp),
                     color = if (candidate.rsVsBtcPct >= 1.0) BullEmeraldGlow else if (candidate.rsVsBtcPct <= -1.0) BearCrimsonGlow else StormTextSecondary
                 )

@@ -175,7 +175,9 @@ data class TradePlan(
     val atrPct: Double,
     val feeSlippagePct: Double,
     val invalidationFa: String,
-    val isProbabilityCalibrated: Boolean = false
+    val isProbabilityCalibrated: Boolean = false,
+    val evIsHeuristic: Boolean = true,
+    val evBasisFa: String = "تخمین تحلیلی غیرکالیبره"
 )
 
 data class SubEngineResult(
@@ -189,6 +191,8 @@ data class SubEngineResult(
 )
 
 data class IchimokuSnapshot(
+    val valid: Boolean = true,
+    val status: IndicatorValidityStatus = IndicatorValidityStatus.VALID,
     val tenkan: Double = 0.0,
     val kijun: Double = 0.0,
     val spanA: Double = 0.0,
@@ -197,7 +201,7 @@ data class IchimokuSnapshot(
     val futureSpanB: Double = 0.0,
     val cloudTop: Double = 0.0,
     val cloudBot: Double = 0.0,
-    val priceVsCloud: String = "INSIDE", // ABOVE, INSIDE, BELOW
+    val priceVsCloud: String = "INSIDE", // ABOVE, INSIDE, BELOW, UNKNOWN
     val tkCrossQualityFa: String = "خنثی",
     val futureCloudBullish: Boolean = true,
     val kumoTwistFa: String = "بدون چرخش",
@@ -281,7 +285,9 @@ data class TechnicalBrainResult(
     val ret3Atr: Double = 0.0,
     val ppoLine: Double = 0.0,
     val ppoHist: Double = 0.0,
-    val analog: AnalogMatchSummary = AnalogMatchSummary(0, 0, 0.0, 0.0, 50, "")
+    val analog: AnalogMatchSummary = AnalogMatchSummary(0, 0, 0.0, 0.0, 50, ""),
+    val ema200Valid: Boolean = ema200.isFinite() && ema200Series.size >= 200,
+    val indicatorValidity: Map<String, IndicatorValidityStatus> = emptyMap()
 ) {
     fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
 }
@@ -416,7 +422,12 @@ data class HistoricalMetrics(
     val testSamples: Int = 0,
     val isCalibrated: Boolean = false,
     val championPromoted: Boolean = true,
-    val evaluationSummaryFa: String = ""
+    val evaluationSummaryFa: String = "",
+    val validationStatus: String = "UNVALIDATED_BASELINE",
+    val datasetProvenance: String = "UNVERIFIED_NONE",
+    val purgedSplitVerified: Boolean = false,
+    val oosLongTradeCount: Int = 0,
+    val oosShortTradeCount: Int = 0
 )
 
 data class HistoricalModelState(
@@ -464,13 +475,35 @@ data class RadarMetrics(
     val dumpThreshold: Double,
     val atrNormalized: Boolean,
     val trainedAtMs: Long,
-    val brierScore: Double = 0.25,
-    val logLoss: Double = 0.693,
-    val calibrationErrorEce: Double = 0.0,
+    val brierScore: Double = Double.NaN,
+    val logLoss: Double = Double.NaN,
+    val calibrationErrorEce: Double = Double.NaN,
     val validationSamples: Int = 0,
     val testSamples: Int = 0,
     val isCalibrated: Boolean = false,
-    val championPromoted: Boolean = true
+    val championPromoted: Boolean = false,
+    val validationStatus: String = "UNVALIDATED_BASELINE",
+    val datasetProvenance: String = "UNVERIFIED_NONE",
+    val purgedSplitVerified: Boolean = false,
+    val oosPumpTradeCount: Int = 0,
+    val oosDumpTradeCount: Int = 0,
+    val rejectionReasonsFa: List<String> = emptyList(),
+    val lastSelfLearnStatusFa: String = "",
+    val lastSelfLearnRejectedCount: Int = 0
+)
+
+data class RadarSelfLearnReport(
+    val checkedEpisodes: Int,
+    val resolvedEpisodes: Int,
+    val cleanLongSamples: Int,
+    val cleanShortSamples: Int,
+    val rejectedDataQualityCount: Int,
+    val pumpUpdated: Boolean,
+    val dumpUpdated: Boolean,
+    val pumpReasonFa: String,
+    val dumpReasonFa: String,
+    val timeframeCounts: Map<String, Int>,
+    val updatedModel: RadarModelState
 )
 
 data class RadarModelState(
@@ -481,7 +514,7 @@ data class RadarModelState(
     val metrics: RadarMetrics,
     val featureMeans: List<Double> = emptyList(),
     val featureStds: List<Double> = emptyList(),
-    val isChampion: Boolean = true
+    val isChampion: Boolean = false
 )
 
 data class FutureProjectionPoint(
@@ -622,7 +655,10 @@ data class BacktestResult(
     val netReturnPct: Double,
     val maxDrawdownPct: Double,
     val expectancyPct: Double,
-    val trades: List<BacktestTrade>
+    val trades: List<BacktestTrade>,
+    val engineScope: String = "SIMPLIFIED_TECH_ONLY",
+    val isFullLivePipeline: Boolean = false,
+    val disclaimerFa: String = "بک‌تست ساده فقط‌تکنیکال — شامل Genesis، Historical، Consensus و فیلترهای زنده نیست."
 )
 
 data class UnifiedConsensus(
@@ -639,8 +675,9 @@ data class UnifiedConsensus(
     val summaryFa: String,
     val marketRegimeFa: String = "",
     val isProbabilityCalibrated: Boolean = false,
-    val calibrationStatusFa: String = "تخمین اولیه غیرکالیبره",
-    val rejectionCodes: List<String> = emptyList()
+    val calibrationStatusFa: String = "تخمین تحلیلی غیرکالیبره",
+    val rejectionCodes: List<String> = emptyList(),
+    val mtfAvailableCount: Int = 0
 )
 
 data class ForecastScenario(

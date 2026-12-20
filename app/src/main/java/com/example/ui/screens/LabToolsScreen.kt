@@ -177,24 +177,92 @@ fun LabToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     StormCard {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val valPillText = when (h.metrics.validationStatus) {
+                                "VALIDATED_PURGED_OOS" -> "اعتبارسنجی Purged OOS معتبر"
+                                "INSUFFICIENT_VALIDATION" -> "اعتبارسنجی ناکافی (رد ارتقا)"
+                                else -> "مدل پایه تأییدنشده"
+                            }
+                            val valPillColor = when (h.metrics.validationStatus) {
+                                "VALIDATED_PURGED_OOS" -> BullEmeraldGlow
+                                "INSUFFICIENT_VALIDATION" -> BearCrimsonGlow
+                                else -> WarnAmberGlow
+                            }
+                            NeonColorPill(text = valPillText, color = valPillColor)
                             Text("${h.version} · ${h.metrics.dataSourceLabel}", style = MaterialTheme.typography.bodySmall, color = AccentCyan)
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricBadge("دقت OOS لانگ", "${(h.metrics.oosLongPrecision * 100).toInt()}%", BullEmeraldGlow, Modifier.weight(1f))
-                                MetricBadge("دقت OOS شورت", "${(h.metrics.oosShortPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
+                                MetricBadge(
+                                    "دقت OOS لانگ",
+                                    if (h.metrics.oosLongPrecision.isFinite()) "${(h.metrics.oosLongPrecision * 100).toInt()}%" else "—",
+                                    if (h.metrics.oosLongPrecision.isFinite()) BullEmeraldGlow else StormTextMuted,
+                                    Modifier.weight(1f)
+                                )
+                                MetricBadge(
+                                    "دقت OOS شورت",
+                                    if (h.metrics.oosShortPrecision.isFinite()) "${(h.metrics.oosShortPrecision * 100).toInt()}%" else "—",
+                                    if (h.metrics.oosShortPrecision.isFinite()) BearCrimsonGlow else StormTextMuted,
+                                    Modifier.weight(1f)
+                                )
                                 MetricBadge("نمونه (${h.metrics.symbolsTrained} ارز)", "${h.metrics.totalSamples}", StormTextPrimary, Modifier.weight(1f))
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricBadge("PF لانگ", "${"%.2f".format(h.metrics.oosLongProfitFactor)}", if (h.metrics.oosLongProfitFactor >= 1.1) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
-                                MetricBadge("PF شورت", "${"%.2f".format(h.metrics.oosShortProfitFactor)}", if (h.metrics.oosShortProfitFactor >= 1.1) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
+                                MetricBadge(
+                                    "PF لانگ",
+                                    if (h.metrics.oosLongProfitFactor.isFinite()) "${"%.2f".format(h.metrics.oosLongProfitFactor)}" else "—",
+                                    when {
+                                        !h.metrics.oosLongProfitFactor.isFinite() -> StormTextMuted
+                                        h.metrics.oosLongProfitFactor >= 1.1 -> BullEmeraldGlow
+                                        else -> WarnAmber
+                                    },
+                                    Modifier.weight(1f)
+                                )
+                                MetricBadge(
+                                    "PF شورت",
+                                    if (h.metrics.oosShortProfitFactor.isFinite()) "${"%.2f".format(h.metrics.oosShortProfitFactor)}" else "—",
+                                    when {
+                                        !h.metrics.oosShortProfitFactor.isFinite() -> StormTextMuted
+                                        h.metrics.oosShortProfitFactor >= 1.1 -> BullEmeraldGlow
+                                        else -> WarnAmber
+                                    },
+                                    Modifier.weight(1f)
+                                )
                                 MetricBadge("بایاس (L/S)", "${"%+.2f".format(h.longWeights.bias)} / ${"%+.2f".format(h.shortWeights.bias)}", AccentCyan, Modifier.weight(1f))
                             }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricBadge("Brier / ECE", "${"%.3f".format(h.metrics.brierScore)} / ${"%.3f".format(h.metrics.calibrationErrorEce)}", if (h.metrics.brierScore <= 0.25) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
-                                MetricBadge("امید / افت", "${"%+.2f".format(h.metrics.oosNetExpectancyPct)}% / -${"%.1f".format(h.metrics.oosMaxDrawdownPct)}%", if (h.metrics.oosNetExpectancyPct >= 0.0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
-                                MetricBadge("بازه 95% CI", "${"%.0f".format(h.metrics.winRateCiLowerPct)}-${"%.0f".format(h.metrics.winRateCiUpperPct)}%", AccentCyan, Modifier.weight(1f))
+                                MetricBadge(
+                                    "Brier / ECE",
+                                    if (h.metrics.brierScore.isFinite() && h.metrics.calibrationErrorEce.isFinite()) {
+                                        "${"%.3f".format(h.metrics.brierScore)} / ${"%.3f".format(h.metrics.calibrationErrorEce)}"
+                                    } else "—",
+                                    when {
+                                        !h.metrics.brierScore.isFinite() -> StormTextMuted
+                                        h.metrics.brierScore <= 0.25 -> BullEmeraldGlow
+                                        else -> WarnAmber
+                                    },
+                                    Modifier.weight(1f)
+                                )
+                                MetricBadge(
+                                    "امید / افت",
+                                    if (h.metrics.oosNetExpectancyPct.isFinite() && h.metrics.oosMaxDrawdownPct.isFinite()) {
+                                        "${"%+.2f".format(h.metrics.oosNetExpectancyPct)}% / -${"%.1f".format(h.metrics.oosMaxDrawdownPct)}%"
+                                    } else "—",
+                                    when {
+                                        !h.metrics.oosNetExpectancyPct.isFinite() -> StormTextMuted
+                                        h.metrics.oosNetExpectancyPct >= 0.0 -> BullEmeraldGlow
+                                        else -> BearCrimsonGlow
+                                    },
+                                    Modifier.weight(1f)
+                                )
+                                MetricBadge(
+                                    "بازه 95% CI",
+                                    if (h.metrics.winRateCiLowerPct.isFinite() && h.metrics.winRateCiUpperPct.isFinite()) {
+                                        "${"%.0f".format(h.metrics.winRateCiLowerPct)}-${"%.0f".format(h.metrics.winRateCiUpperPct)}%"
+                                    } else "—",
+                                    if (h.metrics.winRateCiLowerPct.isFinite()) AccentCyan else StormTextMuted,
+                                    Modifier.weight(1f)
+                                )
                             }
                             Text(
-                                text = "تفکیک زمانی: Train=${h.metrics.trainSamples} · Val=${h.metrics.validationSamples} · Test=${h.metrics.testSamples} · ${if (h.isChampion) "Champion فعال" else "Challenger"}",
+                                text = "تفکیک زمانی: Train=${h.metrics.trainSamples} · Val=${h.metrics.validationSamples} · Test=${h.metrics.testSamples} · ${if (h.isChampion && h.metrics.championPromoted) "Champion معتبر" else "تأییدنشده / غیرقهرمان"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StormTextSecondary
                             )
@@ -323,22 +391,58 @@ fun LabToolsScreen(
                     Spacer(Modifier.height(4.dp))
                     StormCard {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = "نسخه ${rm.version} · آموزش‌دیده روی ${rm.metrics.symbolsTrained} ارز متنوع (${rm.metrics.totalSamples} نمونه)",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AccentCyan
-                            )
+                            val radarValidated = rm.metrics.validationStatus == "VALIDATED_PURGED_OOS"
+                            val radarStatusCol = if (radarValidated) BullEmeraldGlow else WarnAmber
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "نسخه ${rm.version} · ${rm.metrics.symbolsTrained} ارز (${rm.metrics.totalSamples} نمونه)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AccentCyan,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                NeonColorPill(text = rm.metrics.validationStatus, color = radarStatusCol)
+                            }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                MetricBadge("دقت پامپ OOS", "${(rm.metrics.oosPumpPrecision * 100).toInt()}%", BullEmeraldGlow, Modifier.weight(1f))
-                                MetricBadge("دقت دامپ OOS", "${(rm.metrics.oosDumpPrecision * 100).toInt()}%", BearCrimsonGlow, Modifier.weight(1f))
-                                MetricBadge("Brier / ECE", "${"%.3f".format(rm.metrics.brierScore)} / ${"%.3f".format(rm.metrics.calibrationErrorEce)}", AccentCyan, Modifier.weight(1f))
+                                val pPrecTxt = if (rm.metrics.oosPumpPrecision.isFinite()) "${(rm.metrics.oosPumpPrecision * 100).toInt()}%" else "—"
+                                val dPrecTxt = if (rm.metrics.oosDumpPrecision.isFinite()) "${(rm.metrics.oosDumpPrecision * 100).toInt()}%" else "—"
+                                val brierTxt = if (rm.metrics.brierScore.isFinite()) "%.3f".format(rm.metrics.brierScore) else "—"
+                                val eceTxt = if (rm.metrics.calibrationErrorEce.isFinite()) "%.3f".format(rm.metrics.calibrationErrorEce) else "—"
+                                MetricBadge("دقت پامپ OOS", pPrecTxt, if (rm.metrics.oosPumpPrecision.isFinite()) BullEmeraldGlow else StormTextMuted, Modifier.weight(1f))
+                                MetricBadge("دقت دامپ OOS", dPrecTxt, if (rm.metrics.oosDumpPrecision.isFinite()) BearCrimsonGlow else StormTextMuted, Modifier.weight(1f))
+                                MetricBadge("Brier / ECE", "$brierTxt / $eceTxt", if (rm.metrics.brierScore.isFinite()) AccentCyan else StormTextMuted, Modifier.weight(1f))
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val pPfTxt = if (rm.metrics.oosPumpProfitFactor.isFinite()) "%.2f".format(rm.metrics.oosPumpProfitFactor) else "—"
+                                val dPfTxt = if (rm.metrics.oosDumpProfitFactor.isFinite()) "%.2f".format(rm.metrics.oosDumpProfitFactor) else "—"
+                                val pPfCol = if (rm.metrics.oosPumpProfitFactor.isFinite() && rm.metrics.oosPumpProfitFactor >= 1.50) BullEmeraldGlow else if (rm.metrics.oosPumpProfitFactor.isFinite()) WarnAmber else StormTextMuted
+                                val dPfCol = if (rm.metrics.oosDumpProfitFactor.isFinite() && rm.metrics.oosDumpProfitFactor >= 1.50) BullEmeraldGlow else if (rm.metrics.oosDumpProfitFactor.isFinite()) WarnAmber else StormTextMuted
+                                MetricBadge("PF پامپ (≥1.5)", "$pPfTxt (${rm.metrics.oosPumpTradeCount})", pPfCol, Modifier.weight(1f))
+                                MetricBadge("PF دامپ (≥1.5)", "$dPfTxt (${rm.metrics.oosDumpTradeCount})", dPfCol, Modifier.weight(1f))
                             }
                             val radarTrainSamples = (rm.metrics.totalSamples - rm.metrics.validationSamples - rm.metrics.testSamples).coerceAtLeast(0)
                             Text(
-                                text = "تفکیک زمانی: Train=$radarTrainSamples · Val=${rm.metrics.validationSamples} · Test=${rm.metrics.testSamples} · ${if (rm.isChampion) "Champion فعال" else "Challenger"}",
+                                text = "تفکیک زمانی: Train=$radarTrainSamples · Val=${rm.metrics.validationSamples} · Test=${rm.metrics.testSamples} · ${if (rm.isChampion && rm.metrics.championPromoted) "Champion تأییدشده" else "تأییدنشده / پیش‌فرض"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StormTextSecondary
                             )
+                            if (rm.metrics.rejectionReasonsFa.isNotEmpty()) {
+                                Text(
+                                    text = rm.metrics.rejectionReasonsFa.joinToString(" · "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WarnAmber
+                                )
+                            }
+                            if (rm.metrics.lastSelfLearnStatusFa.isNotBlank()) {
+                                Text(
+                                    text = "آخرین خودآموزی: ${rm.metrics.lastSelfLearnStatusFa}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StormTextSecondary
+                                )
+                            }
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(
                                     onClick = onTrainRadarLive,

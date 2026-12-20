@@ -146,8 +146,9 @@ class StormSignalEnginesTest {
     @Test
     fun historicalBrainIsUnbiasedSymmetricBetweenBullAndBear() {
         val model = HistoricalBrainEngine.defaultModelState()
-        assertEquals(45, model.metrics.symbolsTrained)
-        assertEquals(40568, model.metrics.totalSamples)
+        assertEquals(0, model.metrics.symbolsTrained)
+        assertEquals(0, model.metrics.totalSamples)
+        assertEquals("UNVALIDATED_BASELINE", model.metrics.validationStatus)
         val bullBars = generateTrendBars(180, 50.0, +0.0060)
         val bearBars = generateTrendBars(180, 50.0, -0.0060)
 
@@ -205,8 +206,13 @@ class StormSignalEnginesTest {
         val lowPriceBars = generateTrendBars(120, 0.005, +0.006)
         val highPriceBars = generateTrendBars(120, 95_000.0, +0.006)
         val model = RadarLearningEngine.defaultModelState()
-        assertEquals(132, model.metrics.symbolsTrained)
-        assertEquals(111780, model.metrics.totalSamples)
+        assertEquals(0, model.metrics.symbolsTrained)
+        assertEquals(0, model.metrics.totalSamples)
+        assertEquals("UNVALIDATED_BASELINE", model.metrics.validationStatus)
+        assertFalse(model.isChampion)
+        assertFalse(model.metrics.championPromoted)
+        assertTrue(model.metrics.oosPumpProfitFactor.isNaN())
+        assertTrue(model.metrics.oosDumpProfitFactor.isNaN())
 
         val lowScore = RadarLearningEngine.scoreLatest(lowPriceBars, model, btcTrend = 0.02)
         val highScore = RadarLearningEngine.scoreLatest(highPriceBars, model, btcTrend = 0.02)

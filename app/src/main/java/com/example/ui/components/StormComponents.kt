@@ -896,21 +896,26 @@ fun StormCandlestickChart(
                         }
 
                         // Ichimoku Kumo Cloud (Luminous Span A / Span B shaded polygon) + Tenkan / Kijun lines
-                        if (showIchimoku && tech.ichimoku.spanASeries.isNotEmpty() && tech.ichimoku.spanBSeries.isNotEmpty()) {
+                        if (showIchimoku && tech.ichimoku.valid && tech.ichimoku.spanASeries.isNotEmpty() && tech.ichimoku.spanBSeries.isNotEmpty()) {
                             val sA = tech.ichimoku.spanASeries
                             val sB = tech.ichimoku.spanBSeries
                             for (i in 0 until slice.lastIndex) {
                                 val g0 = (startIdx + i).coerceAtMost(sA.lastIndex)
                                 val g1 = (startIdx + i + 1).coerceAtMost(sA.lastIndex)
+                                val a0 = sA[g0]
+                                val a1 = sA[g1]
+                                val b0 = sB[g0]
+                                val b1 = sB[g1]
+                                if (!a0.isFinite() || !a1.isFinite() || !b0.isFinite() || !b1.isFinite()) continue
                                 val x0 = i * stepX + stepX * 0.5f
                                 val x1 = (i + 1) * stepX + stepX * 0.5f
-                                val bullCloud = sA[g0] + sA[g1] >= sB[g0] + sB[g1]
+                                val bullCloud = a0 + a1 >= b0 + b1
                                 val cloudCol = if (bullCloud) NeonEmerald.copy(alpha = 0.15f) else NeonMagenta.copy(alpha = 0.15f)
                                 val quad = Path().apply {
-                                    moveTo(x0, yOf(sA[g0]))
-                                    lineTo(x1, yOf(sA[g1]))
-                                    lineTo(x1, yOf(sB[g1]))
-                                    lineTo(x0, yOf(sB[g0]))
+                                    moveTo(x0, yOf(a0))
+                                    lineTo(x1, yOf(a1))
+                                    lineTo(x1, yOf(b1))
+                                    lineTo(x0, yOf(b0))
                                     close()
                                 }
                                 drawPath(quad, color = cloudCol)
@@ -922,8 +927,13 @@ fun StormCandlestickChart(
                                 var started = false
                                 for (i in slice.indices) {
                                     val gIdx = (startIdx + i).coerceAtMost(series.lastIndex)
+                                    val v = series[gIdx]
+                                    if (!v.isFinite()) {
+                                        started = false
+                                        continue
+                                    }
                                     val x = i * stepX + stepX * 0.5f
-                                    val y = yOf(series[gIdx])
+                                    val y = yOf(v)
                                     if (!started) {
                                         path.moveTo(x, y); started = true
                                     } else {

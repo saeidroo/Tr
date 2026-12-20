@@ -59,7 +59,10 @@ object MasterMarketForecastEngine {
         val techEdge = IndicatorMath.clamp((tech.score0To100 - 50.0) / 42.0, -1.0, 1.0)
         val genesisEdge = IndicatorMath.clamp((genesis.directionalScore0To100 - 50.0) / 42.0, -1.0, 1.0)
         val histEdge = IndicatorMath.clamp((historical.score0To100 - 50.0) / 42.0, -1.0, 1.0)
-        val ichiEdge = IndicatorMath.clamp((tech.ichimoku.score0To10 - 5.0) / 4.5, -1.0, 1.0)
+        val ichiValid = tech.ichimoku.valid && tech.ichimoku.score0To10.isFinite()
+        val ichiEdge = if (ichiValid) {
+            StrictIndicatorMath.clampOrNull((tech.ichimoku.score0To10 - 5.0) / 4.5, -1.0, 1.0)
+        } else null
         val paEdge = IndicatorMath.clamp((tech.priceAction.score0To10 - 5.0) / 4.5, -1.0, 1.0)
 
         val availMtf = mtfAlignments.filter { it.available }
@@ -83,18 +86,25 @@ object MasterMarketForecastEngine {
             IndicatorMath.clamp(winSkew * 0.60 + retSkew * 0.40, -1.0, 1.0)
         } else 0.0
 
-        val rawEdge = IndicatorMath.clamp(
-            techEdge * 0.25 +
-                genesisEdge * 0.16 +
-                histEdge * 0.12 +
-                ichiEdge * 0.14 +
-                paEdge * 0.13 +
-                mtfEdge * 0.08 +
-                macroEdge * 0.05 +
-                analogEdge * 0.07,
-            -1.0,
-            1.0
+        val edgeTerms = listOf(
+            techEdge to 0.25,
+            genesisEdge to 0.16,
+            histEdge to 0.12,
+            ichiEdge to 0.14,
+            paEdge to 0.13,
+            mtfEdge to 0.08,
+            macroEdge to 0.05,
+            analogEdge to 0.07
         )
+        var edgeWeightedSum = 0.0
+        var edgeTotalWeight = 0.0
+        for ((value, weight) in edgeTerms) {
+            if (value != null && value.isFinite() && weight > 0.0) {
+                edgeWeightedSum += value * weight
+                edgeTotalWeight += weight
+            }
+        }
+        val rawEdge = if (edgeTotalWeight > 0.0) (edgeWeightedSum / edgeTotalWeight).coerceIn(-1.0, 1.0) else 0.0
 
         // 3. Honest Sideways / Range Probability Mass (driven by Chop, ER, ADX, Inside Kumo, Conflict)
         val chop = tech.priceAction.choppinessIndex
@@ -102,7 +112,7 @@ object MasterMarketForecastEngine {
         val chopStress = IndicatorMath.clamp((chop - 46.0) / 28.0, 0.0, 1.0)
         val lowErStress = IndicatorMath.clamp((0.38 - er) / 0.30, 0.0, 1.0)
         val lowAdxStress = IndicatorMath.clamp((22.0 - tech.adx14) / 14.0, 0.0, 1.0)
-        val insideKumoBoost = if (tech.ichimoku.priceVsCloud == "INSIDE") 0.13 else 0.0
+        val insideKumoBoost = if (ichiValid && tech.ichimoku.priceVsCloud == "INSIDE") 0.13 else 0.0
         val edgeDamp = (1.0 - abs(rawEdge) * 0.68).coerceIn(0.22, 1.0)
 
         val sidewaysFrac = IndicatorMath.clamp(
@@ -158,7 +168,7 @@ object MasterMarketForecastEngine {
         var energy = 34.0
         if (tech.squeezeRelease) energy += 28.0 else if (tech.squeezeOn) energy += 18.0
         if (tech.rvol >= 1.35) energy += 15.0 else if (tech.rvol >= 1.10) energy += 8.0
-        if (tech.ichimoku.kumoBreakoutFa.isNotBlank()) energy += 14.0
+        if (ichiValid && tech.ichimoku.kumoBreakoutFa.isNotBlank()) energy += 14.0
         if (tech.priceAction.bosBodyConfirmed) energy += 12.0
         if (er >= 0.42) energy += 10.0
         if (chop > 61.8 && !tech.squeezeOn) energy -= 14.0
@@ -166,15 +176,16 @@ object MasterMarketForecastEngine {
 
         var revRisk = 22.0
         if (tech.priceAction.fakeoutWarningFa.isNotBlank()) revRisk += 26.0
-        if (tech.ichimoku.flatKijunMagnet && abs(tech.ichimoku.kijunDistAtr) > 2.4) revRisk += 20.0
+        if (ichiValid && tech.ichimoku.flatKijunMagnet && tech.ichimoku.kijunDistAtr.isFinite() && abs(tech.ichimoku.kijunDistAtr) > 2.4) revRisk += 20.0
         if (tech.rsi14 > 76.0 || tech.rsi14 < 24.0) revRisk += 16.0
         if (tech.contradictionPenalty > 0.16) revRisk += 14.0
-        if (tech.ichimoku.priceVsCloud == "INSIDE") revRisk += 10.0
-        if (tech.priceAction.bosBodyConfirmed && tech.ichimoku.chikouOpenSpace) revRisk -= 12.0
+        if (ichiValid && tech.ichimoku.priceVsCloud == "INSIDE") revRisk += 10.0
+        if (tech.priceAction.bosBodyConfirmed && ichiValid && tech.ichimoku.chikouOpenSpace) revRisk -= 12.0
         val reversalRiskPct = revRisk.roundToInt().coerceIn(8, 95)
 
         // 7. Build 3 Explicit Scenarios (BULL / BASE / BEAR)
-        val bullTrigger = max(price * 1.002, min(upperMagnetPrice, max(tech.resistance, tech.ichimoku.cloudTop)))
+        val cloudTopRef = if (ichiValid && tech.ichimoku.cloudTop > 0.0) max(tech.resistance, tech.ichimoku.cloudTop) else tech.resistance
+        val bullTrigger = max(price * 1.002, min(upperMagnetPrice, cloudTopRef))
         val bullTargetRaw = when {
             plan.side == SignalDirection.LONG && plan.tp1 > price -> max(plan.tp1, upperMagnetPrice)
             upperMagnetPrice > price * 1.005 -> upperMagnetPrice + atr * 0.55
@@ -183,11 +194,12 @@ object MasterMarketForecastEngine {
         val bullTarget = max(bullTargetRaw, price + atr * 1.35)
         val bullMovePct = ((bullTarget - price) / price) * 100.0
 
-        val kijunEquil = tech.ichimoku.kijun.takeIf { it > 0.0 } ?: tech.ema20
+        val kijunEquil = if (ichiValid) tech.ichimoku.kijun.takeIf { it > 0.0 } ?: tech.ema20 else tech.ema20
         val baseTarget = ((tech.poc + tech.ema20 + kijunEquil) / 3.0).coerceIn(price * 0.85, price * 1.15)
         val baseMovePct = ((baseTarget - price) / price) * 100.0
 
-        val bearTrigger = min(price * 0.998, max(lowerMagnetPrice, min(tech.support, tech.ichimoku.cloudBot)))
+        val cloudBotRef = if (ichiValid && tech.ichimoku.cloudBot > 0.0) min(tech.support, tech.ichimoku.cloudBot) else tech.support
+        val bearTrigger = min(price * 0.998, max(lowerMagnetPrice, cloudBotRef))
         val bearTargetRaw = when {
             plan.side == SignalDirection.SHORT && plan.tp1 in (price * 0.2)..price -> min(plan.tp1, lowerMagnetPrice)
             lowerMagnetPrice in (price * 0.2)..(price * 0.995) -> (lowerMagnetPrice - atr * 0.55).coerceAtLeast(price * 0.25)
@@ -229,20 +241,29 @@ object MasterMarketForecastEngine {
         // 8. Carbon Forecast Quality Grade (S / A / B / C) — Elite Multi-Cycle Institutional Precision (Zero BOS Bypass)
         val domProb = max(bullPct, max(bearPct, sidewaysPct))
         val consensusAligned = dominantDirection != SignalDirection.NEUTRAL && consensus.direction == dominantDirection
-        val tkAligned = (dominantDirection == SignalDirection.LONG && tech.ichimoku.tenkan > tech.ichimoku.kijun) ||
-            (dominantDirection == SignalDirection.SHORT && tech.ichimoku.tenkan < tech.ichimoku.kijun)
-        val futureKumoAligned = (dominantDirection == SignalDirection.LONG && tech.ichimoku.futureCloudBullish) ||
-            (dominantDirection == SignalDirection.SHORT && !tech.ichimoku.futureCloudBullish)
+        val tkAligned = ichiValid && (
+            (dominantDirection == SignalDirection.LONG && tech.ichimoku.tenkan > tech.ichimoku.kijun) ||
+                (dominantDirection == SignalDirection.SHORT && tech.ichimoku.tenkan < tech.ichimoku.kijun)
+            )
+        val futureKumoAligned = ichiValid && (
+            (dominantDirection == SignalDirection.LONG && tech.ichimoku.futureCloudBullish) ||
+                (dominantDirection == SignalDirection.SHORT && !tech.ichimoku.futureCloudBullish)
+            )
         val cmfAligned = (dominantDirection == SignalDirection.LONG && tech.cmf20 >= -0.05) ||
             (dominantDirection == SignalDirection.SHORT && tech.cmf20 <= 0.05)
-        val clearStructure = tech.ichimoku.priceVsCloud != "INSIDE" && tech.ichimoku.chikouOpenSpace &&
+        val clearStructure = ichiValid && tech.ichimoku.priceVsCloud != "INSIDE" &&
+            tech.ichimoku.priceVsCloud != "UNKNOWN" && tech.ichimoku.chikouOpenSpace &&
             tkAligned && cmfAligned
         val superTrendAligned = (dominantDirection == SignalDirection.LONG && tech.supertrendDir > 0) ||
             (dominantDirection == SignalDirection.SHORT && tech.supertrendDir < 0)
-        val signedKijunDist = when (dominantDirection) {
-            SignalDirection.LONG -> tech.ichimoku.kijunDistAtr
-            SignalDirection.SHORT -> -tech.ichimoku.kijunDistAtr
-            SignalDirection.NEUTRAL -> 0.0
+        val signedKijunDist = if (!ichiValid || !tech.ichimoku.kijunDistAtr.isFinite()) {
+            0.0
+        } else {
+            when (dominantDirection) {
+                SignalDirection.LONG -> tech.ichimoku.kijunDistAtr
+                SignalDirection.SHORT -> -tech.ichimoku.kijunDistAtr
+                SignalDirection.NEUTRAL -> 0.0
+            }
         }
         val signedEma20Dist = when (dominantDirection) {
             SignalDirection.LONG -> (price - tech.ema20) / atr
@@ -416,8 +437,8 @@ object MasterMarketForecastEngine {
         val minDist = atr * 0.45
         if (tech.resistance > price + minDist) candidates.add(tech.resistance to "مقاومت ساختاری")
         if (tech.vah > price + minDist) candidates.add(tech.vah to "سقف ناحیه ارزش (VAH)")
-        if (tech.ichimoku.cloudTop > price + minDist) candidates.add(tech.ichimoku.cloudTop to "سقف ابر کومو")
-        if (tech.ichimoku.kijun > price + minDist) candidates.add(tech.ichimoku.kijun to "کیجون-سن ایچیموکو")
+        if (tech.ichimoku.valid && tech.ichimoku.cloudTop > price + minDist) candidates.add(tech.ichimoku.cloudTop to "سقف ابر کومو")
+        if (tech.ichimoku.valid && tech.ichimoku.kijun > price + minDist) candidates.add(tech.ichimoku.kijun to "کیجون-سن ایچیموکو")
         tech.orderBlocks.filter { !it.isBullish && !it.mitigated && it.low > price + minDist }
             .minByOrNull { it.low }
             ?.let { candidates.add(it.low to "اردربلاک عرضه (Bearish OB)") }
@@ -434,8 +455,8 @@ object MasterMarketForecastEngine {
         val minDist = atr * 0.45
         if (tech.support in (price * 0.2)..(price - minDist)) candidates.add(tech.support to "حمایت ساختاری")
         if (tech.valPrice in (price * 0.2)..(price - minDist)) candidates.add(tech.valPrice to "کف ناحیه ارزش (VAL)")
-        if (tech.ichimoku.cloudBot in (price * 0.2)..(price - minDist)) candidates.add(tech.ichimoku.cloudBot to "کف ابر کومو")
-        if (tech.ichimoku.kijun in (price * 0.2)..(price - minDist)) candidates.add(tech.ichimoku.kijun to "کیجون-سن ایچیموکو")
+        if (tech.ichimoku.valid && tech.ichimoku.cloudBot in (price * 0.2)..(price - minDist)) candidates.add(tech.ichimoku.cloudBot to "کف ابر کومو")
+        if (tech.ichimoku.valid && tech.ichimoku.kijun in (price * 0.2)..(price - minDist)) candidates.add(tech.ichimoku.kijun to "کیجون-سن ایچیموکو")
         tech.orderBlocks.filter { it.isBullish && !it.mitigated && it.high in (price * 0.2)..(price - minDist) }
             .maxByOrNull { it.high }
             ?.let { candidates.add(it.high to "اردربلاک تقاضا (Bullish OB)") }

@@ -7,16 +7,20 @@ import kotlin.math.min
 import kotlin.math.sqrt
 
 /**
- * Institutional-grade, mathematically verified technical indicator library.
- * Fixes every math bug from the legacy JS app:
- * - SMA-seeded EMA (TradingView/Wilder standard, NOT values[0])
- * - True Wilder RMA smoothing for RSI, ATR, ADX, +DI, -DI
- * - True ATR-based Supertrend (period=10, mult=3.0) instead of close >= ema20
- * - True double-smoothed TSI and Ultimate Oscillator instead of fake RSI proxies
- * - Confirmed non-repainting pivot swings (right bars strictly elapsed)
+ * Legacy indicator math kept ONLY for backwards compatibility with older models
+ * (e.g., HistoricalBrainEngine / RadarLearningEngine / charting series).
+ *
+ * WARNING: Several helpers here (rsi, tsi, ultimateOscillator, cmf, mfi, relativeVolume,
+ * efficiencyRatio, choppinessIndex, clamp) return neutral fallback values on short/invalid
+ * history or NaN inputs. All strict signal/technical brain calculations MUST use
+ * [StrictIndicatorMath] instead.
  */
 object IndicatorMath {
 
+    /**
+     * Legacy clamp that converts non-finite inputs to midpoint.
+     * Prefer [StrictIndicatorMath.clampOrNull] in all signal/technical paths.
+     */
     fun clamp(v: Double, lo: Double, hi: Double): Double {
         if (!v.isFinite()) return (lo + hi) * 0.5
         return max(lo, min(hi, v))

@@ -334,7 +334,12 @@ fun DashboardScreen(
                             MetricBadge("امتیاز اجماع", "${"%.1f".format(a.consensus.unifiedScore0To100)}", vCol, Modifier.weight(1f))
                             MetricBadge("اطمینان", "${"%.0f".format(a.consensus.confidence0To100)}%", AccentCyan, Modifier.weight(1f))
                             MetricBadge("گیت کیفیت", "${"%.1f".format(a.genesis.qualityGateScore0To10)}/10", BullEmerald, Modifier.weight(1f))
-                            MetricBadge("EV خالص", "${"%+.2f".format(a.tradePlan.evNetPct)}%", if (a.tradePlan.evNetPct > 0) BullEmerald else WarnAmber, Modifier.weight(1f))
+                            MetricBadge(
+                                if (a.tradePlan.evIsHeuristic) "EV تخمینی*" else "EV خالص",
+                                "${"%+.2f".format(a.tradePlan.evNetPct)}%",
+                                if (a.tradePlan.evNetPct > 0) BullEmerald else WarnAmber,
+                                Modifier.weight(1f)
+                            )
                         }
                         a.forecast?.let { fc ->
                             CompactCarbonForecastStrip(forecast = fc)
@@ -542,7 +547,7 @@ fun DashboardScreen(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("کالیبراسیون مدل‌های تاریخی و رادار", style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
                         Text(
-                            "تاریخی: ${state.historicalModel.version} (متوازن) · رادار: ${state.radarModel.version} (ATR)",
+                            "تاریخی: ${state.historicalModel.version} (${state.historicalModel.metrics.validationStatus}) · رادار: ${state.radarModel.version} (${state.radarModel.metrics.validationStatus})",
                             style = MaterialTheme.typography.bodySmall,
                             color = StormTextSecondary,
                             maxLines = 2

@@ -334,5 +334,8 @@ data class FullBacktestReport(
     val validationStatus: ValidationGateStatus,
     val insufficientReasonFa: String,
     val trades: List<BacktestTrade>,
-    val folds: List<BacktestFoldSummary> = emptyList()
+    val folds: List<BacktestFoldSummary> = emptyList(),
+    val engineMode: String = "LIVE_TRI_BRAIN",
+    val engineScopeFa: String = "هم‌موتور کامل سه‌مغز زنده (Technical + Genesis + Historical + Consensus)",
+    val missingContextFa: String = ""
 )

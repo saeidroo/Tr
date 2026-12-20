@@ -45,8 +45,8 @@ object HistoricalBrainEngine {
     )
 
     /**
-     * Symmetric, unbiased, empirically calibrated baseline model (V4.0 — 45 multi-year coins, 40,568 bars).
-     * Strictly zero-bias and bull/bear symmetric so recent bear/bull cycles never poison directional edge.
+     * Symmetric prior weights WITHOUT fabricated empirical performance statistics.
+     * Marked explicitly as UNVALIDATED_BASELINE until trained and verified via strict Purged Walk-Forward.
      */
     fun defaultModelState(): HistoricalModelState {
         val longW = listOf(
@@ -66,42 +66,77 @@ object HistoricalBrainEngine {
         val shortW = longW.map { -it }
 
         return HistoricalModelState(
-            version = "V4.0-45COINS-BALANCED",
+            version = "UNVALIDATED-PRIOR-V4",
             longWeights = LogisticWeights(bias = 0.0, weights = longW),
             shortWeights = LogisticWeights(bias = 0.0, weights = shortW),
             regimes = defaultRegimes(),
             metrics = HistoricalMetrics(
-                totalSamples = 40568,
-                symbolsTrained = 45,
-                oosLongPrecision = 0.58,
-                oosShortPrecision = 0.58,
-                oosLongProfitFactor = 1.44,
-                oosShortProfitFactor = 1.44,
-                oosBalancedAccuracy = 0.58,
+                totalSamples = 0,
+                symbolsTrained = 0,
+                oosLongPrecision = Double.NaN,
+                oosShortPrecision = Double.NaN,
+                oosLongProfitFactor = Double.NaN,
+                oosShortProfitFactor = Double.NaN,
+                oosBalancedAccuracy = Double.NaN,
                 classBalanced = true,
-                trainedAtMs = 1_765_800_000_000L,
-                dataSourceLabel = "کالیبراسیون متوازن ۵ ساله (۴۵ نماد · ۴۰,۵۶۸ نمونه)",
-                oosLongRecall = 0.54,
-                oosShortRecall = 0.54,
-                brierScore = 0.238,
-                logLoss = 0.672,
-                calibrationErrorEce = 0.042,
-                oosNetExpectancyPct = 0.42,
-                oosMaxDrawdownPct = 9.4,
-                oosTradeCount = 620,
-                winRateCiLowerPct = 54.1,
-                winRateCiUpperPct = 61.9,
-                trainSamples = 24340,
-                validationSamples = 8114,
-                testSamples = 8114,
-                isCalibrated = true,
-                championPromoted = true,
-                evaluationSummaryFa = "مدل پایه متوازن (Pre-Calibrated Baseline)"
+                trainedAtMs = 0L,
+                dataSourceLabel = "وزن‌های اولیه تأییدنشده (بدون دیتاست/گزارش قابل بازتولید)",
+                oosLongRecall = Double.NaN,
+                oosShortRecall = Double.NaN,
+                brierScore = Double.NaN,
+                logLoss = Double.NaN,
+                calibrationErrorEce = Double.NaN,
+                oosNetExpectancyPct = Double.NaN,
+                oosMaxDrawdownPct = Double.NaN,
+                oosTradeCount = 0,
+                winRateCiLowerPct = Double.NaN,
+                winRateCiUpperPct = Double.NaN,
+                trainSamples = 0,
+                validationSamples = 0,
+                testSamples = 0,
+                isCalibrated = false,
+                championPromoted = false,
+                evaluationSummaryFa = "مدل پایه تأییدنشده — نیازمند آموزش Purged Walk-Forward روی داده واقعی",
+                validationStatus = "UNVALIDATED_BASELINE",
+                datasetProvenance = "UNVERIFIED_NONE",
+                purgedSplitVerified = false,
+                oosLongTradeCount = 0,
+                oosShortTradeCount = 0
             ),
             featureMeans = List(12) { 0.0 },
             featureStds = List(12) { 1.0 },
-            calibration = CalibrationConfig(1.0, 0.0, 0.238, 0.042, 8114),
-            isChampion = true
+            calibration = CalibrationConfig(1.0, 0.0, Double.NaN, Double.NaN, 0),
+            isChampion = false
+        )
+    }
+
+    private fun insufficientValidationState(
+        reasonFa: String,
+        dataSourceLabel: String,
+        trainedSymbols: Int,
+        trainCount: Int = 0,
+        valCount: Int = 0,
+        testCount: Int = 0
+    ): HistoricalModelState {
+        val base = defaultModelState()
+        return base.copy(
+            version = "INSUFFICIENT-VAL-${System.currentTimeMillis() / 1000L}",
+            metrics = base.metrics.copy(
+                totalSamples = trainCount + valCount + testCount,
+                symbolsTrained = trainedSymbols,
+                trainedAtMs = System.currentTimeMillis(),
+                dataSourceLabel = dataSourceLabel,
+                trainSamples = trainCount,
+                validationSamples = valCount,
+                testSamples = testCount,
+                isCalibrated = false,
+                championPromoted = false,
+                evaluationSummaryFa = reasonFa,
+                validationStatus = "INSUFFICIENT_VALIDATION",
+                datasetProvenance = dataSourceLabel,
+                purgedSplitVerified = false
+            ),
+            isChampion = false
         )
     }
 
@@ -428,12 +463,29 @@ object HistoricalBrainEngine {
     ): Pair<Boolean, String> {
         val cm = challenger.metrics
         val pm = champion.metrics
+        if (cm.validationStatus != "VALIDATED_PURGED_OOS" || !cm.purgedSplitVerified) {
+            return false to "اعتبارسنجی Purged Walk-Forward رقیب ناقص است (${cm.validationStatus})؛ ارتقا مسدود شد."
+        }
         if (cm.testSamples < 25 || cm.oosTradeCount < 8) {
             return false to "تعداد نمونه‌های تست OOS کافی نیست (${cm.testSamples} نمونه / ${cm.oosTradeCount} معامله)؛ قهرمان قبلی حفظ شد."
+        }
+        if (!cm.oosLongProfitFactor.isFinite() || !cm.oosShortProfitFactor.isFinite() ||
+            !cm.oosBalancedAccuracy.isFinite() || !cm.brierScore.isFinite() || !cm.oosNetExpectancyPct.isFinite()
+        ) {
+            return false to "معیارهای OOS رقیب ناقص یا نامعتبر هستند (داده کافی برای Long/Short موجود نیست)."
         }
         val chPf = (cm.oosLongProfitFactor + cm.oosShortProfitFactor) * 0.5
         if (chPf < 1.02 || cm.oosBalancedAccuracy < 0.50) {
             return false to "عملکرد رقیب در OOS کمتر از آستانه سودآوری است (PF=${"%.2f".format(chPf)} | BalAcc=${(cm.oosBalancedAccuracy * 100).toInt()}%)؛ بازگشت به قهرمان."
+        }
+        val championValidated = pm.validationStatus == "VALIDATED_PURGED_OOS" &&
+            pm.brierScore.isFinite() && pm.oosBalancedAccuracy.isFinite()
+        if (!championValidated) {
+            return if (cm.brierScore <= 0.25 && cm.oosNetExpectancyPct >= -0.05) {
+                true to "رقیب معتبر جایگزین مدل پایه تأییدنشده شد (PF=${"%.2f".format(chPf)} | ECE=${"%.3f".format(cm.calibrationErrorEce)})"
+            } else {
+                false to "رقیب جدید حداقل کیفیت جایگزینی مدل پایه را ندارد (Brier=${"%.3f".format(cm.brierScore)})."
+            }
         }
         val brierImprovedOrClose = cm.brierScore <= pm.brierScore + 0.025
         val accImprovedOrClose = cm.oosBalancedAccuracy >= pm.oosBalancedAccuracy - 0.03
@@ -556,9 +608,16 @@ object HistoricalBrainEngine {
             }
         }
 
-        if (samples.size < 120) return baseline
+        if (samples.size < 120) {
+            return insufficientValidationState(
+                reasonFa = "تعداد نمونه‌های آموزشی کافی نیست (${samples.size} < 120)؛ اعتبارسنجی Purged Walk-Forward انجام نشد.",
+                dataSourceLabel = dataSourceLabel,
+                trainedSymbols = trainedSymbols,
+                trainCount = samples.size
+            )
+        }
 
-        // Strictly chronological 3-way Walk-Forward split with barrier purge gap: 60% Train / 20% Validation / 20% Future OOS Test
+        // Strictly chronological 3-way Walk-Forward split with MANDATORY barrier purge gaps (no unpurged fallback!)
         samples.sortBy { it.timeSec }
         val distinctTimes = samples.map { it.timeSec }.distinct().sorted()
         val medianStepSec = if (distinctTimes.size >= 3) {
@@ -577,12 +636,15 @@ object HistoricalBrainEngine {
         val trainSet = samples.subList(0, trainEnd)
 
         val purgedValStart = samples.indexOfFirst { it.timeSec >= trainSet.last().timeSec + purgeGapSec }
-        val unpurgedValStart = samples.indexOfFirst { it.timeSec > trainSet.last().timeSec }
-        val valStart = when {
-            purgedValStart in trainEnd..(samples.size - 40) -> purgedValStart
-            unpurgedValStart in trainEnd..(samples.size - 40) -> unpurgedValStart
-            else -> trainEnd
+        if (purgedValStart !in trainEnd..(samples.size - 40)) {
+            return insufficientValidationState(
+                reasonFa = "مرز Purge بین Train و Validation قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
+                dataSourceLabel = dataSourceLabel,
+                trainedSymbols = trainedSymbols,
+                trainCount = trainSet.size
+            )
         }
+        val valStart = purgedValStart
 
         val remainingAfterTrain = samples.size - valStart
         val valEndTarget = (valStart + (remainingAfterTrain * 0.50).toInt()).coerceIn(valStart + 20, samples.size - 20)
@@ -592,12 +654,16 @@ object HistoricalBrainEngine {
         val valSet = samples.subList(valStart, valEnd)
 
         val purgedTestStart = samples.indexOfFirst { it.timeSec >= valSet.last().timeSec + purgeGapSec }
-        val unpurgedTestStart = samples.indexOfFirst { it.timeSec > valSet.last().timeSec }
-        val testStart = when {
-            purgedTestStart in valEnd..(samples.size - 20) -> purgedTestStart
-            unpurgedTestStart in valEnd..(samples.size - 20) -> unpurgedTestStart
-            else -> valEnd
+        if (purgedTestStart !in valEnd..(samples.size - 20)) {
+            return insufficientValidationState(
+                reasonFa = "مرز Purge بین Validation و Test قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
+                dataSourceLabel = dataSourceLabel,
+                trainedSymbols = trainedSymbols,
+                trainCount = trainSet.size,
+                valCount = valSet.size
+            )
         }
+        val testStart = purgedTestStart
         val testSet = samples.subList(testStart, samples.size)
 
         // Compute feature distribution strictly from trainSet (zero leakage into validation/test!)
@@ -691,22 +757,42 @@ object HistoricalBrainEngine {
             }
         }
 
-        val lPrec = if (lPreds > 0) lCorrect.toDouble() / lPreds else 0.50
-        val sPrec = if (sPreds > 0) sCorrect.toDouble() / sPreds else 0.50
-        val lRec = if (actualLongPos > 0) lCorrect.toDouble() / actualLongPos else 0.0
-        val sRec = if (actualShortPos > 0) sCorrect.toDouble() / actualShortPos else 0.0
-        val lPf = if (lGrossLoss > 1e-6) (lGrossWin / lGrossLoss).coerceAtMost(9.0) else if (lGrossWin > 0) 2.5 else 1.0
-        val sPf = if (sGrossLoss > 1e-6) (sGrossWin / sGrossLoss).coerceAtMost(9.0) else if (sGrossWin > 0) 2.5 else 1.0
-        val balAcc = (lPrec + sPrec) * 0.5
+        val lPrec = if (lPreds > 0) lCorrect.toDouble() / lPreds else Double.NaN
+        val sPrec = if (sPreds > 0) sCorrect.toDouble() / sPreds else Double.NaN
+        val lRec = if (actualLongPos > 0) lCorrect.toDouble() / actualLongPos else Double.NaN
+        val sRec = if (actualShortPos > 0) sCorrect.toDouble() / actualShortPos else Double.NaN
+        val lPf = when {
+            lPreds == 0 -> Double.NaN
+            lGrossLoss > 1e-6 -> (lGrossWin / lGrossLoss).coerceAtMost(9.0)
+            lGrossWin > 0.0 -> 9.0
+            else -> 0.0
+        }
+        val sPf = when {
+            sPreds == 0 -> Double.NaN
+            sGrossLoss > 1e-6 -> (sGrossWin / sGrossLoss).coerceAtMost(9.0)
+            sGrossWin > 0.0 -> 9.0
+            else -> 0.0
+        }
+        val balAcc = if (lPrec.isFinite() && sPrec.isFinite()) (lPrec + sPrec) * 0.5 else Double.NaN
         val brier = computeBrierScore(allProbs, allLabels)
         val logLoss = computeLogLoss(allProbs, allLabels)
         val ece = computeEce(allProbs, allLabels)
-        val expectancy = if (tradeRets.isNotEmpty()) tradeRets.average() else 0.0
-        val (ciLo, ciHi) = wilsonConfidenceInterval95(lCorrect + sCorrect, lPreds + sPreds)
+        val expectancy = if (tradeRets.isNotEmpty()) tradeRets.average() else Double.NaN
+        val totalTrades = lPreds + sPreds
+        val (ciLo, ciHi) = if (totalTrades > 0) {
+            wilsonConfidenceInterval95(lCorrect + sCorrect, totalTrades)
+        } else (Double.NaN to Double.NaN)
+        val fullyValidated = lPreds > 0 && sPreds > 0 && totalTrades > 0
+        val valStatus = if (fullyValidated) "VALIDATED_PURGED_OOS" else "INSUFFICIENT_VALIDATION"
+        val evalSummary = if (fullyValidated) {
+            "Purged OOS معتبر · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)}"
+        } else {
+            "اعتبارسنجی ناقص (معامله صفر در یک یا دو سمت: L=$lPreds / S=$sPreds) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size}"
+        }
 
-        onProgress?.invoke(1.0f, "آموزش تاریخی و کالیبراسیون OOS تکمیل شد!")
+        onProgress?.invoke(1.0f, if (fullyValidated) "آموزش Purged Walk-Forward تکمیل شد!" else "اعتبارسنجی ناکافی به دلیل نبود معامله OOS.")
         return HistoricalModelState(
-            version = "V4.1-WALKFORWARD-${System.currentTimeMillis() / 1000L}",
+            version = "V4.1-PURGED-WF-${System.currentTimeMillis() / 1000L}",
             longWeights = trainedLong,
             shortWeights = trainedShort,
             regimes = regimeMap,
@@ -727,21 +813,26 @@ object HistoricalBrainEngine {
                 logLoss = logLoss,
                 calibrationErrorEce = ece,
                 oosNetExpectancyPct = expectancy,
-                oosMaxDrawdownPct = maxDdPct,
-                oosTradeCount = lPreds + sPreds,
+                oosMaxDrawdownPct = if (totalTrades > 0) maxDdPct else Double.NaN,
+                oosTradeCount = totalTrades,
                 winRateCiLowerPct = ciLo,
                 winRateCiUpperPct = ciHi,
                 trainSamples = trainSet.size,
                 validationSamples = valSet.size,
                 testSamples = testSet.size,
-                isCalibrated = valSet.size >= 25,
-                championPromoted = true,
-                evaluationSummaryFa = "Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)}"
+                isCalibrated = valSet.size >= 25 && fullyValidated,
+                championPromoted = fullyValidated,
+                evaluationSummaryFa = evalSummary,
+                validationStatus = valStatus,
+                datasetProvenance = dataSourceLabel,
+                purgedSplitVerified = true,
+                oosLongTradeCount = lPreds,
+                oosShortTradeCount = sPreds
             ),
             featureMeans = meansList,
             featureStds = stdsList,
             calibration = calibrationCfg,
-            isChampion = true
+            isChampion = fullyValidated
         )
     }
 

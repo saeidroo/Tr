@@ -736,12 +736,17 @@ fun AnalyzeScreen(
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MetricBadge(
-                                if (plan.isProbabilityCalibrated) "شانس برد (کالیبره)" else "تخمین اولیه برد",
+                                if (plan.isProbabilityCalibrated) "شانس برد (کالیبره)" else "تخمین برد (غیرکالیبره)",
                                 "${(plan.winProbEst * 100).toInt()}%",
-                                NeonCyan,
+                                if (plan.isProbabilityCalibrated) NeonCyan else WarnAmberGlow,
                                 Modifier.weight(1f)
                             )
-                            MetricBadge("EV خالص", "${"%+.2f".format(plan.evNetPct)}%", if (plan.evNetPct > 0) NeonEmerald else BearCrimsonGlow, Modifier.weight(1f))
+                            MetricBadge(
+                                if (plan.evIsHeuristic) "EV تخمینی*" else "EV خالص",
+                                "${"%+.2f".format(plan.evNetPct)}%",
+                                if (plan.evNetPct > 0) NeonEmerald else BearCrimsonGlow,
+                                Modifier.weight(1f)
+                            )
                             MetricBadge("ATR%", "${"%.2f".format(plan.atrPct)}%", NeonGold, Modifier.weight(1f))
                         }
                         Text(plan.invalidationFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
@@ -930,25 +935,32 @@ fun AnalyzeScreen(
             }
         }
 
-        // Honest Walk-Forward Backtest on Current Chart
+        // Simplified Technical-Only Heuristic Backtest (NOT equivalent to full live Tri-Brain system)
         item {
             val bt = analysis.backtest
+            val pfText = if (bt.profitFactor.isFinite()) "%.2f".format(bt.profitFactor) else "—"
+            val pfCol = if (bt.profitFactor.isFinite() && bt.profitFactor >= 1.1) BullEmeraldGlow else if (!bt.profitFactor.isFinite()) StormTextMuted else BearCrimsonGlow
+            val expText = if (bt.expectancyPct.isFinite()) "%+.2f".format(bt.expectancyPct) + "%" else "—"
+            val expCol = if (bt.expectancyPct.isFinite() && bt.expectancyPct >= 0) BullEmeraldGlow else if (!bt.expectancyPct.isFinite()) StormTextMuted else BearCrimsonGlow
             SectionHeader(
-                title = stringResource(R.string.section_backtest),
-                subtitle = "ارزیابی غیرهم‌پوشان با اولویت سخت‌گیرانه SL و کسر کارمزد ۰.۱۶٪"
+                title = "${stringResource(R.string.section_backtest)} (فقط‌تکنیکال ساده)",
+                subtitle = "غیرمعادل سیستم زنده سه‌مغز · اولویت SL و کسر کارمزد ۰.۱۶٪"
             )
             Spacer(Modifier.height(4.dp))
-            StormCard {
+            StormCard(borderColor = WarnAmber.copy(alpha = 0.35f)) {
                 Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricBadge("تعداد معامله", "${bt.totalTrades}", StormTextPrimary, Modifier.weight(1f))
                         MetricBadge("وین‌ریت", "${"%.1f".format(bt.winRatePct)}%", if (bt.winRatePct >= 45.0) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
-                        MetricBadge("Profit Factor", "${"%.2f".format(bt.profitFactor)}", if (bt.profitFactor >= 1.1) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                        MetricBadge("Profit Factor", pfText, pfCol, Modifier.weight(1f))
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricBadge("بازده خالص", "${"%+.2f".format(bt.netReturnPct)}%", if (bt.netReturnPct >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
                         MetricBadge("حداکثر افت", "-${"%.1f".format(bt.maxDrawdownPct)}%", WarnAmber, Modifier.weight(1f))
-                        MetricBadge("امید ریاضی", "${"%+.2f".format(bt.expectancyPct)}%", if (bt.expectancyPct >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                        MetricBadge("امید ریاضی", expText, expCol, Modifier.weight(1f))
+                    }
+                    if (bt.disclaimerFa.isNotBlank()) {
+                        Text(bt.disclaimerFa, style = MaterialTheme.typography.labelSmall, color = WarnAmber)
                     }
                 }
             }

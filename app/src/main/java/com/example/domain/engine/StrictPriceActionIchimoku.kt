@@ -22,6 +22,50 @@ object StrictPriceActionIchimoku {
     private const val SHIFT = 26
     const val MIN_FULL_ICHIMOKU_BARS = SPAN_B_LEN + SHIFT // 78 bars for true shifted Span B & Chikou cloud check
 
+    data class StrictIchimokuSeries(
+        val tenkanSeries: List<Double> = emptyList(),
+        val kijunSeries: List<Double> = emptyList(),
+        val spanASeries: List<Double> = emptyList(),
+        val spanBSeries: List<Double> = emptyList()
+    )
+
+    /**
+     * Builds exact 9/26/52 Ichimoku overlay series with strict displacement = 26.
+     * Returns empty lists when bars.size < 78; uncomputed warmup indices use Double.NaN
+     * so charts skip them cleanly instead of plotting shortened windows or 0.0 placeholders.
+     */
+    fun buildChartSeriesStrict(bars: List<Candle>): StrictIchimokuSeries {
+        val n = bars.size
+        if (n < MIN_FULL_ICHIMOKU_BARS) return StrictIchimokuSeries()
+        val tenkanArr = DoubleArray(n) { Double.NaN }
+        val kijunArr = DoubleArray(n) { Double.NaN }
+        val rawSpanA = DoubleArray(n) { Double.NaN }
+        val rawSpanB = DoubleArray(n) { Double.NaN }
+        for (i in 0 until n) {
+            val t = donchianMidStrict(bars, TENKAN_LEN, i)
+            val k = donchianMidStrict(bars, KIJUN_LEN, i)
+            if (t != null) tenkanArr[i] = t
+            if (k != null) kijunArr[i] = k
+            if (t != null && k != null) rawSpanA[i] = (t + k) * 0.5
+            val sb = donchianMidStrict(bars, SPAN_B_LEN, i)
+            if (sb != null) rawSpanB[i] = sb
+        }
+        val spanAArr = DoubleArray(n) { i ->
+            val src = i - SHIFT
+            if (src >= 0) rawSpanA[src] else Double.NaN
+        }
+        val spanBArr = DoubleArray(n) { i ->
+            val src = i - SHIFT
+            if (src >= 0) rawSpanB[src] else Double.NaN
+        }
+        return StrictIchimokuSeries(
+            tenkanSeries = tenkanArr.toList(),
+            kijunSeries = kijunArr.toList(),
+            spanASeries = spanAArr.toList(),
+            spanBSeries = spanBArr.toList()
+        )
+    }
+
     private fun donchianMidStrict(bars: List<Candle>, len: Int, endInclusive: Int): Double? {
         if (endInclusive < len - 1 || endInclusive >= bars.size) return null
         val start = endInclusive - len + 1

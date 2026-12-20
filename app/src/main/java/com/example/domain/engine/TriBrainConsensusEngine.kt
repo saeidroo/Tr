@@ -63,7 +63,8 @@ object TriBrainConsensusEngine {
         else validMtf.count { it.direction == candidateDir }
         val mtfOppositeCount = if (candidateDir == SignalDirection.NEUTRAL) 0
         else validMtf.count { it.direction != SignalDirection.NEUTRAL && it.direction != candidateDir }
-        val mtfAgreementRatio = if (validMtf.isNotEmpty()) mtfAlignedCount.toDouble() / validMtf.size.toDouble() else 0.5
+        val mtfAvailable = validMtf.isNotEmpty()
+        val mtfAgreementRatio = if (mtfAvailable) mtfAlignedCount.toDouble() / validMtf.size.toDouble() else Double.NaN
 
         val htf4h = validMtf.firstOrNull { it.timeframe == "4h" }?.takeIf { it.direction != SignalDirection.NEUTRAL }
         val htf1d = validMtf.firstOrNull { it.timeframe == "1d" }?.takeIf { it.direction != SignalDirection.NEUTRAL }
@@ -96,10 +97,15 @@ object TriBrainConsensusEngine {
             SignalDirection.SHORT -> (tech.ema20 - tech.lastClose) / atrSafe
             SignalDirection.NEUTRAL -> 0.0
         }
-        val signedKijunDistAtr = when (candidateDir) {
-            SignalDirection.LONG -> tech.ichimoku.kijunDistAtr
-            SignalDirection.SHORT -> -tech.ichimoku.kijunDistAtr
-            SignalDirection.NEUTRAL -> 0.0
+        val ichiValid = tech.ichimoku.valid && tech.ichimoku.kijunDistAtr.isFinite()
+        val signedKijunDistAtr = if (!ichiValid) {
+            Double.NaN
+        } else {
+            when (candidateDir) {
+                SignalDirection.LONG -> tech.ichimoku.kijunDistAtr
+                SignalDirection.SHORT -> -tech.ichimoku.kijunDistAtr
+                SignalDirection.NEUTRAL -> 0.0
+            }
         }
 
         val signedRet3Atr = when (candidateDir) {
@@ -122,7 +128,7 @@ object TriBrainConsensusEngine {
         val climaxOverextended = candidateDir != SignalDirection.NEUTRAL && (
             adxExhaustedTrap ||
                 (signedEma20DistAtr > 2.45 && tech.priceAction.efficiencyRatio < 0.60) ||
-                ((signedEma20DistAtr > 2.20 || signedKijunDistAtr > 3.20) && (opposingRejection || tech.ichimoku.flatKijunMagnet))
+                ((signedEma20DistAtr > 2.20 || (ichiValid && signedKijunDistAtr > 3.20)) && (opposingRejection || (ichiValid && tech.ichimoku.flatKijunMagnet)))
             )
 
         // Ultra-dry volume trap (blocks severely dead liquidity < 0.45x when extended)
@@ -161,14 +167,16 @@ object TriBrainConsensusEngine {
                 (candidateDir == SignalDirection.SHORT && tech.analog.bullishWinRatePct > 65)
             )
 
-        // Goichi Hosoda Ichimoku Golden Rules (San-Yaku Koten/Gyakuten): Chikou open, Kumo clear, TK aligned, Kijun escaped
+        // Goichi Hosoda Ichimoku Golden Rules (San-Yaku Koten/Gyakuten): require valid strict 78-bar Ichimoku
+        val ichimokuInvalidTrap = candidateDir != SignalDirection.NEUTRAL && !tech.ichimoku.valid
+
         val chikouBlockedTrap = candidateDir != SignalDirection.NEUTRAL &&
-            !tech.ichimoku.chikouOpenSpace
+            tech.ichimoku.valid && !tech.ichimoku.chikouOpenSpace
 
         val kumoDeadChop = candidateDir != SignalDirection.NEUTRAL &&
-            tech.ichimoku.priceVsCloud == "INSIDE"
+            tech.ichimoku.valid && (tech.ichimoku.priceVsCloud == "INSIDE" || tech.ichimoku.priceVsCloud == "UNKNOWN")
 
-        val tkMisalignedTrap = candidateDir != SignalDirection.NEUTRAL && (
+        val tkMisalignedTrap = candidateDir != SignalDirection.NEUTRAL && tech.ichimoku.valid && (
             (candidateDir == SignalDirection.LONG && tech.ichimoku.tenkan <= tech.ichimoku.kijun) ||
                 (candidateDir == SignalDirection.SHORT && tech.ichimoku.tenkan >= tech.ichimoku.kijun)
             )
@@ -180,7 +188,7 @@ object TriBrainConsensusEngine {
             )
 
         val kijunHoverTrap = candidateDir != SignalDirection.NEUTRAL &&
-            signedKijunDistAtr < 0.40
+            ichiValid && signedKijunDistAtr < 0.40
 
         // SuperTrend Volatility Floor Alignment (never trade against the active ATR trailing stop)
         val superTrendConflict = candidateDir != SignalDirection.NEUTRAL && (
@@ -278,6 +286,10 @@ object TriBrainConsensusEngine {
             vetoes.add("شتاب انبساط روند کافی نیست (RSI=${"%.1f".format(tech.rsi14)} / شتاب ۳کندلی ضعیف)؛ ریسک بازگشت به رنج")
             rejCodes.add("WEAK_MOMENTUM")
         }
+        if (ichimokuInvalidTrap) {
+            vetoes.add("ایچیموکو دقیق (۹/۲۶/۵۲ با جابه‌جایی ۲۶) داده کافی ندارد؛ حداقل ۷۸ کندل بسته لازم است")
+            rejCodes.add("ICHIMOKU_INSUFFICIENT_BARS")
+        }
         if (chikouBlockedTrap) {
             vetoes.add("چیکو-اسپن ایچیموکو فضای باز ندارد (درگیر قیمت یا ابر تاریخی)؛ ورود ممنوع")
             rejCodes.add("CHIKOU_BLOCKED")
@@ -362,23 +374,35 @@ object TriBrainConsensusEngine {
         val edgeMag = abs(rawScore100 - 50.0) / 50.0
         val erBonus = if (tech.priceAction.efficiencyRatio >= 0.42 && tech.priceAction.choppinessIndex <= 44.0) 0.04 else 0.0
         val bosBonus = if (tech.priceAction.bosBodyConfirmed) 0.05 else 0.0
-        val chikouBonus = if (tech.ichimoku.chikouOpenSpace) 0.02 else -0.04
+        val chikouBonus = if (!tech.ichimoku.valid) 0.0 else if (tech.ichimoku.chikouOpenSpace) 0.02 else -0.04
         val frontierBonus = if (dirClosePos >= 0.55 && distToBoundaryAtr <= 0.45 && signedRet3Atr >= 0.75) 0.04 else 0.0
         val volImpulseBonus = if (tech.rvol >= 1.25 && signedEma20DistAtr <= 2.60) 0.02 else 0.0
+        val mtfProbAdj = if (mtfAvailable && mtfAgreementRatio.isFinite()) (mtfAgreementRatio - 0.5) * 0.08 else 0.0
         val winProbEst = IndicatorMath.clamp(
             0.42 + edgeMag * 0.21 + (histProbForSide - 0.50) * 0.32 +
-                (mtfAgreementRatio - 0.5) * 0.08 + (if (htfFullConfluence) 0.03 else 0.0) +
+                mtfProbAdj + (if (htfFullConfluence) 0.03 else 0.0) +
                 erBonus + bosBonus + chikouBonus + frontierBonus + volImpulseBonus -
                 (if (opposingFakeout) 0.05 else 0.0),
             0.32,
             0.82
         )
 
-        val isProbCalibrated = historical.isProbabilityCalibrated
+        // Consensus blend adds uncalibrated heuristics on top of HistoricalBrain; it is NOT calibrated
+        // until Consensus itself has an independent out-of-sample calibration evaluation.
+        val isProbCalibrated = false
+        val evBasisFa = if (historical.isProbabilityCalibrated) {
+            "تخمین ترکیبی غیرکالیبره (فقط احتمال خام Historical کالیبره است)"
+        } else {
+            "تخمین تحلیلی غیرکالیبره (فیلتر کمکی EV)"
+        }
         val rawProvisionalPlan = TechnicalBrainEngine.buildStructuralTradePlan(candidateDir, tech, winProbEst)
-        val provisionalPlan = rawProvisionalPlan.copy(isProbabilityCalibrated = isProbCalibrated)
+        val provisionalPlan = rawProvisionalPlan.copy(
+            isProbabilityCalibrated = isProbCalibrated,
+            evIsHeuristic = true,
+            evBasisFa = evBasisFa
+        )
         if (candidateDir != SignalDirection.NEUTRAL && provisionalPlan.evNetPct <= 0.05) {
-            vetoes.add("ارزش انتظاری خالص پس از کارمزد منفی/ناچیز است (EV=${"%+.2f".format(provisionalPlan.evNetPct)}%)")
+            vetoes.add("ارزش انتظاری تخمینی (غیرکالیبره) پس از کارمزد منفی/ناچیز است (EV=${"%+.2f".format(provisionalPlan.evNetPct)}%)")
             rejCodes.add("NEGATIVE_EV")
         }
 
@@ -389,6 +413,7 @@ object TriBrainConsensusEngine {
             analogConflictTrap ||
             macdOpposingTrap ||
             weakMomentumStallTrap ||
+            ichimokuInvalidTrap ||
             chikouBlockedTrap ||
             tkMisalignedTrap ||
             cmfConflictTrap ||
@@ -410,11 +435,16 @@ object TriBrainConsensusEngine {
         val finalDirection = if (candidateDir != SignalDirection.NEUTRAL && !hasHardVeto) candidateDir else SignalDirection.NEUTRAL
         val finalPlan = if (finalDirection == candidateDir) provisionalPlan
         else TechnicalBrainEngine.buildStructuralTradePlan(SignalDirection.NEUTRAL, tech, winProbEst)
-            .copy(isProbabilityCalibrated = isProbCalibrated)
+            .copy(
+                isProbabilityCalibrated = isProbCalibrated,
+                evIsHeuristic = true,
+                evBasisFa = evBasisFa
+            )
 
         val avgBrainConf = (tech.confidence * W_TECH) + (genesis.confidence * W_GENESIS) + (historical.confidence * W_HIST)
+        val mtfConfFactor = if (mtfAvailable && mtfAgreementRatio.isFinite()) (0.72 + 0.28 * mtfAgreementRatio) else 0.72
         val confidence = IndicatorMath.clamp(
-            avgBrainConf * (0.72 + 0.28 * mtfAgreementRatio) +
+            avgBrainConf * mtfConfFactor +
                 (if (htfFullConfluence) 4.5 else 0.0) +
                 (if (tech.priceAction.bosBodyConfirmed) 4.0 else 0.0) +
                 (if (dirClosePos >= 0.55 && distToBoundaryAtr <= 0.45 && signedRet3Atr >= 0.65) 3.5 else 0.0) -
@@ -424,14 +454,15 @@ object TriBrainConsensusEngine {
         )
 
         val notLateChase = !adxExhaustedTrap && (signedEma20DistAtr <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60)
+        val strongMtfOk = mtfAvailable && mtfAgreementRatio.isFinite() && mtfAgreementRatio >= 0.70
         val verdict = when (finalDirection) {
             SignalDirection.LONG -> when {
-                rawScore100 >= 70.0 && bullBrains == 3 && mtfAgreementRatio >= 0.70 && confidence >= 68.0 &&
+                rawScore100 >= 70.0 && bullBrains == 3 && strongMtfOk && confidence >= 68.0 &&
                     notLateChase && tech.priceAction.efficiencyRatio >= 0.38 -> SignalVerdict.STRONG_BUY
                 else -> SignalVerdict.BUY
             }
             SignalDirection.SHORT -> when {
-                rawScore100 <= 30.0 && bearBrains == 3 && mtfAgreementRatio >= 0.70 && confidence >= 68.0 &&
+                rawScore100 <= 30.0 && bearBrains == 3 && strongMtfOk && confidence >= 68.0 &&
                     notLateChase && tech.priceAction.efficiencyRatio >= 0.38 -> SignalVerdict.STRONG_SELL
                 else -> SignalVerdict.SELL
             }
@@ -453,11 +484,7 @@ object TriBrainConsensusEngine {
             SignalVerdict.WAIT -> vetoes.firstOrNull() ?: "شرایط ورود پرریسک یا خنثی است؛ بهترین اقدام در حال حاضر صبر است."
         }
 
-        val calStatusFa = if (isProbCalibrated) {
-            "احتمال کالیبره‌شده (OOS Platt + Validation)"
-        } else {
-            "تخمین تحلیلی اولیه (کالیبراسیون OOS کامل هنوز اعمال نشده)"
-        }
+        val calStatusFa = evBasisFa
 
         val consensus = UnifiedConsensus(
             verdict = verdict,
@@ -474,7 +501,8 @@ object TriBrainConsensusEngine {
             marketRegimeFa = marketRegimeFa,
             isProbabilityCalibrated = isProbCalibrated,
             calibrationStatusFa = calStatusFa,
-            rejectionCodes = rejCodes.distinct()
+            rejectionCodes = rejCodes.distinct(),
+            mtfAvailableCount = validMtf.size
         )
         return consensus to finalPlan
     }

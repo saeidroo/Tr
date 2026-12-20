@@ -192,7 +192,7 @@ object Genesis64Engine {
         addL(19, d3, d3Fa, "جاروی نقدینگی (Liquidity Sweep)", true, engScore("smc_liquidity_sweeps"), "Sweep 3-Bar", "جمع‌آوری استاپ‌لاس‌ها و بازگشت تاییدشده به رنج")
         addL(20, d3, d3Fa, "تعادل روند-محور پریمیوم/دیسکانت", true, engScore("smc_premium_discount"), "P/D Zone", "ارزش‌گذاری هوشمند سازگار با روند (بدون تخریب بریک‌اوت)")
         addL(21, d3, d3Fa, "پروفیل حجم (POC / VAH / VAL)", true, engScore("volume_profile_poc_va"), "POC=${TechnicalBrainEngine.formatSmartPrice(tech.poc)}", "موقعیت قیمت نسبت به گره حداکثر حجم معاملات")
-        addL(22, d3, d3Fa, "جریان سفارش، دلتا و CMF / MFI", true, engScore("orderflow_delta_volume"), "CMF=${"%.2f".format(tech.cmf20)}", "تزریق یا خروج پول هوشمند بر پایه دلتای کندل و حجم")
+        addL(22, d3, d3Fa, "جریان سفارش، دلتا و CMF / MFI", true, engScore("orderflow_delta_volume"), "CMF=${if (tech.cmf20.isFinite()) "%.2f".format(tech.cmf20) else "N/A"}", "تزریق یا خروج پول هوشمند بر پایه دلتای کندل و حجم")
         addL(23, d3, d3Fa, "عمق نقدینگی و حجم دلاری", false, clamp10(4.5 + kotlin.math.ln(max(avgQuoteVol, 1000.0) / 50_000.0) * 0.9), "$${"%.1f".format(avgQuoteVol / 1e6)}M/bar", "گیت کیفیت نقدینگی (تاثیر روی ریسک اسلیپیج، نه جهت)")
         addL(24, d3, d3Fa, "نسبت حجم خرید به فروش", true, 5.0 + (volBuyRatio - 0.5) * 8.2, "BuyVol=${(volBuyRatio * 100).toInt()}%", "توزیع حجم در کندل‌های سبز نسبت به کندل‌های قرمز")
 
@@ -205,18 +205,24 @@ object Genesis64Engine {
         addL(29, d4, d4Fa, "نسبت شارپ و سورتینو تعدیل‌شده", true, 5.0 + tanh((sharpeProxy + sortinoProxy) * 0.35) * 4.0, "Sharpe=${"%.2f".format(sharpeProxy)}", "کیفیت بازدهی نسبت به نوسان منفی")
         addL(30, d4, d4Fa, "شوک قیمتی و پرش حداکثری", false, clamp10(8.4 - max(0.0, maxAbsJumpPct - 4.5) * 0.7), "MaxJump=${"%.1f".format(maxAbsJumpPct)}%", "گیت کنترل اسپایک‌های دستکاری‌شده")
         addL(31, d4, d4Fa, "عمق افت از سقف (Max Drawdown)", false, clamp10(8.6 - max(0.0, maxDdPct - 12.0) * 0.22), "DD=${"%.1f".format(maxDdPct)}%", "گیت کنترل ریزش تاریخی اخیر (غیرجهت‌دار)")
-        addL(32, d4, d4Fa, "تاب‌آوری حجمی (RVOL)", false, clamp10(5.5 + IndicatorMath.clamp(tech.rvol - 0.8, -0.8, 2.5) * 1.4), "RVOL=${"%.2f".format(tech.rvol)}x", "گیت مشارکت واقعی بازار در کندل اخیر")
+        val rvolGateScore = if (tech.rvol.isFinite()) {
+            clamp10(5.5 + (StrictIndicatorMath.clampOrNull(tech.rvol - 0.8, -0.8, 2.5) ?: 0.0) * 1.4)
+        } else 5.0
+        addL(32, d4, d4Fa, "تاب‌آوری حجمی (RVOL)", false, rvolGateScore, if (tech.rvol.isFinite()) "RVOL=${"%.2f".format(tech.rvol)}x" else "RVOL=N/A", "گیت مشارکت واقعی بازار در کندل اخیر")
 
         // ================= DOMAIN 5: Momentum & Oscillators (Lessons 33..40) =================
         val d5 = "momentum"; val d5Fa = "مومنتوم و اسیلاتورها"
-        addL(33, d5, d5Fa, "واگرایی عادی/پنهان و قدرت RSI", true, engScore("momentum_rsi_multi_div"), "RSI=${"%.1f".format(tech.rsi14)}", "تحلیل RSI وایلدر و واگرایی عادی و پنهان")
-        addL(34, d5, d5Fa, "شاخص قدرت واقعی (True TSI)", true, 5.0 + IndicatorMath.clamp(tech.tsi / 42.0, -1.0, 1.0) * 4.4, "TSI=${"%.1f".format(tech.tsi)}", "هموارسازی مضاعف مومنتوم واقعی قیمت")
+        addL(33, d5, d5Fa, "واگرایی عادی/پنهان و قدرت RSI", true, engScore("momentum_rsi_multi_div"), if (tech.rsi14.isFinite()) "RSI=${"%.1f".format(tech.rsi14)}" else "RSI=N/A", "تحلیل RSI وایلدر و واگرایی عادی و پنهان")
+        val tsiNorm = if (tech.tsi.isFinite()) StrictIndicatorMath.clampOrNull(tech.tsi / 42.0, -1.0, 1.0) else null
+        addL(34, d5, d5Fa, "شاخص قدرت واقعی (True TSI)", tsiNorm != null, if (tsiNorm != null) 5.0 + tsiNorm * 4.4 else 5.0, if (tech.tsi.isFinite()) "TSI=${"%.1f".format(tech.tsi)}" else "TSI=N/A", "هموارسازی مضاعف مومنتوم واقعی قیمت")
         addL(35, d5, d5Fa, "شتاب هیستوگرام MACD", true, engScore("macd_impulse_accel"), "MACD=${"%.4f".format(tech.macdHist)}", "جهت و مشتق شتاب هیستوگرام MACD")
-        addL(36, d5, d5Fa, "اسیلاتور نهایی (Ultimate Osc)", true, 5.0 + IndicatorMath.clamp((tech.ultimateOsc - 50.0) / 28.0, -1.0, 1.0) * 4.2, "UO=${"%.1f".format(tech.ultimateOsc)}", "ترکیب سه افق ۷، ۱۴ و ۲۸ برای حذف نویز")
+        val uoNorm = if (tech.ultimateOsc.isFinite()) StrictIndicatorMath.clampOrNull((tech.ultimateOsc - 50.0) / 28.0, -1.0, 1.0) else null
+        addL(36, d5, d5Fa, "اسیلاتور نهایی (Ultimate Osc)", uoNorm != null, if (uoNorm != null) 5.0 + uoNorm * 4.2 else 5.0, if (tech.ultimateOsc.isFinite()) "UO=${"%.1f".format(tech.ultimateOsc)}" else "UO=N/A", "ترکیب سه افق ۷، ۱۴ و ۲۸ برای حذف نویز")
         val stSmoothDist = if (tech.supertrendLine > 0.0) tanh(abs(price - tech.supertrendLine) / (atr * 2.0)) else 0.5
         val stScore = 5.0 + tech.supertrendDir * (1.9 + stSmoothDist * 2.1)
         addL(37, d5, d5Fa, "سوپرترند ATR واقعی", true, stScore, if (tech.supertrendDir > 0) "BULL" else "BEAR", "فاصله پیوسته قیمت از خط تعقیب روند ATR(10, 3.0)")
-        addL(38, d5, d5Fa, "جریان پول MFI(14)", true, 5.0 + IndicatorMath.clamp((tech.mfi14 - 50.0) / 32.0, -1.0, 1.0) * 4.1, "MFI=${"%.0f".format(tech.mfi14)}", "شاخص جریان پول وزنی حجم-قیمت")
+        val mfiNorm = if (tech.mfi14.isFinite()) StrictIndicatorMath.clampOrNull((tech.mfi14 - 50.0) / 32.0, -1.0, 1.0) else null
+        addL(38, d5, d5Fa, "جریان پول MFI(14)", mfiNorm != null, if (mfiNorm != null) 5.0 + mfiNorm * 4.1 else 5.0, if (tech.mfi14.isFinite()) "MFI=${"%.0f".format(tech.mfi14)}" else "MFI=N/A", "شاخص جریان پول وزنی حجم-قیمت")
         addL(39, d5, d5Fa, "فشار خرید تجمعی OBV", true, 5.0 + obvSlopeNorm * 4.2, "OBV=${"%+.2f".format(obvSlopeNorm)}", "تایید مستقل روند با شیب OBV در برابر EMA20 آن")
         addL(40, d5, d5Fa, "فاصله متعادل از EMA20", true, 5.0 + tanh((price - tech.ema20) / (atr * 1.8)) * 3.5, "${"%+.2f".format((price - tech.ema20) / atr)} ATR", "کشش قیمتی نسبت به میانگین کوتاه‌مدت")
 
@@ -257,10 +263,14 @@ object Genesis64Engine {
         // ================= DOMAIN 8: Governance, Timing & Exhaustion (Lessons 57..64) =================
         val d8 = "governance"; val d8Fa = "حاکمیت، فرسودگی و تایید نهایی"
         addL(57, d8, d8Fa, "فیلتر فرسودگی و کشیدگی (Exhaustion)", false, exhaustionQuality, "Dist=${"%.2f".format(distEma20Atr)} ATR", "گیت جلوگیری از ورود دیرهنگام روی قله/دره فرسوده")
-        val stackAlign = (if (price > tech.ema20) 0.30 else -0.30) +
+        val hasEma200 = tech.ema200Valid && tech.ema200.isFinite()
+        val stackRaw = (if (price > tech.ema20) 0.30 else -0.30) +
             (if (tech.ema20 > tech.ema50) 0.35 else -0.35) +
-            (if (tech.ema50 > tech.ema200) 0.35 else -0.35)
-        addL(58, d8, d8Fa, "فیلتر هم‌راستایی روند کوتاه و بلند", true, 5.0 + stackAlign * 3.6, "Stack=${"%+.2f".format(stackAlign)}", "توافق پیوسته روند کوتاه‌مدت با ساختار کلان")
+            (if (hasEma200) (if (tech.ema50 > tech.ema200) 0.35 else -0.35) else 0.0)
+        val stackDenom = if (hasEma200) 1.0 else 0.65
+        val stackAlign = stackRaw / stackDenom
+        val stackMetric = if (hasEma200) "Stack=${"%+.2f".format(stackAlign)}" else "Stack=${"%+.2f".format(stackAlign)} (EMA200 N/A)"
+        addL(58, d8, d8Fa, "فیلتر هم‌راستایی روند کوتاه و بلند", true, 5.0 + stackAlign * 3.6, stackMetric, "توافق پیوسته روند کوتاه‌مدت با ساختار کلان")
         addL(59, d8, d8Fa, "نسبت ساختار به نوسان (Signal/Noise)", true, 5.0 + tanh((price - tech.ema50) / (atr * 2.5)) * 3.6, "S/N", "قدرت سیگنال خالص در برابر نویز ATR")
         val l60Score = if (prevDaySummary.available) prevDaySummary.score0To10 else 5.0 + tanh((last.close - prev.close) / atr) * 3.4
         val l60Metric = if (prevDaySummary.available) {
@@ -268,9 +278,10 @@ object Genesis64Engine {
         } else "PrevBar"
         val l60Exp = if (prevDaySummary.available) prevDaySummary.summaryFa else "ارزیابی پیگیری یا بازگشت کندل بسته اخیر"
         addL(60, d8, d8Fa, "یادگیری کندل روز گذشته (Prev-Day)", true, l60Score, l60Metric, l60Exp, prevDaySummary.conflictNoteFa)
-        val rvolStrength = IndicatorMath.clamp((tech.rvol - 0.8) / 1.2, 0.0, 1.0)
+        val rvolVal = tech.rvol
+        val rvolStrength = if (rvolVal.isFinite()) StrictIndicatorMath.clampOrNull((rvolVal - 0.8) / 1.2, 0.0, 1.0) ?: 0.0 else 0.0
         val candleDir = ((last.close - last.open) / last.range).coerceIn(-1.0, 1.0)
-        addL(61, d8, d8Fa, "تایید فشار حجمی در جهت روند", true, 5.0 + candleDir * (0.8 + rvolStrength * 2.4), "RVOL=${"%.2f".format(tech.rvol)}x", "تایید شکست یا ریزش متناسب با حجم معاملات")
+        addL(61, d8, d8Fa, "تایید فشار حجمی در جهت روند", rvolVal.isFinite(), if (rvolVal.isFinite()) 5.0 + candleDir * (0.8 + rvolStrength * 2.4) else 5.0, if (rvolVal.isFinite()) "RVOL=${"%.2f".format(rvolVal)}x" else "RVOL=N/A", "تایید شکست یا ریزش متناسب با حجم معاملات")
 
         // Lesson 62: True Cross-Domain Consensus of Domains 1..6 (never copies tech.score0To10!)
         val preDomains1To6 = listOf(d1, d2, d3, d4, d5, d6).map { dId ->
@@ -335,32 +346,41 @@ object Genesis64Engine {
         val dirClosePos = if (rawEdge >= 0.0) closePos else 1.0 - closePos
         val distToBoundaryAtr = if (rawEdge >= 0.0) (tech.resistance - price) / atr else (price - tech.support) / atr
         val signedEma20DistAtr = ((price - tech.ema20) / atr) * (if (rawEdge >= 0.0) 1.0 else -1.0)
-        val signedKijunDistAtr = tech.ichimoku.kijunDistAtr * (if (rawEdge >= 0.0) 1.0 else -1.0)
+        val ichiValid = tech.ichimoku.valid
+        val signedKijunDistAtr: Double? = if (ichiValid && tech.ichimoku.kijunDistAtr.isFinite()) {
+            tech.ichimoku.kijunDistAtr * (if (rawEdge >= 0.0) 1.0 else -1.0)
+        } else null
         val signedRet3Atr = if (rawEdge >= 0.0) tech.ret3Atr else -tech.ret3Atr
         val dirRsi = if (rawEdge >= 0.0) tech.rsi14 else 100.0 - tech.rsi14
         val ppoOpposes = (rawEdge > 0.0 && (tech.ppoLine <= 0.0 || tech.ppoHist < -0.18)) ||
             (rawEdge < 0.0 && (tech.ppoLine >= 0.0 || tech.ppoHist > 0.18))
-        val futureKumoOpposes = (rawEdge > 0.0 && !tech.ichimoku.futureCloudBullish) ||
-            (rawEdge < 0.0 && tech.ichimoku.futureCloudBullish)
+        val futureKumoOpposes = ichiValid && (
+            (rawEdge > 0.0 && !tech.ichimoku.futureCloudBullish) ||
+                (rawEdge < 0.0 && tech.ichimoku.futureCloudBullish)
+            )
         val analogOpposes = tech.analog.matchedCount >= 5 && (
             (rawEdge > 0.0 && tech.analog.bullishWinRatePct < 35) ||
                 (rawEdge < 0.0 && tech.analog.bullishWinRatePct > 65)
             )
-        val cmfOpposes = (rawEdge > 0.0 && tech.cmf20 < -0.05) || (rawEdge < 0.0 && tech.cmf20 > 0.05)
+        val cmfOpposes = tech.cmf20.isFinite() && ((rawEdge > 0.0 && tech.cmf20 < -0.05) || (rawEdge < 0.0 && tech.cmf20 > 0.05))
         val stOpposes = (rawEdge > 0.0 && tech.supertrendDir < 0) || (rawEdge < 0.0 && tech.supertrendDir > 0)
-        val tkOpposes = (rawEdge > 0.0 && tech.ichimoku.tenkan <= tech.ichimoku.kijun) ||
-            (rawEdge < 0.0 && tech.ichimoku.tenkan >= tech.ichimoku.kijun)
+        val tkOpposes = ichiValid && (
+            (rawEdge > 0.0 && tech.ichimoku.tenkan <= tech.ichimoku.kijun) ||
+                (rawEdge < 0.0 && tech.ichimoku.tenkan >= tech.ichimoku.kijun)
+            )
         val fakeoutOpposes = (rawEdge > 0.0 && tech.priceAction.fakeoutWarningFa.contains("صعودی")) ||
             (rawEdge < 0.0 && tech.priceAction.fakeoutWarningFa.contains("نزولی"))
-        val adxExhausted = tech.adx14 > 36.0 && tech.priceAction.efficiencyRatio < 0.62
-        val climaxOverextended = signedEma20DistAtr > 2.45 && tech.priceAction.efficiencyRatio < 0.60
+        val erOk = tech.priceAction.efficiencyRatio.isFinite()
+        val chopOk = tech.priceAction.choppinessIndex.isFinite()
+        val adxExhausted = tech.adx14 > 36.0 && (!erOk || tech.priceAction.efficiencyRatio < 0.62)
+        val climaxOverextended = signedEma20DistAtr > 2.45 && (!erOk || tech.priceAction.efficiencyRatio < 0.60)
         var genStructFactor = 1.0
-        if (tech.ichimoku.priceVsCloud == "INSIDE") genStructFactor *= 0.65
-        if (tech.priceAction.efficiencyRatio < 0.32) genStructFactor *= 0.66
-        if (tech.priceAction.choppinessIndex > 48.0) genStructFactor *= 0.66
+        if (ichiValid && tech.ichimoku.priceVsCloud == "INSIDE") genStructFactor *= 0.65
+        if (erOk && tech.priceAction.efficiencyRatio < 0.32) genStructFactor *= 0.66
+        if (chopOk && tech.priceAction.choppinessIndex > 48.0) genStructFactor *= 0.66
         if (tech.adx14 < 20.0) genStructFactor *= 0.72
         if (adxExhausted) genStructFactor *= 0.70
-        if (!tech.ichimoku.chikouOpenSpace) genStructFactor *= 0.74
+        if (ichiValid && !tech.ichimoku.chikouOpenSpace) genStructFactor *= 0.74
         if (stOpposes) genStructFactor *= 0.74
         if (tkOpposes) genStructFactor *= 0.84
         if (futureKumoOpposes) genStructFactor *= 0.94
@@ -369,7 +389,7 @@ object Genesis64Engine {
         if (dirRsi < 54.0) genStructFactor *= 0.76
         if (signedRet3Atr < 0.32) genStructFactor *= 0.76
         if (signedEma20DistAtr < 0.55) genStructFactor *= 0.80
-        if (signedKijunDistAtr < 0.40) genStructFactor *= 0.84
+        if (signedKijunDistAtr != null && signedKijunDistAtr < 0.40) genStructFactor *= 0.84
         if (dirClosePos < 0.45) genStructFactor *= 0.74
         if (distToBoundaryAtr > 0.70) genStructFactor *= 0.74
         if (fakeoutOpposes) genStructFactor *= 0.76
@@ -401,12 +421,14 @@ object Genesis64Engine {
             riskVetoes.add(prevDaySummary.conflictNoteFa)
         }
 
-        val genCleanRegime = tech.priceAction.efficiencyRatio >= 0.32 &&
+        val genCleanRegime = ichiValid &&
+            tech.priceAction.efficiencyRatio >= 0.32 &&
             tech.priceAction.choppinessIndex <= 48.0 &&
             tech.adx14 >= 20.0 &&
             !adxExhausted &&
             !climaxOverextended &&
             tech.ichimoku.priceVsCloud != "INSIDE" &&
+            tech.ichimoku.priceVsCloud != "UNKNOWN" &&
             tech.ichimoku.chikouOpenSpace &&
             !stOpposes &&
             !tkOpposes &&
@@ -416,7 +438,7 @@ object Genesis64Engine {
             dirRsi >= 54.0 &&
             signedRet3Atr >= 0.32 &&
             signedEma20DistAtr >= 0.55 &&
-            signedKijunDistAtr >= 0.40 &&
+            signedKijunDistAtr != null && signedKijunDistAtr >= 0.40 &&
             distToBoundaryAtr <= 0.70 &&
             dirClosePos >= 0.45 &&
             !fakeoutOpposes

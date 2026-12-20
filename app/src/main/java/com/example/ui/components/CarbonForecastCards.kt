@@ -335,7 +335,7 @@ fun PriceActionIchimokuCard(
     val ichi = tech.ichimoku
     val pa = tech.priceAction
 
-    val ichiCol = scoreColor10(ichi.score0To10)
+    val ichiCol = if (ichi.valid && ichi.score0To10.isFinite()) scoreColor10(ichi.score0To10) else StormTextMuted
     val paCol = scoreColor10(pa.score0To10)
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -358,12 +358,22 @@ fun PriceActionIchimokuCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    MetricBadge("امتیاز ایچیموکو", "${"%.1f".format(ichi.score0To10)}/10", ichiCol, Modifier.weight(1f))
+                    MetricBadge(
+                        "امتیاز ایچیموکو",
+                        if (ichi.valid && ichi.score0To10.isFinite()) "${"%.1f".format(ichi.score0To10)}/10" else "—",
+                        ichiCol,
+                        Modifier.weight(1f)
+                    )
                     MetricBadge("امتیاز پرایس‌اکشن", "${"%.1f".format(pa.score0To10)}/10", paCol, Modifier.weight(1f))
                     MetricBadge(
                         "آشفتگی CHOP",
-                        "${"%.0f".format(pa.choppinessIndex)}",
-                        if (pa.choppinessIndex > 60.0) NeonMagenta else if (pa.choppinessIndex < 42.0) NeonEmerald else NeonGold,
+                        if (pa.choppinessIndex.isFinite()) "${"%.0f".format(pa.choppinessIndex)}" else "—",
+                        when {
+                            !pa.choppinessIndex.isFinite() -> StormTextMuted
+                            pa.choppinessIndex > 60.0 -> NeonMagenta
+                            pa.choppinessIndex < 42.0 -> NeonEmerald
+                            else -> NeonGold
+                        },
                         Modifier.weight(1f)
                     )
                 }
@@ -387,9 +397,10 @@ fun PriceActionIchimokuCard(
                                 color = ichiCol
                             )
                             NeonColorPill(
-                                text = when (ichi.priceVsCloud) {
-                                    "ABOVE" -> "بالای ابر کومو"
-                                    "BELOW" -> "زیر ابر کومو"
+                                text = when {
+                                    !ichi.valid || ichi.priceVsCloud == "UNKNOWN" -> "داده ناکافی"
+                                    ichi.priceVsCloud == "ABOVE" -> "بالای ابر کومو"
+                                    ichi.priceVsCloud == "BELOW" -> "زیر ابر کومو"
                                     else -> "داخل ابر (تردید)"
                                 },
                                 color = ichiCol
@@ -397,7 +408,11 @@ fun PriceActionIchimokuCard(
                         }
                         Text(ichi.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
                         Text(
-                            text = "${ichi.kumoTwistFa} · چیکو: ${if (ichi.chikouOpenSpace) "فضای باز تاییدشده ✓" else "درگیر قیمت/ابر"}",
+                            text = if (ichi.valid) {
+                                "${ichi.kumoTwistFa} · چیکو: ${if (ichi.chikouOpenSpace) "فضای باز تاییدشده ✓" else "درگیر قیمت/ابر"}"
+                            } else {
+                                "ایچیموکو دقیق ۹/۲۶/۵۲ (جابه‌جایی ۲۶) در این تاریخچه محاسبه نشده است"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = StormTextSecondary
                         )
@@ -405,12 +420,12 @@ fun PriceActionIchimokuCard(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            MetricBadge("تنکان (۹)", pFmt(ichi.tenkan), NeonCyan, Modifier.weight(1f))
-                            MetricBadge("کیجون (۲۶)", pFmt(ichi.kijun), NeonGold, Modifier.weight(1f))
+                            MetricBadge("تنکان (۹)", if (ichi.valid) pFmt(ichi.tenkan) else "—", NeonCyan, Modifier.weight(1f))
+                            MetricBadge("کیجون (۲۶)", if (ichi.valid) pFmt(ichi.kijun) else "—", NeonGold, Modifier.weight(1f))
                             MetricBadge(
                                 "فاصله کیجون",
-                                "${"%+.1f".format(ichi.kijunDistAtr)} ATR",
-                                if (ichi.flatKijunMagnet && kotlin.math.abs(ichi.kijunDistAtr) > 2.4) NeonGold else StormTextPrimary,
+                                if (ichi.valid && ichi.kijunDistAtr.isFinite()) "${"%+.1f".format(ichi.kijunDistAtr)} ATR" else "—",
+                                if (ichi.valid && ichi.flatKijunMagnet && ichi.kijunDistAtr.isFinite() && kotlin.math.abs(ichi.kijunDistAtr) > 2.4) NeonGold else StormTextPrimary,
                                 Modifier.weight(1f)
                             )
                         }
@@ -443,7 +458,7 @@ fun PriceActionIchimokuCard(
                             Text(pa.liquidityPoolFa, style = MaterialTheme.typography.labelSmall, color = NeonCyan)
                         }
                         Text(
-                            text = "برخورد حمایت: ${pa.supportTouches} بار | برخورد مقاومت: ${pa.resistanceTouches} بار | کارایی روند ER=${"%.2f".format(pa.efficiencyRatio)}",
+                            text = "برخورد حمایت: ${pa.supportTouches} بار | برخورد مقاومت: ${pa.resistanceTouches} بار | کارایی روند ER=${if (pa.efficiencyRatio.isFinite()) "%.2f".format(pa.efficiencyRatio) else "—"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = StormTextMuted
                         )

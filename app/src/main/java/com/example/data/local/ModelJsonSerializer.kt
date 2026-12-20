@@ -40,6 +40,15 @@ object ModelJsonSerializer {
         return sha256Hex(payload).equals(expectedSha256.trim(), ignoreCase = true)
     }
 
+    private fun putNullableDouble(obj: JSONObject, key: String, value: Double): JSONObject =
+        if (value.isFinite()) obj.put(key, value) else obj.put(key, JSONObject.NULL)
+
+    private fun optNullableDouble(obj: JSONObject, key: String, fallback: Double = Double.NaN): Double {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        val v = obj.optDouble(key, fallback)
+        return if (v.isFinite()) v else fallback
+    }
+
     fun encodeHistorical(m: HistoricalModelState): String {
         val root = JSONObject()
         root.put("schemaVersion", SCHEMA_VERSION)
@@ -49,15 +58,13 @@ object ModelJsonSerializer {
         root.put("featureMeans", encodeDoubleList(m.featureMeans))
         root.put("featureStds", encodeDoubleList(m.featureStds))
         root.put("isChampion", m.isChampion)
-        root.put(
-            "calibration",
-            JSONObject()
-                .put("plattScale", m.calibration.plattScale)
-                .put("plattBias", m.calibration.plattBias)
-                .put("validationBrier", m.calibration.validationBrier)
-                .put("validationEce", m.calibration.validationEce)
-                .put("calibrationSamples", m.calibration.calibrationSamples)
-        )
+        val calObj = JSONObject()
+        putNullableDouble(calObj, "plattScale", m.calibration.plattScale)
+        putNullableDouble(calObj, "plattBias", m.calibration.plattBias)
+        putNullableDouble(calObj, "validationBrier", m.calibration.validationBrier)
+        putNullableDouble(calObj, "validationEce", m.calibration.validationEce)
+        calObj.put("calibrationSamples", m.calibration.calibrationSamples)
+        root.put("calibration", calObj)
         val regArr = JSONArray()
         m.regimes.values.forEach { r ->
             regArr.put(
@@ -70,36 +77,39 @@ object ModelJsonSerializer {
             )
         }
         root.put("regimes", regArr)
-        root.put(
-            "metrics",
-            JSONObject()
-                .put("totalSamples", m.metrics.totalSamples)
-                .put("symbolsTrained", m.metrics.symbolsTrained)
-                .put("oosLongPrecision", m.metrics.oosLongPrecision)
-                .put("oosShortPrecision", m.metrics.oosShortPrecision)
-                .put("oosLongProfitFactor", m.metrics.oosLongProfitFactor)
-                .put("oosShortProfitFactor", m.metrics.oosShortProfitFactor)
-                .put("oosBalancedAccuracy", m.metrics.oosBalancedAccuracy)
-                .put("classBalanced", m.metrics.classBalanced)
-                .put("trainedAtMs", m.metrics.trainedAtMs)
-                .put("dataSourceLabel", m.metrics.dataSourceLabel)
-                .put("oosLongRecall", m.metrics.oosLongRecall)
-                .put("oosShortRecall", m.metrics.oosShortRecall)
-                .put("brierScore", m.metrics.brierScore)
-                .put("logLoss", m.metrics.logLoss)
-                .put("calibrationErrorEce", m.metrics.calibrationErrorEce)
-                .put("oosNetExpectancyPct", m.metrics.oosNetExpectancyPct)
-                .put("oosMaxDrawdownPct", m.metrics.oosMaxDrawdownPct)
-                .put("oosTradeCount", m.metrics.oosTradeCount)
-                .put("winRateCiLowerPct", m.metrics.winRateCiLowerPct)
-                .put("winRateCiUpperPct", m.metrics.winRateCiUpperPct)
-                .put("trainSamples", m.metrics.trainSamples)
-                .put("validationSamples", m.metrics.validationSamples)
-                .put("testSamples", m.metrics.testSamples)
-                .put("isCalibrated", m.metrics.isCalibrated)
-                .put("championPromoted", m.metrics.championPromoted)
-                .put("evaluationSummaryFa", m.metrics.evaluationSummaryFa)
-        )
+        val metObj = JSONObject()
+            .put("totalSamples", m.metrics.totalSamples)
+            .put("symbolsTrained", m.metrics.symbolsTrained)
+            .put("classBalanced", m.metrics.classBalanced)
+            .put("trainedAtMs", m.metrics.trainedAtMs)
+            .put("dataSourceLabel", m.metrics.dataSourceLabel)
+            .put("oosTradeCount", m.metrics.oosTradeCount)
+            .put("trainSamples", m.metrics.trainSamples)
+            .put("validationSamples", m.metrics.validationSamples)
+            .put("testSamples", m.metrics.testSamples)
+            .put("isCalibrated", m.metrics.isCalibrated)
+            .put("championPromoted", m.metrics.championPromoted)
+            .put("evaluationSummaryFa", m.metrics.evaluationSummaryFa)
+            .put("validationStatus", m.metrics.validationStatus)
+            .put("datasetProvenance", m.metrics.datasetProvenance)
+            .put("purgedSplitVerified", m.metrics.purgedSplitVerified)
+            .put("oosLongTradeCount", m.metrics.oosLongTradeCount)
+            .put("oosShortTradeCount", m.metrics.oosShortTradeCount)
+        putNullableDouble(metObj, "oosLongPrecision", m.metrics.oosLongPrecision)
+        putNullableDouble(metObj, "oosShortPrecision", m.metrics.oosShortPrecision)
+        putNullableDouble(metObj, "oosLongProfitFactor", m.metrics.oosLongProfitFactor)
+        putNullableDouble(metObj, "oosShortProfitFactor", m.metrics.oosShortProfitFactor)
+        putNullableDouble(metObj, "oosBalancedAccuracy", m.metrics.oosBalancedAccuracy)
+        putNullableDouble(metObj, "oosLongRecall", m.metrics.oosLongRecall)
+        putNullableDouble(metObj, "oosShortRecall", m.metrics.oosShortRecall)
+        putNullableDouble(metObj, "brierScore", m.metrics.brierScore)
+        putNullableDouble(metObj, "logLoss", m.metrics.logLoss)
+        putNullableDouble(metObj, "calibrationErrorEce", m.metrics.calibrationErrorEce)
+        putNullableDouble(metObj, "oosNetExpectancyPct", m.metrics.oosNetExpectancyPct)
+        putNullableDouble(metObj, "oosMaxDrawdownPct", m.metrics.oosMaxDrawdownPct)
+        putNullableDouble(metObj, "winRateCiLowerPct", m.metrics.winRateCiLowerPct)
+        putNullableDouble(metObj, "winRateCiUpperPct", m.metrics.winRateCiUpperPct)
+        root.put("metrics", metObj)
         return root.toString()
     }
 
@@ -135,10 +145,10 @@ object ModelJsonSerializer {
             val calObj = root.optJSONObject("calibration")
             val calCfg = if (calObj != null) {
                 CalibrationConfig(
-                    plattScale = calObj.optDouble("plattScale", 1.0),
-                    plattBias = calObj.optDouble("plattBias", 0.0),
-                    validationBrier = calObj.optDouble("validationBrier", 0.25),
-                    validationEce = calObj.optDouble("validationEce", 0.0),
+                    plattScale = optNullableDouble(calObj, "plattScale", 1.0),
+                    plattBias = optNullableDouble(calObj, "plattBias", 0.0),
+                    validationBrier = optNullableDouble(calObj, "validationBrier", Double.NaN),
+                    validationEce = optNullableDouble(calObj, "validationEce", Double.NaN),
                     calibrationSamples = calObj.optInt("calibrationSamples", 0)
                 )
             } else CalibrationConfig()
@@ -151,35 +161,40 @@ object ModelJsonSerializer {
                 metrics = HistoricalMetrics(
                     totalSamples = met.getInt("totalSamples"),
                     symbolsTrained = met.getInt("symbolsTrained"),
-                    oosLongPrecision = met.getDouble("oosLongPrecision"),
-                    oosShortPrecision = met.getDouble("oosShortPrecision"),
-                    oosLongProfitFactor = met.getDouble("oosLongProfitFactor"),
-                    oosShortProfitFactor = met.getDouble("oosShortProfitFactor"),
-                    oosBalancedAccuracy = met.getDouble("oosBalancedAccuracy"),
+                    oosLongPrecision = optNullableDouble(met, "oosLongPrecision"),
+                    oosShortPrecision = optNullableDouble(met, "oosShortPrecision"),
+                    oosLongProfitFactor = optNullableDouble(met, "oosLongProfitFactor"),
+                    oosShortProfitFactor = optNullableDouble(met, "oosShortProfitFactor"),
+                    oosBalancedAccuracy = optNullableDouble(met, "oosBalancedAccuracy"),
                     classBalanced = met.optBoolean("classBalanced", true),
                     trainedAtMs = met.getLong("trainedAtMs"),
                     dataSourceLabel = met.optString("dataSourceLabel", "Local Room Model"),
-                    oosLongRecall = met.optDouble("oosLongRecall", 0.0),
-                    oosShortRecall = met.optDouble("oosShortRecall", 0.0),
-                    brierScore = met.optDouble("brierScore", 0.25),
-                    logLoss = met.optDouble("logLoss", 0.693),
-                    calibrationErrorEce = met.optDouble("calibrationErrorEce", 0.0),
-                    oosNetExpectancyPct = met.optDouble("oosNetExpectancyPct", 0.0),
-                    oosMaxDrawdownPct = met.optDouble("oosMaxDrawdownPct", 0.0),
+                    oosLongRecall = optNullableDouble(met, "oosLongRecall"),
+                    oosShortRecall = optNullableDouble(met, "oosShortRecall"),
+                    brierScore = optNullableDouble(met, "brierScore"),
+                    logLoss = optNullableDouble(met, "logLoss"),
+                    calibrationErrorEce = optNullableDouble(met, "calibrationErrorEce"),
+                    oosNetExpectancyPct = optNullableDouble(met, "oosNetExpectancyPct"),
+                    oosMaxDrawdownPct = optNullableDouble(met, "oosMaxDrawdownPct"),
                     oosTradeCount = met.optInt("oosTradeCount", 0),
-                    winRateCiLowerPct = met.optDouble("winRateCiLowerPct", 0.0),
-                    winRateCiUpperPct = met.optDouble("winRateCiUpperPct", 0.0),
+                    winRateCiLowerPct = optNullableDouble(met, "winRateCiLowerPct"),
+                    winRateCiUpperPct = optNullableDouble(met, "winRateCiUpperPct"),
                     trainSamples = met.optInt("trainSamples", 0),
                     validationSamples = met.optInt("validationSamples", 0),
                     testSamples = met.optInt("testSamples", 0),
                     isCalibrated = met.optBoolean("isCalibrated", false),
-                    championPromoted = met.optBoolean("championPromoted", true),
-                    evaluationSummaryFa = met.optString("evaluationSummaryFa", "")
+                    championPromoted = met.optBoolean("championPromoted", false),
+                    evaluationSummaryFa = met.optString("evaluationSummaryFa", ""),
+                    validationStatus = met.optString("validationStatus", "UNVALIDATED_BASELINE"),
+                    datasetProvenance = met.optString("datasetProvenance", "UNVERIFIED_NONE"),
+                    purgedSplitVerified = met.optBoolean("purgedSplitVerified", false),
+                    oosLongTradeCount = met.optInt("oosLongTradeCount", 0),
+                    oosShortTradeCount = met.optInt("oosShortTradeCount", 0)
                 ),
                 featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
                 featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
                 calibration = calCfg,
-                isChampion = root.optBoolean("isChampion", true)
+                isChampion = root.optBoolean("isChampion", false)
             )
             DecodeOutcome(state, isValid = true)
         }.getOrElse { err ->
@@ -205,37 +220,44 @@ object ModelJsonSerializer {
         root.put("isChampion", m.isChampion)
         val liftArr = JSONArray()
         m.featureLifts.forEach { l ->
-            liftArr.put(
-                JSONObject()
-                    .put("i", l.index)
-                    .put("n", l.nameFa)
-                    .put("pw", l.pumpWeight)
-                    .put("dw", l.dumpWeight)
-                    .put("l", l.liftPct)
-            )
+            val obj = JSONObject()
+                .put("i", l.index)
+                .put("n", l.nameFa)
+            putNullableDouble(obj, "pw", l.pumpWeight)
+            putNullableDouble(obj, "dw", l.dumpWeight)
+            putNullableDouble(obj, "l", l.liftPct)
+            liftArr.put(obj)
         }
         root.put("lifts", liftArr)
-        root.put(
-            "metrics",
-            JSONObject()
-                .put("totalSamples", m.metrics.totalSamples)
-                .put("symbolsTrained", m.metrics.symbolsTrained)
-                .put("oosPumpPrecision", m.metrics.oosPumpPrecision)
-                .put("oosDumpPrecision", m.metrics.oosDumpPrecision)
-                .put("oosPumpProfitFactor", m.metrics.oosPumpProfitFactor)
-                .put("oosDumpProfitFactor", m.metrics.oosDumpProfitFactor)
-                .put("pumpThreshold", m.metrics.pumpThreshold)
-                .put("dumpThreshold", m.metrics.dumpThreshold)
-                .put("atrNormalized", m.metrics.atrNormalized)
-                .put("trainedAtMs", m.metrics.trainedAtMs)
-                .put("brierScore", m.metrics.brierScore)
-                .put("logLoss", m.metrics.logLoss)
-                .put("calibrationErrorEce", m.metrics.calibrationErrorEce)
-                .put("validationSamples", m.metrics.validationSamples)
-                .put("testSamples", m.metrics.testSamples)
-                .put("isCalibrated", m.metrics.isCalibrated)
-                .put("championPromoted", m.metrics.championPromoted)
-        )
+        val reasonsArr = JSONArray()
+        m.metrics.rejectionReasonsFa.forEach { reasonsArr.put(it) }
+        val metricsObj = JSONObject()
+            .put("totalSamples", m.metrics.totalSamples)
+            .put("symbolsTrained", m.metrics.symbolsTrained)
+            .put("pumpThreshold", m.metrics.pumpThreshold)
+            .put("dumpThreshold", m.metrics.dumpThreshold)
+            .put("atrNormalized", m.metrics.atrNormalized)
+            .put("trainedAtMs", m.metrics.trainedAtMs)
+            .put("validationSamples", m.metrics.validationSamples)
+            .put("testSamples", m.metrics.testSamples)
+            .put("isCalibrated", m.metrics.isCalibrated)
+            .put("championPromoted", m.metrics.championPromoted)
+            .put("validationStatus", m.metrics.validationStatus)
+            .put("datasetProvenance", m.metrics.datasetProvenance)
+            .put("purgedSplitVerified", m.metrics.purgedSplitVerified)
+            .put("oosPumpTradeCount", m.metrics.oosPumpTradeCount)
+            .put("oosDumpTradeCount", m.metrics.oosDumpTradeCount)
+            .put("rejectionReasonsFa", reasonsArr)
+            .put("lastSelfLearnStatusFa", m.metrics.lastSelfLearnStatusFa)
+            .put("lastSelfLearnRejectedCount", m.metrics.lastSelfLearnRejectedCount)
+        putNullableDouble(metricsObj, "oosPumpPrecision", m.metrics.oosPumpPrecision)
+        putNullableDouble(metricsObj, "oosDumpPrecision", m.metrics.oosDumpPrecision)
+        putNullableDouble(metricsObj, "oosPumpProfitFactor", m.metrics.oosPumpProfitFactor)
+        putNullableDouble(metricsObj, "oosDumpProfitFactor", m.metrics.oosDumpProfitFactor)
+        putNullableDouble(metricsObj, "brierScore", m.metrics.brierScore)
+        putNullableDouble(metricsObj, "logLoss", m.metrics.logLoss)
+        putNullableDouble(metricsObj, "calibrationErrorEce", m.metrics.calibrationErrorEce)
+        root.put("metrics", metricsObj)
         return root.toString()
     }
 
@@ -264,9 +286,30 @@ object ModelJsonSerializer {
             val lArr = root.getJSONArray("lifts")
             for (i in 0 until lArr.length()) {
                 val o = lArr.getJSONObject(i)
-                lifts.add(RadarFeatureLift(o.getInt("i"), o.getString("n"), o.getDouble("pw"), o.getDouble("dw"), o.getDouble("l")))
+                lifts.add(
+                    RadarFeatureLift(
+                        index = o.getInt("i"),
+                        nameFa = o.getString("n"),
+                        pumpWeight = optNullableDouble(o, "pw", 0.0),
+                        dumpWeight = optNullableDouble(o, "dw", 0.0),
+                        liftPct = optNullableDouble(o, "l", Double.NaN)
+                    )
+                )
             }
             val met = root.getJSONObject("metrics")
+            val reasons = mutableListOf<String>()
+            met.optJSONArray("rejectionReasonsFa")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i)
+                    if (s.isNotBlank()) reasons.add(s)
+                }
+            }
+            val hasExplicitValidation = met.has("validationStatus")
+            val validationStatus = if (hasExplicitValidation) {
+                met.optString("validationStatus", "UNVALIDATED_BASELINE")
+            } else {
+                "UNVALIDATED_BASELINE"
+            }
             val state = RadarModelState(
                 version = root.getString("version"),
                 pumpWeights = pw,
@@ -275,25 +318,33 @@ object ModelJsonSerializer {
                 metrics = RadarMetrics(
                     totalSamples = met.getInt("totalSamples"),
                     symbolsTrained = met.getInt("symbolsTrained"),
-                    oosPumpPrecision = met.getDouble("oosPumpPrecision"),
-                    oosDumpPrecision = met.getDouble("oosDumpPrecision"),
-                    oosPumpProfitFactor = met.getDouble("oosPumpProfitFactor"),
-                    oosDumpProfitFactor = met.getDouble("oosDumpProfitFactor"),
+                    oosPumpPrecision = optNullableDouble(met, "oosPumpPrecision"),
+                    oosDumpPrecision = optNullableDouble(met, "oosDumpPrecision"),
+                    oosPumpProfitFactor = optNullableDouble(met, "oosPumpProfitFactor"),
+                    oosDumpProfitFactor = optNullableDouble(met, "oosDumpProfitFactor"),
                     pumpThreshold = met.getDouble("pumpThreshold"),
                     dumpThreshold = met.getDouble("dumpThreshold"),
                     atrNormalized = met.optBoolean("atrNormalized", true),
                     trainedAtMs = met.getLong("trainedAtMs"),
-                    brierScore = met.optDouble("brierScore", 0.25),
-                    logLoss = met.optDouble("logLoss", 0.693),
-                    calibrationErrorEce = met.optDouble("calibrationErrorEce", 0.0),
+                    brierScore = optNullableDouble(met, "brierScore"),
+                    logLoss = optNullableDouble(met, "logLoss"),
+                    calibrationErrorEce = optNullableDouble(met, "calibrationErrorEce"),
                     validationSamples = met.optInt("validationSamples", 0),
                     testSamples = met.optInt("testSamples", 0),
-                    isCalibrated = met.optBoolean("isCalibrated", false),
-                    championPromoted = met.optBoolean("championPromoted", true)
+                    isCalibrated = if (hasExplicitValidation) met.optBoolean("isCalibrated", false) else false,
+                    championPromoted = if (hasExplicitValidation) met.optBoolean("championPromoted", false) else false,
+                    validationStatus = validationStatus,
+                    datasetProvenance = met.optString("datasetProvenance", "UNVERIFIED_NONE"),
+                    purgedSplitVerified = met.optBoolean("purgedSplitVerified", false),
+                    oosPumpTradeCount = met.optInt("oosPumpTradeCount", 0),
+                    oosDumpTradeCount = met.optInt("oosDumpTradeCount", 0),
+                    rejectionReasonsFa = reasons,
+                    lastSelfLearnStatusFa = met.optString("lastSelfLearnStatusFa", ""),
+                    lastSelfLearnRejectedCount = met.optInt("lastSelfLearnRejectedCount", 0)
                 ),
                 featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
                 featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
-                isChampion = root.optBoolean("isChampion", true)
+                isChampion = if (hasExplicitValidation) root.optBoolean("isChampion", false) else false
             )
             DecodeOutcome(state, isValid = true)
         }.getOrElse { err ->
