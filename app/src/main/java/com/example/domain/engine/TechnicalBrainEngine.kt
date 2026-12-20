@@ -33,7 +33,7 @@ import kotlin.math.tanh
 object TechnicalBrainEngine {
 
     fun analyze(closedBars: List<Candle>): TechnicalBrainResult {
-        require(closedBars.size >= 50) { "حداقل ۵۰ کندل بسته برای EMA50 و تحلیل تکنیکال لازم است." }
+        require(closedBars.size >= 30) { "حداقل ۳۰ کندل بسته برای تحلیل تکنیکال لازم است." }
         require(closedBars.all {
             it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() &&
                 it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 &&
@@ -54,8 +54,13 @@ object TechnicalBrainEngine {
         val ema50Series = ema50StrictSeries.map { it ?: Double.NaN }
         val ema200Reading = StrictIndicatorMath.ema(closes, 200)
         val ema200Valid = ema200Reading.isValid
-        val ema200Series = StrictIndicatorMath.emaSeries(closes, 200).map { it ?: Double.NaN }
+        val ema200Series = if (ema200Valid) {
+            StrictIndicatorMath.emaSeries(closes, 200).map { it ?: Double.NaN }
+        } else {
+            emptyList()
+        }
         val vwapSeries = IndicatorMath.rollingVwap(closedBars, min(48, n))
+        val vwapReading = StrictIndicatorMath.rollingVwap(closedBars, min(48, n))
         val rsiSeriesStrict = StrictIndicatorMath.rsiSeries(closes, 14)
         val rsiReading = StrictIndicatorMath.rsi(closes, 14)
         val atrReading = StrictIndicatorMath.atr(closedBars, 14)
@@ -74,10 +79,10 @@ object TechnicalBrainEngine {
         val ema20 = ema20StrictSeries.lastOrNull() ?: Double.NaN
         val ema50 = ema50StrictSeries.lastOrNull() ?: Double.NaN
         val ema200 = if (ema200Valid) ema200Reading.value ?: Double.NaN else Double.NaN
-        val vwap = vwapSeries.lastOrNull() ?: Double.NaN
+        val vwap = vwapReading.value ?: Double.NaN
         val rsi14 = rsiReading.value ?: Double.NaN
-        val atr14 = atrReading.value ?: Double.NaN
-        val atrPct = (atr14 / price) * 100.0
+        val atr14 = atrReading.value?.takeIf { it.isFinite() && it > 0.0 } ?: Double.NaN
+        val atrPct = if (atr14.isFinite()) (atr14 / price) * 100.0 else Double.NaN
         val adxSnapshot = adxReading.value
         val adx14 = adxSnapshot?.adx ?: Double.NaN
         val plusDi = adxSnapshot?.plusDi ?: Double.NaN
@@ -297,11 +302,12 @@ object TechnicalBrainEngine {
         }
         val tsiNorm = tsiReading.value?.let { StrictIndicatorMath.clampOrNull(it / 42.0, -1.0, 1.0) }
         val uoNorm = uoReading.value?.let { StrictIndicatorMath.clampOrNull((it - 50.0) / 26.0, -1.0, 1.0) }
-        val rsiSigned = weightedAverageStrict(
+        val rsiSignedRaw = weightedAverageStrict(
             listOf(rsiBase to 0.42, rsiDiv to 0.32, tsiNorm to 0.16, uoNorm to 0.10),
             lo = -0.95,
             hi = 0.95
-        ) ?: 0.0
+        )
+        val rsiSigned = rsiSignedRaw ?: Double.NaN
 
         // --- 9. Trend EMA Ribbon + True ATR Supertrend Distance ---
         var emaScore = 0.0
@@ -334,11 +340,12 @@ object TechnicalBrainEngine {
         val intrabarDelta = deltaSlice.sumOf { ((it.close - it.open) / it.range) * it.volume } / deltaVolSum
         val mfiNorm = mfiReading.value?.let { StrictIndicatorMath.clampOrNull((it - 50.0) / 34.0, -1.0, 1.0) }
         val cmfNorm = cmfReading.value?.let { StrictIndicatorMath.clampOrNull(it * 3.0, -1.0, 1.0) }
-        val orderflowSigned = weightedAverageStrict(
-            listOf(cmfNorm to 0.36, intrabarDelta to 0.24, mfiNorm to 0.22, obvDir to 0.18),
+        val orderflowSignedRaw = weightedAverageStrict(
+            listOf(cmfNorm to 0.36, intrabarDelta.takeIf { it.isFinite() } to 0.24, mfiNorm to 0.22, obvDir.takeIf { it.isFinite() } to 0.18),
             lo = -0.95,
             hi = 0.95
-        ) ?: 0.0
+        )
+        val orderflowSigned = orderflowSignedRaw ?: Double.NaN
 
         // --- 12. Volatility / Compression-Duration-Aware TTM Keltner Squeeze ---
         val momTurn = macdHist - prevMacdHist
@@ -350,7 +357,9 @@ object TechnicalBrainEngine {
         }
         val durBoost = StrictIndicatorMath.clampOrNull(squeezeDuration / 8.0, 0.0, 0.30) ?: 0.0
         val highRvol = rvolValidVal != null && rvolValidVal >= 1.15
-        val squeezeSigned = when {
+        val squeezeSigned = if (!macdHist.isFinite() || !atr14.isFinite()) {
+            Double.NaN
+        } else when {
             squeezeRelease && highRvol -> momDir * (0.76 + durBoost * 0.6)
             squeezeRelease -> momDir * (0.54 + durBoost * 0.4)
             squeezeNow -> momDir * (0.18 + durBoost * 0.35)
@@ -449,6 +458,10 @@ object TechnicalBrainEngine {
         }
 
         fun makeEngine(id: String, nameFa: String, cat: String, signed: Double, weightConf: Double, detailFa: String): SubEngineResult {
+            val available = signed.isFinite() && weightConf.isFinite() && weightConf > 0.0
+            if (!available) {
+                return SubEngineResult(id, nameFa, cat, Double.NaN, Double.NaN, 0.0, "$detailFa · داده معتبر ناکافی")
+            }
             val clamped = IndicatorMath.clamp(signed, -1.0, 1.0)
             val s10 = IndicatorMath.clamp(5.0 + clamped * 4.8, 0.2, 9.8)
             return SubEngineResult(id, nameFa, cat, s10, clamped, weightConf, detailFa)
@@ -456,19 +469,19 @@ object TechnicalBrainEngine {
 
         // STRICTLY 16 ENGINES (no 17th engine added!)
         val engines = listOf(
-            makeEngine("dow_structure_bos_choch", "ساختار داو و پرایس‌اکشن (BOS / PA)", "ساختار", dowPaSigned, 1.45, dowDetailFa),
-            makeEngine("smc_order_blocks", "اردربلاک‌های اسمارت‌مانی", "SMC", obSigned, 1.05, "OB صعودی: ${orderBlocks.count { it.isBullish && !it.mitigated }} | نزولی: ${orderBlocks.count { !it.isBullish && !it.mitigated }}"),
-            makeEngine("smc_fvg_imbalance", "گپ ارزش منصفانه (FVG)", "SMC", fvgSigned, 0.85, "FVG باز صعودی: $unmitBullFvgs | نزولی: $unmitBearFvgs"),
+            makeEngine("dow_structure_bos_choch", "ساختار داو و پرایس‌اکشن (BOS / PA)", "ساختار", dowPaSigned, if (ema50.isFinite() && atr14.isFinite()) 1.45 else 0.0, dowDetailFa),
+            makeEngine("smc_order_blocks", "اردربلاک‌های اسمارت‌مانی", "SMC", obSigned, if (atr14.isFinite()) 1.05 else 0.0, "OB صعودی: ${orderBlocks.count { it.isBullish && !it.mitigated }} | نزولی: ${orderBlocks.count { !it.isBullish && !it.mitigated }}"),
+            makeEngine("smc_fvg_imbalance", "گپ ارزش منصفانه (FVG)", "SMC", fvgSigned, if (atr14.isFinite()) 0.85 else 0.0, "FVG باز صعودی: $unmitBullFvgs | نزولی: $unmitBearFvgs"),
             makeEngine("smc_liquidity_sweeps", "جاروی نقدینگی (Liquidity Sweep)", "SMC", sweepSigned, 1.00, sweepDetail),
             makeEngine("smc_premium_discount", "تعادل پریمیوم/دیسکانت", "SMC", pdSigned, 0.80, "موقعیت در رنج: ${(posInRange * 100).toInt()}%"),
-            makeEngine("volume_profile_poc_va", "پروفیل حجم (POC / VA)", "حجم", vpSigned, 1.05, "POC: ${formatSmartPrice(vp.poc)}"),
-            makeEngine("wyckoff_phase", "چرخه‌های وایکوف", "ساختار", wyckoffSigned, 1.05, wyckoffPhaseFa),
+            makeEngine("volume_profile_poc_va", "پروفیل حجم (POC / VA)", "حجم", vpSigned, if (closedBars.takeLast(min(96, n)).sumOf { it.volume } > 0.0) 1.05 else 0.0, "POC: ${formatSmartPrice(vp.poc)}"),
+            makeEngine("wyckoff_phase", "چرخه‌های وایکوف", "ساختار", wyckoffSigned, if (ema50.isFinite()) 1.05 else 0.0, wyckoffPhaseFa),
             makeEngine(
                 "momentum_rsi_multi_div",
                 "مومنتوم RSI / TSI / واگرایی",
                 "مومنتوم",
                 rsiSigned,
-                1.15,
+                if (rsiSignedRaw != null) 1.15 else 0.0,
                 "RSI=${rsiReading.value?.let { "%.1f".format(it) } ?: "—"} | TSI=${tsiReading.value?.let { "%.1f".format(it) } ?: "—"} | UO=${uoReading.value?.let { "%.1f".format(it) } ?: "—"}"
             ),
             makeEngine(
@@ -476,27 +489,27 @@ object TechnicalBrainEngine {
                 "روند EMA و Supertrend",
                 "روند",
                 emaRibbonSigned,
-                1.40,
+                if (ema50.isFinite() && atr14.isFinite()) 1.40 else 0.0,
                 buildString {
                     append(if (supertrendDir > 0) "سوپرترند صعودی | " else "سوپرترند نزولی | ")
                     if (ema200Valid) append("EMA20/50/200")
                     else append("EMA20/50 (EMA200: ناکافی $n<200)")
                 }
             ),
-            makeEngine("macd_impulse_accel", "شتاب و ایمپالس MACD", "مومنتوم", macdSigned, 1.10, "Hist=${"%.4f".format(macdHist)}"),
+            makeEngine("macd_impulse_accel", "شتاب و ایمپالس MACD", "مومنتوم", macdSigned, if (macdHist.isFinite() && atr14.isFinite()) 1.10 else 0.0, "Hist=${"%.4f".format(macdHist)}"),
             makeEngine(
                 "orderflow_delta_volume",
                 "جریان سفارش، دلتا و CMF/MFI",
                 "حجم",
                 orderflowSigned,
-                1.25,
+                if (orderflowSignedRaw != null) 1.25 else 0.0,
                 "CMF=${cmfReading.value?.let { "%.2f".format(it) } ?: "—"} | Delta=${"%+.2f".format(intrabarDelta)} | RVOL=${rvolReading.value?.let { "${"%.2f".format(it)}x" } ?: "—"}"
             ),
-            makeEngine("volatility_keltner_squeeze", "فشردگی و انفجار TTM Squeeze", "نوسان", squeezeSigned, 0.95, if (squeezeRelease) "رهاسازی اسکوئیز فعال!" else if (squeezeNow) "فشردگی ${squeezeDuration} کندلی فعال" else "نوسان عادی (BBW=${"%.1f".format(bbWidthPct)}%)"),
-            makeEngine("sr_structural_zones", "نواحی حمایت/مقاومت و S/R Flip", "ساختار", srEnhancedSigned, 1.15, srDetailFa),
+            makeEngine("volatility_keltner_squeeze", "فشردگی و انفجار TTM Squeeze", "نوسان", squeezeSigned, if (squeezeSigned.isFinite()) 0.95 else 0.0, if (squeezeRelease) "رهاسازی اسکوئیز فعال!" else if (squeezeNow) "فشردگی ${squeezeDuration} کندلی فعال" else "نوسان عادی (BBW=${"%.1f".format(bbWidthPct)}%)"),
+            makeEngine("sr_structural_zones", "نواحی حمایت/مقاومت و S/R Flip", "ساختار", srEnhancedSigned, if (atr14.isFinite()) 1.15 else 0.0, srDetailFa),
             makeEngine("ichimoku_kinko_hyo", "ایچیموکو کینکو هیو (۸ فاکتوره دقیق)", "روند", ichiSigned, if (ichiValid) 1.30 else 0.0, ichimokuSnap.summaryFa),
-            makeEngine("adx_dmi_regime", "قدرت روند ADX / DMI", "روند", adxSigned, 1.15, "ADX=${"%.1f".format(adx14)} | +DI=${"%.1f".format(plusDi)} | -DI=${"%.1f".format(minusDi)}"),
-            makeEngine("vwap_auction_confluence", "حراج نهادی VWAP", "حجم", vwapSigned, 1.10, "VWAP: ${formatSmartPrice(vwap)} (${"%+.2f".format(vwapDistAtr)} ATR)")
+            makeEngine("adx_dmi_regime", "قدرت روند ADX / DMI", "روند", adxSigned, if (adx14.isFinite()) 1.15 else 0.0, "ADX=${"%.1f".format(adx14)} | +DI=${"%.1f".format(plusDi)} | -DI=${"%.1f".format(minusDi)}"),
+            makeEngine("vwap_auction_confluence", "حراج نهادی VWAP", "حجم", vwapSigned, if (vwap.isFinite() && atr14.isFinite()) 1.10 else 0.0, "VWAP: ${formatSmartPrice(vwap)} (${"%+.2f".format(vwapDistAtr)} ATR)")
         )
 
         // Regime-Adaptive Dynamic Weighting across the STRICTLY 16 engines:
