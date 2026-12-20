@@ -436,9 +436,9 @@ class StormPhase3To9UnitTest {
         val strongerChallenger = champion.copy(
             metrics = champion.metrics.copy(
                 testSamples = 150,
-                oosTradeCount = 60,
-                oosLongTradeCount = 30,
-                oosShortTradeCount = 30,
+                oosTradeCount = 400,
+                oosLongTradeCount = 200,
+                oosShortTradeCount = 200,
                 oosLongPrecision = 0.62,
                 oosShortPrecision = 0.62,
                 oosLongProfitFactor = 1.65,
