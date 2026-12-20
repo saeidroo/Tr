@@ -254,6 +254,13 @@ object TriBrainConsensusEngine {
         // Collect honest vetoes & machine-readable rejection codes
         val vetoes = mutableListOf<String>()
         val rejCodes = mutableListOf<String>()
+        val technicalCoreDataUnavailable = !tech.score0To100.isFinite() ||
+            !tech.lastClose.isFinite() || tech.lastClose <= 0.0 ||
+            !tech.atr14.isFinite() || tech.atr14 <= 0.0
+        if (technicalCoreDataUnavailable) {
+            vetoes.add("داده پایه تکنیکال (قیمت/ATR/امتیاز معتبر) ناکافی است؛ صدور جهت و پلن ورود متوقف شد.")
+            rejCodes.add("TECHNICAL_CORE_DATA_UNAVAILABLE")
+        }
         vetoes.addAll(genesis.riskVetoReasonsFa)
         if (genesis.riskVetoReasonsFa.isNotEmpty()) rejCodes.add("GENESIS_RISK_VETO")
 
@@ -408,6 +415,7 @@ object TriBrainConsensusEngine {
             kumoDeadChop ||
             opposingFakeout ||
             weakDataQualityVeto ||
+            technicalCoreDataUnavailable ||
             genesis.qualityGateScore0To10 < 5.0 ||
             (candidateDir != SignalDirection.NEUTRAL && isProbCalibrated && provisionalPlan.evNetPct <= 0.05) ||
             (mtfOppositeCount >= 2 && mtfAlignedCount < 2) ||
