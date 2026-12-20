@@ -86,6 +86,44 @@ class Ultra50xIntelligenceTest {
     }
 
     @Test
+    fun strictMainBrain_marksShortEmaAndMissingIndicatorsUnavailable() {
+        val shortBars = makeTrendBars(35, stepPct = 0.003)
+        val tech = TechnicalBrainEngine.analyze(shortBars)
+        assertEquals(IndicatorValidityStatus.INSUFFICIENT_BARS, tech.indicatorValidity["EMA50"])
+        assertEquals(IndicatorValidityStatus.INSUFFICIENT_BARS, tech.indicatorValidity["EMA200"])
+        val emaEngine = tech.engineById("trend_ema_ribbon")
+        assertNotNull(emaEngine)
+        assertEquals(0.0, emaEngine!!.confidence, 0.0)
+        assertTrue(emaEngine.score0To10.isNaN())
+        assertTrue(tech.score0To10.isFinite())
+    }
+
+    @Test
+    fun strictCoreRejectsInvalidChronologyAndClampDoesNotInventNeutralValue() {
+        assertTrue(com.example.domain.engine.IndicatorMath.clamp(Double.NaN, -1.0, 1.0).isNaN())
+        assertTrue(com.example.domain.engine.IndicatorMath.clamp(Double.POSITIVE_INFINITY, 0.0, 100.0).isNaN())
+
+        val bars = makeTrendBars(60)
+        val duplicateTimestamp = bars.toMutableList().apply { this[30] = this[29] }
+        val failure = runCatching { TechnicalBrainEngine.analyze(duplicateTimestamp) }
+        assertTrue(failure.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun historicalTrainingWithoutIndependentBtcReferenceStaysUnvalidated() {
+        val symbols = mapOf("ETHUSDT" to makeTrendBars(260, intervalSec = 86_400L))
+        val state = com.example.domain.engine.HistoricalBrainEngine.trainWalkForward(
+            symbolSeriesMap = symbols,
+            btcDaily = null,
+            dataSourceLabel = "TEST_WITHOUT_BTC"
+        )
+        assertEquals("INSUFFICIENT_VALIDATION", state.metrics.validationStatus)
+        assertFalse(state.metrics.purgedSplitVerified)
+        assertFalse(state.metrics.isCalibrated)
+        assertFalse(state.isChampion)
+    }
+
+    @Test
     fun strictIchimoku_enforcesExact78BarMinimum_andTrueShift26() {
         val shortBars = makeTrendBars(60, stepPct = 0.004)
         val shortRes = StrictPriceActionIchimoku.analyzeIchimokuStrict(shortBars, 1.0)
