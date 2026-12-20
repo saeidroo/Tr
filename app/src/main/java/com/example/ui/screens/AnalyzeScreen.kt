@@ -586,7 +586,7 @@ fun AnalyzeScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricBadge("امتیاز اجماع", "${"%.1f".format(c.unifiedScore0To100)}/100", vCol, Modifier.weight(1f))
-                        MetricBadge("اطمینان", "${"%.0f".format(c.confidence0To100)}%", AccentCyan, Modifier.weight(1f))
+                        MetricBadge("اطمینان", if (c.confidence0To100.isFinite()) "${"%.0f".format(c.confidence0To100)}%" else "—", AccentCyan, Modifier.weight(1f))
                         MetricBadge("سلامت داده", "${(analysis.contract.integrityScore * 100).toInt()}%", BullEmerald, Modifier.weight(1f))
                     }
 
@@ -595,7 +595,7 @@ fun AnalyzeScreen(
                     // 3 Brains Progress Bars
                     ScoreProgressBar(
                         label = "مغز ۱: تکنیکال ۱۶ موتوره (${analysis.technical.direction.labelFa})",
-                        score0To100 = analysis.technical.score0To100,
+                        score0To100 = analysis.technical.score0To100.takeIf { it.isFinite() } ?: 0.0,
                         color = directionColor(analysis.technical.direction),
                         trailingText = if (analysis.technical.score0To10.isFinite()) "${"%.1f".format(analysis.technical.score0To10)}/10" else "داده ناکافی"
                     )
