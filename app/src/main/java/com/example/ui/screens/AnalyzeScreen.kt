@@ -597,7 +597,7 @@ fun AnalyzeScreen(
                         label = "مغز ۱: تکنیکال ۱۶ موتوره (${analysis.technical.direction.labelFa})",
                         score0To100 = analysis.technical.score0To100,
                         color = directionColor(analysis.technical.direction),
-                        trailingText = "${"%.1f".format(analysis.technical.score0To10)}/10"
+                        trailingText = if (analysis.technical.score0To10.isFinite()) "${"%.1f".format(analysis.technical.score0To10)}/10" else "داده ناکافی"
                     )
                     ScoreProgressBar(
                         label = "مغز ۲: جنسیس ۶۴ درس جهت‌دار (${analysis.genesis.direction.labelFa})",
@@ -890,11 +890,12 @@ fun AnalyzeScreen(
                 ) {
                     analysis.technical.pillarScores.forEach { (pillar, score) ->
                         val pCol = when {
+                            !score.isFinite() -> StormTextMuted
                             score >= 5.6 -> BullEmeraldGlow
                             score <= 4.4 -> BearCrimsonGlow
                             else -> WarnAmberGlow
                         }
-                        MetricBadge(pillar, "${"%.1f".format(score)}", pCol, Modifier.weight(1f))
+                        MetricBadge(pillar, if (score.isFinite()) "${"%.1f".format(score)}" else "—", pCol, Modifier.weight(1f))
                     }
                 }
                 Spacer(Modifier.height(6.dp))
@@ -906,7 +907,9 @@ fun AnalyzeScreen(
                     accentColor = NeonCyan
                 )
                 displayed.forEachIndexed { idx, eng ->
+                    val engineAvailable = eng.confidence > 0.0 && eng.score0To10.isFinite()
                     val col = when {
+                        !engineAvailable -> StormTextMuted
                         eng.score0To10 >= 5.6 -> NeonEmerald
                         eng.score0To10 <= 4.4 -> BearCrimsonGlow
                         else -> NeonGold
@@ -927,7 +930,7 @@ fun AnalyzeScreen(
                             NeonColorPill(text = eng.category, color = catCol)
                         }
                         Box(modifier = Modifier.weight(0.75f), contentAlignment = Alignment.CenterEnd) {
-                            NeonColorPill(text = "${"%.1f".format(eng.score0To10)}", color = col)
+                            NeonColorPill(text = if (engineAvailable) "${"%.1f".format(eng.score0To10)}" else "—", color = col)
                         }
                     }
                     if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
