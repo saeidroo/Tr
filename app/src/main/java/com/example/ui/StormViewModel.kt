@@ -528,7 +528,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
                         // All 3 brains strictly run on CLOSED bars (non-repainting!)
                         val closed = batch.closedBars
-                        val tech = TechnicalBrainEngine.analyze(closed)
+                        val tech = TechnicalBrainEngine.analyze(closed, batch.contract)
 
                         val mtfAlignments = listOf("15m", "1h", "4h", "1d", "1w").map { tf ->
                             val tfBatch = mtfBatches[tf] ?: if (tf == interval) batch else null
