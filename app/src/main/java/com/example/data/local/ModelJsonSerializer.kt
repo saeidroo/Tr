@@ -475,7 +475,14 @@ object ModelJsonSerializer {
         putNullableDouble(root, "genesisQuality", analysis.genesis.qualityGateScore0To10)
         putNullableDouble(root, "historicalScore", analysis.historical.score0To10)
         putNullableDouble(root, "unifiedScore", analysis.consensus.unifiedScore0To100)
-        putNullableDouble(root, "confidence", analysis.co    fun buildAuditBundleJson(
+        putNullableDouble(root, "confidence", analysis.consensus.confidence0To100)
+        return root.toString()
+    }
+
+    /**
+     * Generates a complete Storm Signal JSON Audit Bundle.
+     */
+    fun buildAuditBundleJson(
         analysis: UnifiedAnalysisResult?,
         histModel: HistoricalModelState,
         radarModel: RadarModelState
