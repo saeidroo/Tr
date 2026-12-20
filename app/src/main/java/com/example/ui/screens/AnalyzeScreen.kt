@@ -742,15 +742,15 @@ fun AnalyzeScreen(
 
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             MetricBadge(
-                                if (plan.isProbabilityCalibrated) "شانس برد (کالیبره)" else "تخمین برد (غیرکالیبره)",
-                                "${(plan.winProbEst * 100).toInt()}%",
-                                if (plan.isProbabilityCalibrated) NeonCyan else WarnAmberGlow,
+                                if (plan.isProbabilityCalibrated) "شانس برد (کالیبره)" else "شانس برد (نیازمند اعتبارسنجی)",
+                                if (plan.isProbabilityCalibrated && plan.winProbEst.isFinite()) "${(plan.winProbEst * 100).toInt()}%" else "—",
+                                if (plan.isProbabilityCalibrated) NeonCyan else StormTextMuted,
                                 Modifier.weight(1f)
                             )
                             MetricBadge(
-                                if (plan.evIsHeuristic) "EV تخمینی*" else "EV خالص",
-                                "${"%+.2f".format(plan.evNetPct)}%",
-                                if (plan.evNetPct > 0) NeonEmerald else BearCrimsonGlow,
+                                if (plan.isProbabilityCalibrated && !plan.evIsHeuristic) "EV خالص" else "EV (نیازمند کالیبراسیون)",
+                                if (plan.isProbabilityCalibrated && plan.evNetPct.isFinite()) "${"%+.2f".format(plan.evNetPct)}%" else "—",
+                                if (plan.isProbabilityCalibrated && plan.evNetPct.isFinite() && plan.evNetPct > 0) NeonEmerald else StormTextMuted,
                                 Modifier.weight(1f)
                             )
                             MetricBadge("ATR%", "${"%.2f".format(plan.atrPct)}%", NeonGold, Modifier.weight(1f))
