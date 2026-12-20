@@ -51,7 +51,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.example.data.ai.configureAppCheck
 import com.example.ui.StormViewModel
 import com.example.ui.components.StormNeonBackdrop
 import com.example.ui.screens.AnalyzeScreen
@@ -81,7 +80,6 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // STEP 1 (MANDATORY): Configure Firebase App Check with launch intent BEFORE any UI/ViewModels
-        configureAppCheck(this, intent)
 
         enableEdgeToEdge()
 
@@ -251,7 +249,7 @@ private fun StormSignalApp(
                                 viewModel.analyzeSymbol(sym, tf, src, forceRefresh = true)
                             },
                             onSearchQueryChange = { q -> viewModel.updateSymbolSearch(q) },
-                            onRunDeepAudit = { viewModel.runGeminiDeepAudit() },
+                            onRunDeepAudit = { viewModel.runDeepAudit() },
                             onOpenGenesis = { currentTab = StormTab.GENESIS },
                             onTrackSignal = { viewModel.trackCurrentAnalysis() }
                         )
