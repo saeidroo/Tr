@@ -284,7 +284,7 @@ class StormRobolectricSuiteTest {
         assertTrue(report.text.contains("BTCUSDT"))
         assertTrue(report.text.contains("DataContract"))
         assertTrue(report.text.contains("Previous-Day"))
-        assertTrue(report.text.contains("۸"))
+        assertTrue(report.text.contains("۸) مدیریت ریسک"))
         assertTrue(report.text.contains("EV خالص"))
         assertFalse(report.text.contains("Gemini"))
         assertFalse(report.text.contains("Firebase"))
