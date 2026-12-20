@@ -1017,7 +1017,7 @@ object TechnicalBrainEngine {
         winProbEst: Double
     ): TradePlan {
         val entry = tech.lastClose
-        val atr = tech.atr14.coerceAtLeast(entry * 0.002)
+        val atr = tech.atr14
         val feeSlippagePct = 0.16
 
         if (side == SignalDirection.NEUTRAL) {
