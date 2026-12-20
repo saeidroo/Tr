@@ -740,7 +740,7 @@ object TechnicalBrainEngine {
         // Continuous magnitude-aware + count-based contradiction penalty
         val minOpp = min(bullCount, bearCount)
         val countConflict = if (minOpp >= 4) ((minOpp - 3) * 0.05).coerceAtMost(0.24) else 0.0
-        val totalPower = (bullPower + bearPower).takeIf { it.isFinite() && it > 1e-6 } ?: Double.NaN
+        val totalPower = if (activeEngineCount > 0) (bullPower + bearPower).coerceAtLeast(1e-6) else Double.NaN
         val powerConflictRatio = if (totalPower.isFinite()) min(bullPower, bearPower) / totalPower else Double.NaN
         val powerConflict = if (powerConflictRatio > 0.28) ((powerConflictRatio - 0.28) * 0.55).coerceAtMost(0.16) else 0.0
         val contradictionPenalty = (countConflict + powerConflict).coerceAtMost(0.32)
