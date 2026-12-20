@@ -400,7 +400,8 @@ class StormPhase3To9UnitTest {
         val symMap = mapOf(
             "ALGOUSDT" to generateBars(320, 1.0, +0.0025, intervalSec = 86400L),
             "BETAUSDT" to generateBars(320, 2.0, -0.0022, intervalSec = 86400L),
-            "GAMMAUSDT" to generateBars(320, 3.0, +0.0018, intervalSec = 86400L)
+            "GAMMAUSDT" to generateBars(320, 3.0, +0.0018, intervalSec = 86400L),
+            "DELTAUSDT" to generateBars(320, 4.0, -0.0015, intervalSec = 86400L)
         )
         // BTC reference must be an independent BTC series, never an altcoin's candles.
         val btcBars = generateBars(320, 50_000.0, +0.0011, intervalSec = 86400L)
