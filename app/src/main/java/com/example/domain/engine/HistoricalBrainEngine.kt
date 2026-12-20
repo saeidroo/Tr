@@ -470,7 +470,10 @@ object HistoricalBrainEngine {
             return false to "حداقل ۲۰۰ معامله OOS معتبر در هر جهت لازم است (Long=${cm.oosLongTradeCount} / Short=${cm.oosShortTradeCount})؛ قهرمان قبلی حفظ شد."
         }
         if (!cm.oosLongProfitFactor.isFinite() || !cm.oosShortProfitFactor.isFinite() ||
-            !cm.oosBalancedAccuracy.isFinite() || !cm.brierScore.isFinite() || !cm.oosNetExpectancyPct.isFinite()
+            !cm.oosBalancedAccuracy.isFinite() || !cm.brierScore.isFinite() ||
+            !cm.calibrationErrorEce.isFinite() || !cm.oosNetExpectancyPct.isFinite() ||
+            !cm.winRateCiLowerPct.isFinite() || !cm.winRateCiUpperPct.isFinite() ||
+            cm.winRateCiLowerPct > cm.winRateCiUpperPct
         ) {
             return false to "معیارهای OOS رقیب ناقص یا نامعتبر هستند (داده کافی برای Long/Short موجود نیست)."
         }
@@ -479,7 +482,13 @@ object HistoricalBrainEngine {
             return false to "عملکرد رقیب در OOS کمتر از آستانه سودآوری است (PF=${"%.2f".format(chPf)} | BalAcc=${(cm.oosBalancedAccuracy * 100).toInt()}%)؛ بازگشت به قهرمان."
         }
         val championValidated = pm.validationStatus == "VALIDATED_PURGED_OOS" &&
-            pm.brierScore.isFinite() && pm.oosBalancedAccuracy.isFinite()
+            pm.purgedSplitVerified &&
+            pm.oosLongTradeCount >= 200 && pm.oosShortTradeCount >= 200 &&
+            pm.oosLongProfitFactor.isFinite() && pm.oosLongProfitFactor >= 1.50 &&
+            pm.oosShortProfitFactor.isFinite() && pm.oosShortProfitFactor >= 1.50 &&
+            pm.brierScore.isFinite() && pm.oosBalancedAccuracy.isFinite() &&
+            pm.calibrationErrorEce.isFinite() &&
+            pm.winRateCiLowerPct.isFinite() && pm.winRateCiUpperPct.isFinite()
         if (!championValidated) {
             return if (cm.brierScore <= 0.25 && cm.oosNetExpectancyPct >= -0.05) {
                 true to "رقیب معتبر جایگزین مدل پایه تأییدنشده شد (PF=${"%.2f".format(chPf)} | ECE=${"%.3f".format(cm.calibrationErrorEce)})"
