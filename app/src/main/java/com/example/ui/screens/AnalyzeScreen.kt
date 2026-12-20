@@ -585,7 +585,7 @@ fun AnalyzeScreen(
                     Text(c.summaryFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricBadge("امتیاز اجماع", "${"%.1f".format(c.unifiedScore0To100)}/100", vCol, Modifier.weight(1f))
+                        MetricBadge("امتیاز اجماع", if (c.unifiedScore0To100.isFinite()) "${"%.1f".format(c.unifiedScore0To100)}/100" else "—", vCol, Modifier.weight(1f))
                         MetricBadge("اطمینان", if (c.confidence0To100.isFinite()) "${"%.0f".format(c.confidence0To100)}%" else "—", AccentCyan, Modifier.weight(1f))
                         MetricBadge("سلامت داده", "${(analysis.contract.integrityScore * 100).toInt()}%", BullEmerald, Modifier.weight(1f))
                     }
