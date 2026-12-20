@@ -4,8 +4,8 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.data.ai.DeepAuditUiState
-import com.example.data.ai.GeminiDeepAuditService
+import com.example.data.audit.DeepAuditUiState
+import com.example.data.audit.LocalDeepAuditService
 import com.example.data.local.ModelBackupEntity
 import com.example.data.local.ModelBlobEntity
 import com.example.data.local.ModelJsonSerializer
@@ -111,7 +111,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = db.stormDao()
     private val marketRepo = MarketDataRepository()
     private val radarEngine = StormRadarEngine(marketRepo)
-    private val aiService = GeminiDeepAuditService()
+    private val auditService = LocalDeepAuditService()
 
     private val _uiState = MutableStateFlow(
         StormUiState(exchangeHealth = marketRepo.getExchangeHealthList())
@@ -748,12 +748,12 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun runGeminiDeepAudit() {
+    fun runDeepAudit() {
         val current = _uiState.value.analysis ?: return
         val trend = _uiState.value.marketTrend
         auditJob?.cancel()
         auditJob = viewModelScope.launch {
-            aiService.streamDeepAudit(current, trend).collect { state ->
+            auditService.streamDeepAudit(current, trend).collect { state ->
                 _uiState.update { it.copy(deepAuditState = state) }
             }
         }
