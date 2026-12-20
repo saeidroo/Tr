@@ -33,20 +33,34 @@ import kotlin.math.tanh
 object TechnicalBrainEngine {
 
     fun analyze(closedBars: List<Candle>): TechnicalBrainResult {
-        require(closedBars.size >= 30) { "حداقل ۳۰ کندل بسته برای تحلیل تکنیکال لازم است." }
+        require(closedBars.size >= 50) { "حداقل ۵۰ کندل بسته برای EMA50 و تحلیل تکنیکال لازم است." }
+        require(closedBars.all {
+            it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() &&
+                it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 &&
+                it.close > 0.0 && it.high >= it.low && it.volume >= 0.0
+        }) { "داده OHLCV نامعتبر است؛ تحلیل تکنیکال متوقف شد." }
+        require(closedBars.zipWithNext().all { (a, b) -> b.timeSec > a.timeSec }) {
+            "ترتیب زمانی کندل‌ها نامعتبر یا تکراری است؛ تحلیل تکنیکال متوقف شد."
+        }
+
         val n = closedBars.size
         val closes = closedBars.map { it.close }
         val last = closedBars.last()
         val price = last.close
 
-        val ema20Series = IndicatorMath.ema(closes, 20)
-        val ema50Series = IndicatorMath.ema(closes, 50)
+        val ema20StrictSeries = StrictIndicatorMath.emaSeries(closes, 20)
+        val ema50StrictSeries = StrictIndicatorMath.emaSeries(closes, 50)
+        val ema20Series = ema20StrictSeries.map { it ?: Double.NaN }
+        val ema50Series = ema50StrictSeries.map { it ?: Double.NaN }
         val ema200Reading = StrictIndicatorMath.ema(closes, 200)
         val ema200Valid = ema200Reading.isValid
-        val ema200Series = if (ema200Valid) IndicatorMath.ema(closes, 200) else emptyList()
+        val ema200Series = StrictIndicatorMath.emaSeries(closes, 200).map { it ?: Double.NaN }
         val vwapSeries = IndicatorMath.rollingVwap(closedBars, min(48, n))
         val rsiSeriesStrict = StrictIndicatorMath.rsiSeries(closes, 14)
         val rsiReading = StrictIndicatorMath.rsi(closes, 14)
+        val atrReading = StrictIndicatorMath.atr(closedBars, 14)
+        val adxReading = StrictIndicatorMath.adx(closedBars, 14)
+        val macdReading = StrictIndicatorMath.macd(closes)
         val atrSeries = IndicatorMath.atr(closedBars, 14)
         val adxRes = IndicatorMath.adx(closedBars, 14)
         val macdRes = IndicatorMath.macd(closes)
@@ -57,18 +71,20 @@ object TechnicalBrainEngine {
         val vp = IndicatorMath.volumeProfile(closedBars, min(96, n), 24)
         val pivots = IndicatorMath.confirmedPivots(closedBars, 3, 3)
 
-        val ema20 = ema20Series.last()
-        val ema50 = ema50Series.last()
+        val ema20 = ema20StrictSeries.lastOrNull() ?: Double.NaN
+        val ema50 = ema50StrictSeries.lastOrNull() ?: Double.NaN
         val ema200 = if (ema200Valid) ema200Reading.value ?: Double.NaN else Double.NaN
-        val vwap = vwapSeries.last()
+        val vwap = vwapSeries.lastOrNull() ?: Double.NaN
         val rsi14 = rsiReading.value ?: Double.NaN
-        val atr14 = atrSeries.last().coerceAtLeast(price * 0.001)
+        val atr14 = atrReading.value ?: Double.NaN
         val atrPct = (atr14 / price) * 100.0
-        val adx14 = adxRes.adx.last()
-        val plusDi = adxRes.plusDi.last()
-        val minusDi = adxRes.minusDi.last()
-        val macdHist = macdRes.histogram.last()
-        val prevMacdHist = if (n >= 2) macdRes.histogram[n - 2] else 0.0
+        val adxSnapshot = adxReading.value
+        val adx14 = adxSnapshot?.adx ?: Double.NaN
+        val plusDi = adxSnapshot?.plusDi ?: Double.NaN
+        val minusDi = adxSnapshot?.minusDi ?: Double.NaN
+        val macdSnapshot = macdReading.value
+        val macdHist = macdSnapshot?.histogram ?: Double.NaN
+        val prevMacdHist = macdSnapshot?.prevHistogram ?: Double.NaN
         val prev2MacdHist = if (n >= 3) macdRes.histogram[n - 3] else prevMacdHist
         val supertrendDir = stRes.direction.last()
         val supertrendLine = stRes.line.last()
