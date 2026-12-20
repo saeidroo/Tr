@@ -516,8 +516,11 @@ object TechnicalBrainEngine {
                 if (ema50.isFinite() && atr14.isFinite()) 1.40 else 0.0,
                 buildString {
                     append(if (supertrendDir > 0) "سوپرترند صعودی | " else "سوپرترند نزولی | ")
-                    if (ema200Valid) append("EMA20/50/200")
-                    else append("EMA20/50 (EMA200: ناکافی $n<200)")
+                    when {
+                        ema200Valid && ema50.isFinite() -> append("EMA20/50/200")
+                        ema50.isFinite() -> append("EMA20/50 (EMA200: ناکافی $n<200)")
+                        else -> append("EMA20 معتبر | EMA50/EMA200: ناکافی")
+                    }
                 }
             ),
             makeEngine("macd_impulse_accel", "شتاب و ایمپالس MACD", "مومنتوم", macdSigned, if (macdHist.isFinite() && atr14.isFinite()) 1.10 else 0.0, "Hist=${"%.4f".format(macdHist)}"),
