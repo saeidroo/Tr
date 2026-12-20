@@ -347,7 +347,7 @@ object IndicatorMath {
                 pvSum -= oldTp * oldV
                 vSum -= oldV
             }
-            out[i] = if (vSum > 1e-12) pvSum / vSum else bars[i].close
+            out[i] = if (vSum > 1e-12) pvSum / vSum else Double.NaN
         }
         return out.toList()
     }
@@ -399,20 +399,27 @@ object IndicatorMath {
 
     fun volumeProfile(bars: List<Candle>, lookback: Int = 96, bins: Int = 24): VolumeProfile {
         val slice = bars.takeLast(min(bars.size, lookback))
-        if (slice.isEmpty()) return VolumeProfile(0.0, 0.0, 0.0)
+        if (slice.isEmpty()) return VolumeProfile(Double.NaN, Double.NaN, Double.NaN)
         val minP = slice.minOf { it.low }
         val maxP = slice.maxOf { it.high }
-        if (maxP - minP <= 1e-12) return VolumeProfile(minP, maxP, minP)
+        if (maxP - minP <= 1e-12) {
+            val totalVolume = slice.sumOf { it.volume }
+            return if (totalVolume > 1e-12) VolumeProfile(minP, maxP, minP)
+            else VolumeProfile(Double.NaN, Double.NaN, Double.NaN)
+        }
         val step = (maxP - minP) / bins
         val hist = DoubleArray(bins)
         var totalVol = 0.0
         for (b in slice) {
             val tp = (b.high + b.low + b.close) / 3.0
             val idx = ((tp - minP) / step).toInt().coerceIn(0, bins - 1)
-            val w = b.volume.coerceAtLeast(1e-9)
-            hist[idx] += w
-            totalVol += w
+            val w = b.volume
+            if (w > 0.0) {
+                hist[idx] += w
+                totalVol += w
+            }
         }
+        if (totalVol <= 1e-12) return VolumeProfile(Double.NaN, Double.NaN, Double.NaN)
         var pocIdx = 0
         for (i in 1 until bins) {
             if (hist[i] > hist[pocIdx]) pocIdx = i
