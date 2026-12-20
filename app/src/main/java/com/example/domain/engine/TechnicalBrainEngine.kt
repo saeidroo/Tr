@@ -1402,6 +1402,7 @@ object TechnicalBrainEngine {
     // Ichimoku Kinko Hyo calculation delegated to PriceActionIchimokuAnalyzer.analyzeIchimoku()
 
     fun formatSmartPrice(p: Double): String {
+        if (!p.isFinite()) return "—"
         val a = abs(p)
         return when {
             a >= 1000.0 -> "%,.2f".format(p)
