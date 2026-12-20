@@ -576,7 +576,7 @@ object TechnicalBrainEngine {
                 else -> neutralCount++
             }
         }
-        val avgSigned = if (totalWeight > 0.0) weightedSum / totalWeight else 0.0
+        val avgSigned = if (totalWeight > 0.0) weightedSum / totalWeight else Double.NaN
 
         // Compute 5-Pillar Category Scores (0..10) from the active engines
         val pillarOrder = listOf("روند", "ساختار", "SMC", "مومنتوم", "حجم")
@@ -588,16 +588,16 @@ object TechnicalBrainEngine {
             } else {
                 engines.filter { it.confidence > 0.0 && it.category == p }
             }
-            val pSigned = if (group.isNotEmpty()) group.map { it.signedSignal }.average() else 0.0
+            val pSigned = if (group.isNotEmpty()) group.map { it.signedSignal }.average() else Double.NaN
             pillarSignedMap[p] = pSigned
-            pillarScores[p] = IndicatorMath.clamp(5.0 + pSigned * 4.8, 0.2, 9.8)
+            pillarScores[p] = if (pSigned.isFinite()) IndicatorMath.clamp(5.0 + pSigned * 4.8, 0.2, 9.8) else Double.NaN
         }
 
         // Multi-Pillar Confluence Boost & Low-Volume Trap Damping
-        val pTrend = pillarSignedMap["روند"] ?: 0.0
-        val pStruct = pillarSignedMap["ساختار"] ?: 0.0
-        val pMom = pillarSignedMap["مومنتوم"] ?: 0.0
-        val pVol = pillarSignedMap["حجم"] ?: 0.0
+        val pTrend = pillarSignedMap["روند"] ?: Double.NaN
+        val pStruct = pillarSignedMap["ساختار"] ?: Double.NaN
+        val pMom = pillarSignedMap["مومنتوم"] ?: Double.NaN
+        val pVol = pillarSignedMap["حجم"] ?: Double.NaN
         val allCoreBull = pTrend >= 0.22 && pStruct >= 0.18 && pMom >= 0.18 && pVol >= 0.15
         val allCoreBear = pTrend <= -0.22 && pStruct <= -0.18 && pMom <= -0.18 && pVol <= -0.15
         val priceDir = (pTrend + pStruct) * 0.5
@@ -740,8 +740,8 @@ object TechnicalBrainEngine {
         // Continuous magnitude-aware + count-based contradiction penalty
         val minOpp = min(bullCount, bearCount)
         val countConflict = if (minOpp >= 4) ((minOpp - 3) * 0.05).coerceAtMost(0.24) else 0.0
-        val totalPower = (bullPower + bearPower).coerceAtLeast(1e-6)
-        val powerConflictRatio = min(bullPower, bearPower) / totalPower
+        val totalPower = (bullPower + bearPower).takeIf { it.isFinite() && it > 1e-6 } ?: Double.NaN
+        val powerConflictRatio = if (totalPower.isFinite()) min(bullPower, bearPower) / totalPower else Double.NaN
         val powerConflict = if (powerConflictRatio > 0.28) ((powerConflictRatio - 0.28) * 0.55).coerceAtMost(0.16) else 0.0
         val contradictionPenalty = (countConflict + powerConflict).coerceAtMost(0.32)
 
@@ -749,9 +749,9 @@ object TechnicalBrainEngine {
             avgSigned * pillarFactor * tradeGradeFactor * (1.0 - contradictionPenalty),
             -1.0,
             1.0
-        ) ?: 0.0
+        ) ?: Double.NaN
 
-        val score10 = StrictIndicatorMath.clampOrNull(5.0 + adjustedSigned * 4.8, 0.2, 9.8) ?: 5.0
+        val score10 = StrictIndicatorMath.clampOrNull(5.0 + adjustedSigned * 4.8, 0.2, 9.8) ?: Double.NaN
         val score100 = score10 * 10.0
 
         val techCleanRegime = ichiValid &&
@@ -782,14 +782,18 @@ object TechnicalBrainEngine {
             else -> SignalDirection.NEUTRAL
         }
 
-        val agreement = if (activeEngineCount > 0) max(bullCount, bearCount).toDouble() / activeEngineCount.toDouble() else 0.0
-        val powerDominance = abs(bullPower - bearPower) / totalPower
-        val confidence = IndicatorMath.clamp(
-            (agreement * 0.45 + powerDominance * 0.25 + abs(adjustedSigned) * 0.30 - contradictionPenalty * 0.45) * 100.0 *
-                (if (ichiValid && ichimokuSnap.priceVsCloud == "INSIDE" && chopValid && priceActionSnap.choppinessIndex > 60.0) 0.85 else 1.0),
-            15.0,
-            96.0
-        )
+        val agreement = if (activeEngineCount > 0) max(bullCount, bearCount).toDouble() / activeEngineCount.toDouble() else Double.NaN
+        val powerDominance = if (totalPower.isFinite()) abs(bullPower - bearPower) / totalPower else Double.NaN
+        val confidence = if (activeEngineCount > 0 && agreement.isFinite() && powerDominance.isFinite() && adjustedSigned.isFinite()) {
+            IndicatorMath.clamp(
+                (agreement * 0.45 + powerDominance * 0.25 + abs(adjustedSigned) * 0.30 - contradictionPenalty * 0.45) * 100.0 *
+                    (if (ichiValid && ichimokuSnap.priceVsCloud == "INSIDE" && chopValid && priceActionSnap.choppinessIndex > 60.0) 0.85 else 1.0),
+                15.0,
+                96.0
+            )
+        } else {
+            Double.NaN
+        }
 
         return TechnicalBrainResult(
             direction = direction,
