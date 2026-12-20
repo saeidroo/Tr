@@ -68,7 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
-import com.example.data.ai.DeepAuditUiState
+import com.example.data.audit.DeepAuditUiState
 import com.example.data.network.MarketDataRepository
 import com.example.domain.engine.TechnicalBrainEngine
 import com.example.domain.model.SignalDirection
@@ -772,11 +772,11 @@ fun AnalyzeScreen(
             }
         }
 
-        // Gemini Low Thinking Deep Audit Card
+        // Offline deterministic Deep Audit Card
         item {
             SectionHeader(
-                title = stringResource(R.string.section_gemini_audit),
-                subtitle = "استدلال ساختاریافته gemini-4-hydrogen (Low Thinking + Failover) بدون نیاز به کلید API"
+                title = stringResource(R.string.section_local_audit),
+                subtitle = "ممیزی قطعی و آفلاین بر پایه داده‌های همین تحلیل؛ بدون سرویس ابری یا مدل مولد"
             )
             Spacer(Modifier.height(4.dp))
             StormCard(borderColor = AccentIndigo.copy(alpha = 0.55f)) {
@@ -793,7 +793,7 @@ fun AnalyzeScreen(
                         Button(
                             onClick = onRunDeepAudit,
                             enabled = state.deepAuditState !is DeepAuditUiState.Loading,
-                            modifier = Modifier.testTag("gemini_deep_audit_button"),
+                            modifier = Modifier.testTag("local_deep_audit_button"),
                             colors = ButtonDefaults.buttonColors(containerColor = AccentIndigo, contentColor = Color(0xFF070B14))
                         ) {
                             Text(
@@ -810,7 +810,7 @@ fun AnalyzeScreen(
                     when (val audit = state.deepAuditState) {
                         is DeepAuditUiState.Idle -> {
                             Text(
-                                text = "برای دریافت بررسی ۸ محوره تله‌های نقدینگی، اعتبارسنجی تضاد تایم‌فریم‌ها و برنامه مدیریت ریسک، دکمه ممیزی عمیق Gemini را لمس کنید.",
+                                text = "برای دریافت گزارش هشت‌محوره از اعتبار داده، توافق مغزها، تضاد تایم‌فریم‌ها و مدیریت ریسک، ممیزی محلی را اجرا کنید.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StormTextSecondary
                             )
@@ -822,7 +822,7 @@ fun AnalyzeScreen(
                                 modifier = Modifier.padding(vertical = 8.dp)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentIndigo)
-                                Text("مدل gemini-4-hydrogen در حال استدلال (Low Thinking)...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
+                                Text("در حال تهیه گزارش محلی...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
                             }
                         }
                         is DeepAuditUiState.Streaming -> {
@@ -830,7 +830,7 @@ fun AnalyzeScreen(
                             Text(audit.text, style = MaterialTheme.typography.bodyMedium, color = StormTextPrimary)
                         }
                         is DeepAuditUiState.Success -> {
-                            Text("تایید شده توسط ${audit.modelUsed}", style = MaterialTheme.typography.labelSmall, color = BullEmeraldGlow)
+                            Text("گزارش تهیه شد · ${audit.modelUsed}", style = MaterialTheme.typography.labelSmall, color = BullEmeraldGlow)
                             Text(audit.text, style = MaterialTheme.typography.bodyMedium, color = StormTextPrimary)
                         }
                         is DeepAuditUiState.Error -> {
