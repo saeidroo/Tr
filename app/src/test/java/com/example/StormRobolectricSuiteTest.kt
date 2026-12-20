@@ -15,7 +15,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.ai.GeminiDeepAuditService
+import com.example.data.audit.DeepAuditUiState
+import com.example.data.audit.LocalDeepAuditService
 import com.example.data.network.MarketDataRepository
 import com.example.data.local.ModelBackupEntity
 import com.example.data.local.ModelBlobEntity
@@ -268,7 +269,25 @@ class StormRobolectricSuiteTest {
         assertTrue(bundle.contains("No AutoPilot"))
     }
 
-    // ---------------- PHASE 11: GEMINI DEEP AUDIT DIAGNOSTICS ----------------
+    // ---------------- PHASE 11: OFFLINE DEEP AUDIT ----------------
+
+    @Test
+    fun phase11_offlineAuditBuildsEightAxisReportWithoutCloudServices() = runBlocking {
+        val analysis = sampleAnalysis()
+        val states = mutableListOf<DeepAuditUiState>()
+        LocalDeepAuditService().streamDeepAudit(analysis, null).collect { states.add(it) }
+
+        assertTrue(states.first() is DeepAuditUiState.Loading)
+        val report = states.filterIsInstance<DeepAuditUiState.Success>().single()
+        assertEquals("ممیزی محلی Storm Signal", report.modelUsed)
+        assertTrue(report.text.contains("BTCUSDT"))
+        assertTrue(report.text.contains("DataContract"))
+        assertTrue(report.text.contains("Previous-Day"))
+        assertTrue(report.text.contains("۸"))
+        assertTrue(report.text.contains("EV خالص"))
+        assertFalse(report.text.contains("Gemini"))
+        assertFalse(report.text.contains("Firebase"))
+    }
 
     @Test
     fun phase11_geminiErrorClassificationAndPromptIntegrity() = runBlocking {
