@@ -100,8 +100,8 @@ class Ultra50xIntelligenceTest {
 
     @Test
     fun strictCoreRejectsInvalidChronologyAndClampDoesNotInventNeutralValue() {
-        assertTrue(com.example.domain.engine.IndicatorMath.clamp(Double.NaN, -1.0, 1.0).isNaN())
-        assertTrue(com.example.domain.engine.IndicatorMath.clamp(Double.POSITIVE_INFINITY, 0.0, 100.0).isNaN())
+        assertTrue(com.example.domain.engine.StrictIndicatorMath.clampOrNull(Double.NaN, -1.0, 1.0) == null)
+        assertTrue(com.example.domain.engine.StrictIndicatorMath.clampOrNull(Double.POSITIVE_INFINITY, 0.0, 100.0) == null)
 
         val bars = makeTrendBars(60)
         val duplicateTimestamp = bars.toMutableList().apply { this[30] = this[29] }
