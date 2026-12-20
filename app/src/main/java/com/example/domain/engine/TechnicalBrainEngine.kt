@@ -480,7 +480,7 @@ object TechnicalBrainEngine {
             makeEngine("smc_liquidity_sweeps", "جاروی نقدینگی (Liquidity Sweep)", "SMC", sweepSigned, 1.00, sweepDetail),
             makeEngine("smc_premium_discount", "تعادل پریمیوم/دیسکانت", "SMC", pdSigned, 0.80, "موقعیت در رنج: ${(posInRange * 100).toInt()}%"),
             makeEngine("volume_profile_poc_va", "پروفیل حجم (POC / VA)", "حجم", vpSigned, if (closedBars.takeLast(min(96, n)).sumOf { it.volume } > 0.0) 1.05 else 0.0, "POC: ${formatSmartPrice(vp.poc)}"),
-            makeEngine("wyckoff_phase", "چرخه‌های وایکوف", "ساختار", wyckoffSigned, if (ema50.isFinite()) 1.05 else 0.0, wyckoffPhaseFa),
+            makeEngine("wyckoff_phase", "چرخه‌های وایکوف", "ساختار", wyckoffSigned, if (ema50.isFinite() && atr14.isFinite()) 1.05 else 0.0, wyckoffPhaseFa),
             makeEngine(
                 "momentum_rsi_multi_div",
                 "مومنتوم RSI / TSI / واگرایی",
@@ -828,6 +828,12 @@ object TechnicalBrainEngine {
             ema200Valid = ema200Valid,
             indicatorValidity = linkedMapOf(
                 "EMA200" to ema200Reading.status,
+                "EMA20" to StrictIndicatorMath.ema(closes, 20).status,
+                "EMA50" to StrictIndicatorMath.ema(closes, 50).status,
+                "ATR14" to atrReading.status,
+                "ADX14" to adxReading.status,
+                "MACD" to macdReading.status,
+                "VWAP" to vwapReading.status,
                 "RSI14" to rsiReading.status,
                 "TSI" to tsiReading.status,
                 "UO" to uoReading.status,
