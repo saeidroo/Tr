@@ -188,7 +188,10 @@ class StormSignalEnginesTest {
         assertTrue("SHORT TP1 must be BELOW entry", plan.tp1 < plan.entry)
         assertTrue("SHORT TP2 must be BELOW TP1", plan.tp2 < plan.tp1)
         assertTrue("SHORT TP3 must be BELOW TP2", plan.tp3 < plan.tp2)
-        assertTrue("Actionable signal must have positive EV", plan.evNetPct > 0.0)
+        assertTrue("Uncalibrated Consensus must not publish a fabricated EV", plan.evNetPct.isNaN())
+        assertTrue("Uncalibrated Consensus must not publish a fabricated win probability", plan.winProbEst.isNaN())
+        assertTrue(plan.evIsHeuristic)
+        assertFalse(plan.isProbabilityCalibrated)
 
         val conflictMtf = listOf(
             TimeframeAlignment("15m", SignalDirection.SHORT, 0.7, "نزولی", 35.0, 25.0, true),
