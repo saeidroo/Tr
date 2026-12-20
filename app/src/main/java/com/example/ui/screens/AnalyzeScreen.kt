@@ -609,7 +609,13 @@ fun AnalyzeScreen(
                         label = "مغز ۳: حافظه تاریخی (${analysis.historical.direction.labelFa})",
                         score0To100 = analysis.historical.score0To100,
                         color = directionColor(analysis.historical.direction),
-                        trailingText = "L ${(analysis.historical.longProb * 100).toInt()}% / S ${(analysis.historical.shortProb * 100).toInt()}%"
+                        trailingText = if (analysis.historical.isProbabilityCalibrated &&
+                            analysis.historical.longProb.isFinite() && analysis.historical.shortProb.isFinite()
+                        ) {
+                            "L ${(analysis.historical.longProb * 100).toInt()}% / S ${(analysis.historical.shortProb * 100).toInt()}%"
+                        } else {
+                            "احتمال‌ها: اعتبارسنجی‌نشده"
+                        }
                     )
 
                     if (c.vetoReasonsFa.isNotEmpty()) {
