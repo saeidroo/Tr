@@ -522,13 +522,32 @@ object HistoricalBrainEngine {
         val baseline = defaultModelState()
         val samples = mutableListOf<TrainingSample>()
 
-        val btcByTime = btcDaily?.let { bars ->
-            val map = HashMap<Long, Double>()
-            for (i in 20 until bars.size) {
-                map[bars[i].timeSec] = (bars[i].close - bars[i - 20].close) / bars[i - 20].close.coerceAtLeast(1e-9)
+        val validBtcBars = btcDaily?.takeIf { bars ->
+            bars.size >= 21 &&
+                bars.all { it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 && it.high >= it.low && it.volume >= 0.0 } &&
+                bars.zipWithNext().all { (a, b) -> b.timeSec > a.timeSec }
+        }
+        if (validBtcBars == null) {
+            return insufficientValidationState(
+                reasonFa = "داده مستقل و معتبر BTC برای ویژگی قدرت نسبی موجود نیست؛ آموزش بدون مرجع BTC متوقف شد.",
+                dataSourceLabel = dataSourceLabel,
+                trainedSymbols = 0
+            )
+        }
+        val btcByTime = HashMap<Long, Double>()
+        for (i in 20 until validBtcBars.size) {
+            val baseClose = validBtcBars[i - 20].close
+            if (baseClose > 0.0) {
+                btcByTime[validBtcBars[i].timeSec] = (validBtcBars[i].close - baseClose) / baseClose
             }
-            map
-        } ?: emptyMap()
+        }
+        if (btcByTime.isEmpty()) {
+            return insufficientValidationState(
+                reasonFa = "بازده تاریخی مستقل BTC قابل محاسبه نیست؛ آموزش متوقف شد.",
+                dataSourceLabel = dataSourceLabel,
+                trainedSymbols = 0
+            )
+        }
 
         val entries = symbolSeriesMap.entries.toList()
         var trainedSymbols = 0
@@ -537,12 +556,15 @@ object HistoricalBrainEngine {
                 0.05f + 0.55f * (symIdx.toFloat() / max(1, entries.size)),
                 "استخراج ویژگی‌های تاریخی $sym (${symIdx + 1}/${entries.size})..."
             )
-            if (bars.size < 140) return@forEachIndexed
+            val validSymbolBars = bars.size >= 250 &&
+                bars.all { it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() && it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 && it.close > 0.0 && it.high >= it.low && it.volume >= 0.0 } &&
+                bars.zipWithNext().all { (a, b) -> b.timeSec > a.timeSec }
+            if (!validSymbolBars) return@forEachIndexed
             trainedSymbols++
             val closes = bars.map { it.close }
             val ema20 = IndicatorMath.ema(closes, 20)
             val ema50 = IndicatorMath.ema(closes, 50)
-            val ema200 = IndicatorMath.ema(closes, min(200, bars.size - 10))
+            val ema200 = StrictIndicatorMath.emaSeries(closes, 200).map { it ?: Double.NaN }
             val rsi = IndicatorMath.rsi(closes, 14)
             val atr = IndicatorMath.atr(bars, 14)
             val adxRes = IndicatorMath.adx(bars, 14)
@@ -550,7 +572,7 @@ object HistoricalBrainEngine {
             val st = IndicatorMath.supertrend(bars, 10, 3.0)
 
             val horizon = 7 // 7-bar triple-barrier evaluation (ATR-scaled)
-            for (i in 65 until (bars.size - horizon - 1) step 2) {
+            for (i in 199 until (bars.size - horizon - 1) step 2) {
                 val entry = bars[i].close
                 val a = atr[i].coerceAtLeast(entry * 0.004)
                 val upBarrier = entry + a * 2.0
@@ -586,7 +608,8 @@ object HistoricalBrainEngine {
                     shortStopped -> -slPct
                     else -> -fwdRet
                 }
-                val btcRet = btcByTime[bars[i].timeSec] ?: 0.0
+                // BTC is an independent reference series. Missing timestamp alignment is not a neutral 0.0 return.
+                val btcRet = btcByTime[bars[i].timeSec] ?: continue
                 val feats = extractFeaturesAt(bars, i, ema20, ema50, ema200, rsi, atr, adxRes, macd.histogram, st.direction, btcRet)
                 val atrPct = (a / entry) * 100.0
                 val regKey = buildRegimeKey(entry, ema20[i], ema50[i], ema200[i], atrPct, feats[6])
@@ -762,16 +785,12 @@ object HistoricalBrainEngine {
         val lRec = if (actualLongPos > 0) lCorrect.toDouble() / actualLongPos else Double.NaN
         val sRec = if (actualShortPos > 0) sCorrect.toDouble() / actualShortPos else Double.NaN
         val lPf = when {
-            lPreds == 0 -> Double.NaN
-            lGrossLoss > 1e-6 -> (lGrossWin / lGrossLoss).coerceAtMost(9.0)
-            lGrossWin > 0.0 -> 9.0
-            else -> 0.0
+            lPreds == 0 || lGrossLoss <= 1e-6 -> Double.NaN
+            else -> lGrossWin / lGrossLoss
         }
         val sPf = when {
-            sPreds == 0 -> Double.NaN
-            sGrossLoss > 1e-6 -> (sGrossWin / sGrossLoss).coerceAtMost(9.0)
-            sGrossWin > 0.0 -> 9.0
-            else -> 0.0
+            sPreds == 0 || sGrossLoss <= 1e-6 -> Double.NaN
+            else -> sGrossWin / sGrossLoss
         }
         val balAcc = if (lPrec.isFinite() && sPrec.isFinite()) (lPrec + sPrec) * 0.5 else Double.NaN
         val brier = computeBrierScore(allProbs, allLabels)
@@ -782,12 +801,13 @@ object HistoricalBrainEngine {
         val (ciLo, ciHi) = if (totalTrades > 0) {
             wilsonConfidenceInterval95(lCorrect + sCorrect, totalTrades)
         } else (Double.NaN to Double.NaN)
-        val fullyValidated = lPreds > 0 && sPreds > 0 && totalTrades > 0
+        // Promotion requires at least 200 resolved OOS trades in each direction.
+        val fullyValidated = lPreds >= 200 && sPreds >= 200 && lPf.isFinite() && sPf.isFinite()
         val valStatus = if (fullyValidated) "VALIDATED_PURGED_OOS" else "INSUFFICIENT_VALIDATION"
         val evalSummary = if (fullyValidated) {
             "Purged OOS معتبر · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)}"
         } else {
-            "اعتبارسنجی ناقص (معامله صفر در یک یا دو سمت: L=$lPreds / S=$sPreds) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size}"
+            "اعتبارسنجی ناکافی: حداقل ۲۰۰ معامله OOS معتبر در هر جهت لازم است (L=$lPreds / S=$sPreds) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size}"
         }
 
         onProgress?.invoke(1.0f, if (fullyValidated) "آموزش Purged Walk-Forward تکمیل شد!" else "اعتبارسنجی ناکافی به دلیل نبود معامله OOS.")
