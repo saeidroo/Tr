@@ -3,6 +3,7 @@ package com.example.domain.engine
 import com.example.domain.model.BacktestResult
 import com.example.domain.model.BacktestTrade
 import com.example.domain.model.Candle
+import com.example.domain.model.DataContract
 import com.example.domain.model.FairValueGap
 import com.example.domain.model.FutureProjectionPoint
 import com.example.domain.model.IndicatorValidityStatus
@@ -32,8 +33,26 @@ import kotlin.math.tanh
  */
 object TechnicalBrainEngine {
 
-    fun analyze(closedBars: List<Candle>): TechnicalBrainResult {
+    fun analyze(
+        closedBars: List<Candle>,
+        dataContract: DataContract? = null
+    ): TechnicalBrainResult {
         require(closedBars.size >= 30) { "حداقل ۳۰ کندل بسته برای تحلیل تکنیکال لازم است." }
+        if (dataContract != null) {
+            val contractValid = dataContract.closedBarsCount == closedBars.size &&
+                dataContract.monotonicOk &&
+                dataContract.integrityScore.isFinite() && dataContract.integrityScore >= 0.80 &&
+                dataContract.missingBars == 0 &&
+                !dataContract.staleDataWarning &&
+                !dataContract.insufficientData &&
+                dataContract.nanOrInfCount == 0 &&
+                dataContract.negativeVolumeCount == 0 &&
+                dataContract.rejectedInvalidOhlcCount == 0 &&
+                (dataContract.interval != "1d" || dataContract.dailyBoundaryOk)
+            require(contractValid) {
+                "DataContract معتبر نیست؛ تعداد کندل، یکپارچگی، تازگی یا سلامت OHLCV با تحلیل سازگار نیست."
+            }
+        }
         require(closedBars.all {
             it.open.isFinite() && it.high.isFinite() && it.low.isFinite() && it.close.isFinite() &&
                 it.volume.isFinite() && it.open > 0.0 && it.high > 0.0 && it.low > 0.0 &&
@@ -827,6 +846,7 @@ object TechnicalBrainEngine {
             analog = analogSnap,
             ema200Valid = ema200Valid,
             indicatorValidity = linkedMapOf(
+                "DATA_CONTRACT" to if (dataContract != null) IndicatorValidityStatus.VALID else IndicatorValidityStatus.INSUFFICIENT_BARS,
                 "EMA200" to ema200Reading.status,
                 "EMA20" to StrictIndicatorMath.ema(closes, 20).status,
                 "EMA50" to StrictIndicatorMath.ema(closes, 50).status,
