@@ -459,6 +459,60 @@ object StrictIndicatorMath {
         else IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, window, bars.size)
     }
 
+    /**
+     * Exact UTC daily-session-reset VWAP series (resets cumulative PV & V at 00:00 UTC day boundaries).
+     * Returns null for any bar whose cumulative session volume is zero/missing/non-finite or on invalid OHLCV.
+     */
+    fun sessionVwapUtcSeries(bars: List<Candle>): List<Double?> {
+        val n = bars.size
+        if (n == 0) return emptyList()
+        val out = arrayOfNulls<Double>(n)
+        var currentDay = Long.MIN_VALUE
+        var pvSum = 0.0
+        var vSum = 0.0
+        var sessionBroken = false
+        for (i in 0 until n) {
+            val b = bars[i]
+            val day = Math.floorDiv(b.timeSec, 86_400L)
+            if (day != currentDay) {
+                currentDay = day
+                pvSum = 0.0
+                vSum = 0.0
+                sessionBroken = false
+            }
+            val barValid = b.open.isFinite() && b.high.isFinite() && b.low.isFinite() && b.close.isFinite() &&
+                b.open > 0.0 && b.high > 0.0 && b.low > 0.0 && b.close > 0.0 && b.high >= b.low &&
+                b.volume.isFinite() && b.volume >= 0.0
+            if (!barValid || sessionBroken) {
+                sessionBroken = true
+                out[i] = null
+                continue
+            }
+            val tp = (b.high + b.low + b.close) / 3.0
+            pvSum += tp * b.volume
+            vSum += b.volume
+            out[i] = if (vSum > 1e-12 && (pvSum / vSum).isFinite()) pvSum / vSum else null
+        }
+        return out.toList()
+    }
+
+    fun sessionVwapUtc(bars: List<Candle>): IndicatorReading<Double> {
+        if (bars.isEmpty()) {
+            return IndicatorReading(null, IndicatorValidityStatus.INSUFFICIENT_BARS, 1, 0)
+        }
+        val lastDay = Math.floorDiv(bars.last().timeSec, 86_400L)
+        val sessionBars = bars.takeLastWhile { Math.floorDiv(it.timeSec, 86_400L) == lastDay }
+        if (hasInvalidCandle(sessionBars) || hasMissingOrNegativeVolume(sessionBars)) {
+            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, 1, bars.size, "داده یا حجم نامعتبر در سشن UTC")
+        }
+        val v = sessionVwapUtcSeries(bars).lastOrNull()
+        return if (v != null && v.isFinite()) {
+            IndicatorReading(v, IndicatorValidityStatus.VALID, 1, bars.size)
+        } else {
+            IndicatorReading(null, IndicatorValidityStatus.ZERO_DENOMINATOR, 1, bars.size, "مجموع حجم سشن UTC صفر است")
+        }
+    }
+
     fun ultimateOscillator(bars: List<Candle>, p1: Int = 7, p2: Int = 14, p3: Int = 28): IndicatorReading<Double> {
         val minBars = p3 + 1
         if (bars.size < minBars) {

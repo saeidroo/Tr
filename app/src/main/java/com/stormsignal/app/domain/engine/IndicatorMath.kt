@@ -105,20 +105,21 @@ object IndicatorMath {
         val n = closes.size
         if (n == 0) return emptyList()
         if (n == 1) return listOf(50.0)
-        val gains = DoubleArray(n)
-        val losses = DoubleArray(n)
-        for (i in 1 until n) {
-            val diff = closes[i] - closes[i - 1]
-            gains[i] = if (diff > 0.0) diff else 0.0
-            losses[i] = if (diff < 0.0) -diff else 0.0
+        val gains = List(n - 1) { i ->
+            val diff = closes[i + 1] - closes[i]
+            if (diff > 0.0) diff else 0.0
         }
-        val avgG = rma(gains.toList(), period)
-        val avgL = rma(losses.toList(), period)
+        val losses = List(n - 1) { i ->
+            val diff = closes[i + 1] - closes[i]
+            if (diff < 0.0) -diff else 0.0
+        }
+        val avgG = rma(gains, period)
+        val avgL = rma(losses, period)
         return List(n) { i ->
             if (i < period) 50.0
             else {
-                val g = avgG[i]
-                val l = avgL[i]
+                val g = avgG[i - 1]
+                val l = avgL[i - 1]
                 if (l <= 1e-12 && g <= 1e-12) 50.0
                 else if (l <= 1e-12) 100.0
                 else 100.0 - (100.0 / (1.0 + g / l))
@@ -140,7 +141,10 @@ object IndicatorMath {
 
     fun atr(bars: List<Candle>, period: Int = 14): List<Double> {
         if (bars.isEmpty()) return emptyList()
-        return rma(trueRange(bars), period)
+        if (bars.size == 1) return listOf((bars[0].high - bars[0].low).coerceAtLeast(0.0))
+        val tr = trueRange(bars)
+        val seeded = rma(tr.drop(1), period)
+        return List(bars.size) { i -> if (i == 0) tr[0] else seeded[i - 1] }
     }
 
     data class AdxResult(
@@ -150,37 +154,46 @@ object IndicatorMath {
     )
 
     /**
-     * True Wilder-smoothed ADX / +DI / -DI (unified across all engines).
+     * True Wilder-smoothed ADX / +DI / -DI seeded from bar 1 diffs (matches TA-Lib / TradingView).
      */
     fun adx(bars: List<Candle>, period: Int = 14): AdxResult {
         val n = bars.size
         if (n == 0) return AdxResult(emptyList(), emptyList(), emptyList())
-        val tr = trueRange(bars)
-        val plusDm = DoubleArray(n)
-        val minusDm = DoubleArray(n)
-        for (i in 1 until n) {
-            val upMove = bars[i].high - bars[i - 1].high
-            val downMove = bars[i - 1].low - bars[i].low
-            plusDm[i] = if (upMove > downMove && upMove > 0.0) upMove else 0.0
-            minusDm[i] = if (downMove > upMove && downMove > 0.0) downMove else 0.0
+        if (n == 1) return AdxResult(listOf(0.0), listOf(0.0), listOf(0.0))
+        val tr = trueRange(bars).drop(1)
+        val plusDm = List(n - 1) { i ->
+            val upMove = bars[i + 1].high - bars[i].high
+            val downMove = bars[i].low - bars[i + 1].low
+            if (upMove > downMove && upMove > 0.0) upMove else 0.0
+        }
+        val minusDm = List(n - 1) { i ->
+            val upMove = bars[i + 1].high - bars[i].high
+            val downMove = bars[i].low - bars[i + 1].low
+            if (downMove > upMove && downMove > 0.0) downMove else 0.0
         }
         val smoothTr = rma(tr, period)
-        val smoothPlus = rma(plusDm.toList(), period)
-        val smoothMinus = rma(minusDm.toList(), period)
+        val smoothPlus = rma(plusDm, period)
+        val smoothMinus = rma(minusDm, period)
 
         val pDi = DoubleArray(n)
         val mDi = DoubleArray(n)
-        val dx = DoubleArray(n)
-        for (i in 0 until n) {
+        val dxValid = mutableListOf<Double>()
+        for (i in 0 until (n - 1)) {
             val trVal = smoothTr[i]
-            if (trVal > 1e-12) {
-                pDi[i] = 100.0 * (smoothPlus[i] / trVal)
-                mDi[i] = 100.0 * (smoothMinus[i] / trVal)
+            val p = if (trVal > 1e-12) 100.0 * (smoothPlus[i] / trVal) else 0.0
+            val m = if (trVal > 1e-12) 100.0 * (smoothMinus[i] / trVal) else 0.0
+            pDi[i + 1] = p
+            mDi[i + 1] = m
+            if (i >= period - 1) {
+                val denom = p + m
+                dxValid.add(if (denom > 1e-12) 100.0 * abs(p - m) / denom else 0.0)
             }
-            val denom = pDi[i] + mDi[i]
-            dx[i] = if (denom > 1e-12) 100.0 * abs(pDi[i] - mDi[i]) / denom else 0.0
         }
-        val adxSeries = rma(dx.toList(), period)
+        val adxValid = if (dxValid.isNotEmpty()) rma(dxValid, period) else emptyList()
+        val adxSeries = List(n) { i ->
+            val dxIdx = i - period
+            if (dxIdx in adxValid.indices) adxValid[dxIdx] else 0.0
+        }
         return AdxResult(adxSeries, pDi.toList(), mDi.toList())
     }
 
@@ -279,8 +292,8 @@ object IndicatorMath {
                 finalLower[i] = if (basicLower > finalLower[i - 1] || prevClose < finalLower[i - 1]) basicLower else finalLower[i - 1]
 
                 dir[i] = when {
-                    dir[i - 1] == 1 && bars[i].close < finalLower[i] -> -1
-                    dir[i - 1] == -1 && bars[i].close > finalUpper[i] -> 1
+                    dir[i - 1] == 1 && bars[i].close < finalLower[i - 1] -> -1
+                    dir[i - 1] == -1 && bars[i].close > finalUpper[i - 1] -> 1
                     else -> dir[i - 1]
                 }
                 stLine[i] = if (dir[i] == 1) finalLower[i] else finalUpper[i]
@@ -346,7 +359,7 @@ object IndicatorMath {
                 pvSum -= oldTp * oldV
                 vSum -= oldV
             }
-            out[i] = if (vSum > 1e-12) pvSum / vSum else bars[i].close
+            out[i] = if (vSum > 1e-12) pvSum / vSum else Double.NaN
         }
         return out.toList()
     }
@@ -366,7 +379,7 @@ object IndicatorMath {
     }
 
     fun mfi(bars: List<Candle>, period: Int = 14): Double {
-        if (bars.size < period + 2) return 50.0
+        if (bars.size < period + 1) return 50.0
         val start = bars.size - period
         var posFlow = 0.0
         var negFlow = 0.0
