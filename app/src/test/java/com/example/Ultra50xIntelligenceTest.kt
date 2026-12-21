@@ -18,6 +18,7 @@ import com.example.domain.model.PumpDumpPhase
 import com.example.domain.model.SignalDirection
 import com.example.domain.model.TechnicalDirection
 import com.example.domain.model.ValidationGateStatus
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -566,6 +567,125 @@ class Ultra50xIntelligenceTest {
         assertFalse(repDiv.dumpUpdated)
         assertEquals(1, repDiv.rejectedDataQualityCount)
         assertTrue(repDiv.pumpReasonFa.contains("تنوع نماد"))
+    }
+
+    @Test
+    fun fullMarketAutoScan_completesAllBatchesWithBoundedRetriesAndSafeCancel() = kotlinx.coroutines.runBlocking {
+        val repo = com.example.data.network.MarketDataRepository()
+        val engine = com.example.domain.engine.StormRadarEngine(repo)
+        val hist = com.example.domain.engine.HistoricalBrainEngine.defaultModelState()
+        val radar = RadarLearningEngine.defaultModelState()
+        val fullBars = makeTrendBars(220, stepPct = 0.0022)
+        val shortBars = makeTrendBars(20, stepPct = 0.002)
+
+        fun makeBatch(sym: String, tf: String, bars: List<Candle>) = com.example.domain.model.CandleBatch(
+            requestedSymbol = sym,
+            canonicalSymbol = sym,
+            interval = tf,
+            source = "TEST",
+            bars = bars,
+            closedBars = bars,
+            formingBar = null,
+            contract = com.example.domain.model.DataContract(
+                source = "TEST",
+                interval = tf,
+                rawBars = bars.size,
+                closedBarsCount = bars.size,
+                droppedFormingBar = false,
+                missingBars = 0,
+                monotonicOk = true,
+                integrityScore = 0.98,
+                fetchedAtMs = System.currentTimeMillis()
+            )
+        )
+
+        val tickers = listOf(
+            com.example.domain.model.MarketTicker("AAAUSDT", "AAA", 10.0, 4.5, 11.0, 9.5, 5_000_000.0, "TEST"),
+            com.example.domain.model.MarketTicker("BBBUSDT", "BBB", 20.0, 3.2, 21.0, 19.0, 4_000_000.0, "TEST"),
+            com.example.domain.model.MarketTicker("CCCUSDT", "CCC", 15.0, 2.1, 16.0, 14.0, 3_500_000.0, "TEST"),
+            com.example.domain.model.MarketTicker("FAILUSDT", "FAIL", 8.0, 1.5, 9.0, 7.5, 3_000_000.0, "TEST"),
+            com.example.domain.model.MarketTicker("SHORTUSDT", "SHORT", 5.0, 1.0, 6.0, 4.5, 2_500_000.0, "TEST")
+        )
+
+        val fetchAttempts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
+        val progressEvents = mutableListOf<com.example.domain.model.RadarScanProgress>()
+
+        val output = engine.runLiveScanCore(
+            radarModel = radar,
+            histModel = hist,
+            interval = "4h",
+            excludeMajors = true,
+            batchSize = 2,
+            mtfTimeframes = listOf("4h", "1d"),
+            interBatchDelayMs = 0L,
+            scanAllEligible = true,
+            maxRetriesPerSymbol = 2,
+            onProgress = { progressEvents.add(it) },
+            fetchTickers = { tickers },
+            fetchCandles = { sym, tf, _, _ ->
+                if (tf == "4h") {
+                    fetchAttempts.computeIfAbsent(sym) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
+                }
+                when (sym) {
+                    "FAILUSDT" -> throw RuntimeException("Simulated transient network failure")
+                    "SHORTUSDT" -> makeBatch(sym, tf, shortBars)
+                    else -> makeBatch(sym, tf, fullBars)
+                }
+            }
+        )
+
+        // All 3 healthy symbols completed across multiple batches (batchSize=2)
+        assertEquals(5, output.deepTargetsCount)
+        assertEquals(3, output.totalTickersScanned)
+        assertEquals(setOf("AAAUSDT", "BBBUSDT", "CCCUSDT"), output.candidates.map { it.symbol }.toSet())
+        // BTC fetched exactly once and reused
+        assertEquals(1, fetchAttempts["BTCUSDT"]?.get() ?: 0)
+        // Transiently failing symbol bounded to maxRetriesPerSymbol (2), never infinite loop
+        assertEquals(2, fetchAttempts["FAILUSDT"]?.get() ?: 0)
+        // Insufficient bars skipped on first attempt without wasting retries
+        assertEquals(1, fetchAttempts["SHORTUSDT"]?.get() ?: 0)
+        assertEquals(2, output.failedOrSkippedCount)
+        assertEquals(0, output.coverageStats.pending)
+        assertEquals(1, output.coverageStats.failed)
+        assertEquals(1, output.coverageStats.skipped)
+        // Progress sequence starts running and ends cleanly stopped at processed == total
+        assertTrue(progressEvents.size >= 4)
+        assertTrue(progressEvents.first().isRunning)
+        assertFalse(progressEvents.last().isRunning)
+        assertEquals(5, progressEvents.last().processed)
+        assertEquals(0, progressEvents.last().pending)
+
+        // Cancellation safety: cancelling mid-sweep throws CancellationException cleanly
+        val cancelCounter = java.util.concurrent.atomic.AtomicInteger(0)
+        var cancelledThrown = false
+        val job = launch {
+            try {
+                engine.runLiveScanCore(
+                    radarModel = radar,
+                    histModel = hist,
+                    interval = "4h",
+                    excludeMajors = true,
+                    batchSize = 1,
+                    mtfTimeframes = listOf("4h"),
+                    interBatchDelayMs = 200L,
+                    scanAllEligible = true,
+                    fetchTickers = { tickers },
+                    fetchCandles = { sym, tf, _, _ ->
+                        cancelCounter.incrementAndGet()
+                        kotlinx.coroutines.delay(150L)
+                        makeBatch(sym, tf, fullBars)
+                    }
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                cancelledThrown = true
+                throw e
+            }
+        }
+        kotlinx.coroutines.delay(180L)
+        job.cancel()
+        job.join()
+        assertTrue(cancelledThrown)
+        assertTrue(cancelCounter.get() < tickers.size + 1)
     }
 }
 

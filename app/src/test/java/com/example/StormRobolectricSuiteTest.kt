@@ -475,4 +475,50 @@ class StormRobolectricSuiteTest {
         composeRule.onNodeWithTag("rollback_radar_button").performClick()
         assertTrue(radarRolledBack)
     }
+
+    @Test
+    fun radarScreen_showsProgressAndStopButtonAndHidesPartialResultsWhileScanning() {
+        var cancelled = false
+        val scanningState = StormUiState(
+            isRadarScanning = true,
+            radarScanProgress = com.example.domain.model.RadarScanProgress(
+                isRunning = true,
+                totalEligible = 100,
+                processed = 42,
+                scanned = 40,
+                pending = 58,
+                failed = 1,
+                skipped = 1,
+                coveragePercent = 40.0,
+                currentBatch = 2,
+                totalBatchesEstimate = 4,
+                statusTextFa = "دستهٔ 2 از 4 (42/100)"
+            )
+        )
+
+        composeRule.setContent {
+            StormSignalTheme {
+                RadarScreen(
+                    state = scanningState,
+                    episodes = emptyList(),
+                    onRunScan = {},
+                    onCancelScan = { cancelled = true },
+                    onTrainRadarLive = {},
+                    onSelectRadarInterval = {},
+                    onToggleExcludeMajors = {},
+                    onRefreshTracking = {},
+                    onEnsureTrackingFresh = {},
+                    onClearTracking = {},
+                    onSelectSymbol = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("radar_stop_scan_button").assertIsDisplayed().performClick()
+        assertTrue(cancelled)
+        composeRule.onNodeWithTag("radar_progress_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("radar_lazy_column")
+            .performScrollToNode(hasTestTag("radar_waiting_full_scan_card"))
+        composeRule.onNodeWithTag("radar_waiting_full_scan_card").assertIsDisplayed()
+    }
 }

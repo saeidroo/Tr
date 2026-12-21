@@ -515,8 +515,8 @@ object SameEngineBacktestEngine {
 
         if (!canEnter) return null
         val ref = plan.entryMid ?: prefix.last().close
-        val sl = plan.stopLoss ?: return null
-        val tp1 = plan.tp1 ?: return null
+        val sl = plan.stopLoss
+        val tp1 = plan.tp1
         val tp2 = plan.tp2 ?: tp1
         return ReplaySignal(
             direction = if (dir == TechnicalDirection.LONG) SignalDirection.LONG else SignalDirection.SHORT,

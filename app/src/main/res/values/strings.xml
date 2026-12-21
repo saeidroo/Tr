@@ -11,6 +11,8 @@
     <string name="action_refresh">به‌روزرسانی</string>
     <string name="action_analyze">تحلیل جامع سه‌مغز</string>
     <string name="action_scan_radar">اسکن زنده رادار</string>
+    <string name="action_scan_radar_full">اسکن کامل بازار</string>
+    <string name="action_stop_scan">توقف اسکن</string>
     <string name="action_deep_audit">ممیزی عمیق Gemini</string>
     <string name="action_export_audit">خروجی JSON ممیزی</string>
     <string name="action_train_historical">آموزش مدل تاریخی (Live)</string>

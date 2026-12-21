@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +26,7 @@ import androidx.compose.material.icons.rounded.ModelTraining
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Radar
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -106,6 +108,7 @@ fun RadarScreen(
     episodes: List<RadarEpisode>,
     initialFilter: String = "ALL",
     onRunScan: () -> Unit,
+    onCancelScan: () -> Unit = {},
     onTrainRadarLive: () -> Unit,
     onSelectRadarInterval: (String) -> Unit,
     onToggleExcludeMajors: () -> Unit,
@@ -150,22 +153,143 @@ fun RadarScreen(
                 title = "رادار شکار حرکت اول (کل بازار)",
                 subtitle = if (state.excludeMajorCoins) "اسکن چرخشی کل بازار بدون کوین‌های مشهور و بزرگ" else "اسکن کل بازار شامل ارزهای شاخص و کوچک‌مارکت",
                 trailing = {
-                    Button(
-                        onClick = onRunScan,
-                        enabled = !state.isRadarScanning,
-                        modifier = Modifier.testTag("radar_scan_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
-                    ) {
-                        if (state.isRadarScanning) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color(0xFF070B14))
-                        } else {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    if (state.isRadarScanning) {
+                        OutlinedButton(
+                            onClick = onCancelScan,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("radar_stop_scan_button"),
+                            border = BorderStroke(1.dp, BearCrimson.copy(alpha = 0.85f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = BearCrimsonGlow)
+                        ) {
+                            Icon(
+                                Icons.Rounded.Stop,
+                                contentDescription = stringResource(R.string.action_stop_scan),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_stop_scan), style = MaterialTheme.typography.labelMedium)
                         }
-                        Spacer(Modifier.width(4.dp))
-                        Text(stringResource(R.string.action_scan_radar), style = MaterialTheme.typography.labelMedium)
+                    } else {
+                        Button(
+                            onClick = onRunScan,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("radar_scan_button"),
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(stringResource(R.string.action_scan_radar_full), style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             )
+        }
+
+        if (state.isRadarScanning) {
+            item {
+                val prog = state.radarScanProgress
+                val fraction = if (prog.totalEligible > 0) {
+                    (prog.processed.toFloat() / prog.totalEligible.toFloat()).coerceIn(0f, 1f)
+                } else null
+                val pctInt = if (fraction != null) (fraction * 100f).toInt() else 0
+                StormCard(
+                    borderColor = AccentCyan.copy(alpha = 0.65f),
+                    modifier = Modifier.testTag("radar_progress_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AccentCyan
+                                )
+                                Text(
+                                    text = "در حال اسکن کامل کل بازار...",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = AccentCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                text = if (fraction != null) "$pctInt%" else "...",
+                                style = MonoNumberStyle.copy(fontSize = 14.sp, fontWeight = FontWeight.Bold),
+                                color = AccentCyan
+                            )
+                        }
+                        if (fraction != null) {
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = AccentCyan,
+                                trackColor = StormSurfaceElevated
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp)),
+                                color = AccentCyan,
+                                trackColor = StormSurfaceElevated
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            MetricBadge(
+                                label = "بررسی‌شده",
+                                value = if (prog.totalEligible > 0) "${prog.processed}/${prog.totalEligible}" else "—",
+                                valueColor = AccentCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricBadge(
+                                label = "باقیمانده",
+                                value = if (prog.totalEligible > 0) "${prog.pending}" else "—",
+                                valueColor = StormTextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            MetricBadge(
+                                label = "ناموفق/ردشده",
+                                value = "${prog.failed + prog.skipped}",
+                                valueColor = if (prog.failed + prog.skipped > 0) WarnAmber else StormTextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        if (prog.statusTextFa.isNotBlank()) {
+                            Text(
+                                text = prog.statusTextFa,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = StormTextSecondary
+                            )
+                        }
+                        Text(
+                            text = "نتایج نهایی فقط پس از تکمیل ۱۰۰٪ کل اسکن نمایش داده می‌شوند.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StormTextMuted
+                        )
+                    }
+                }
+            }
         }
 
         // Live Global Market Trend Strip
@@ -201,9 +325,9 @@ fun RadarScreen(
             }
         }
 
-        // Animated Radar Scope Canvas
+        // Animated Radar Scope Canvas (keeps sweep empty during active full scan for final-only reveal)
         item {
-            StormRadarCanvas(candidates = candidates)
+            StormRadarCanvas(candidates = if (state.isRadarScanning) emptyList() else candidates)
         }
 
         // Radar AI Model V7.0 Status & On-Device Deep Trainer Card
@@ -319,9 +443,15 @@ fun RadarScreen(
                 }
 
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MetricBadge("کل بازار اسکن‌شده", "${scan?.totalTickersScanned ?: 0}", AccentCyan, Modifier.weight(1f))
-                    MetricBadge("جرقه/پامپ", "${candidates.count { it.direction == SignalDirection.LONG }}", BullEmeraldGlow, Modifier.weight(1f))
-                    MetricBadge("هشدار دامپ", "${candidates.count { it.direction == SignalDirection.SHORT }}", BearCrimsonGlow, Modifier.weight(1f))
+                    val scannedBadge = if (state.isRadarScanning) {
+                        val p = state.radarScanProgress
+                        if (p.totalEligible > 0) "${p.processed}/${p.totalEligible}" else "..."
+                    } else "${scan?.totalTickersScanned ?: 0}"
+                    val pumpBadge = if (state.isRadarScanning) "—" else "${candidates.count { it.direction == SignalDirection.LONG }}"
+                    val dumpBadge = if (state.isRadarScanning) "—" else "${candidates.count { it.direction == SignalDirection.SHORT }}"
+                    MetricBadge("کل بازار اسکن‌شده", scannedBadge, AccentCyan, Modifier.weight(1f))
+                    MetricBadge("جرقه/پامپ", pumpBadge, BullEmeraldGlow, Modifier.weight(1f))
+                    MetricBadge("هشدار دامپ", dumpBadge, BearCrimsonGlow, Modifier.weight(1f))
                 }
             }
         }
@@ -466,38 +596,60 @@ fun RadarScreen(
                     }
                 }
             }
-            "GAINERS" -> {
-                val list = scan?.topGainers.orEmpty()
+            "GAINERS", "LOSERS", "NEW" -> if (state.isRadarScanning) {
+                item {
+                    StormCard(
+                        borderColor = AccentCyan.copy(alpha = 0.35f),
+                        modifier = Modifier.testTag("radar_waiting_full_scan_card")
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Radar, contentDescription = null, tint = AccentCyan)
+                                Text(
+                                    text = "در حال اسکن کامل بازار — نتایج نهایی پس از اتمام ۱۰۰٪ نمایش داده می‌شوند.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StormTextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                val (list, accent, badge) = when (selectedFilter) {
+                    "GAINERS" -> Triple(scan?.topGainers.orEmpty(), NeonEmerald, null)
+                    "LOSERS" -> Triple(scan?.topLosers.orEmpty(), NeonMagenta, null)
+                    else -> Triple(scan?.newListings.orEmpty(), NeonPurple, "کوچک‌مارکت")
+                }
                 item {
                     NeonTickerTable(
                         tickers = list,
-                        accentColor = NeonEmerald,
+                        accentColor = accent,
+                        badgeText = badge,
                         onSelect = onSelectSymbol
                     )
                 }
             }
-            "LOSERS" -> {
-                val list = scan?.topLosers.orEmpty()
+            else -> if (state.isRadarScanning) {
                 item {
-                    NeonTickerTable(
-                        tickers = list,
-                        accentColor = NeonMagenta,
-                        onSelect = onSelectSymbol
-                    )
+                    StormCard(
+                        borderColor = AccentCyan.copy(alpha = 0.35f),
+                        modifier = Modifier.testTag("radar_waiting_full_scan_card")
+                    ) {
+                        Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Rounded.Radar, contentDescription = null, tint = AccentCyan)
+                                Text(
+                                    text = "در حال جمع‌آوری و ارزیابی تمام ارزهای واجد شرایط — لیست نهایی فقط پس از پایان ۱۰۰٪ نمایش داده می‌شود.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StormTextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
                 }
-            }
-            "NEW" -> {
-                val list = scan?.newListings.orEmpty()
-                item {
-                    NeonTickerTable(
-                        tickers = list,
-                        accentColor = NeonPurple,
-                        badgeText = "کوچک‌مارکت",
-                        onSelect = onSelectSymbol
-                    )
-                }
-            }
-            else -> {
+            } else {
                 val baseFiltered = when (selectedFilter) {
                     "APPROVED" -> candidates.filter {
                         it.direction != SignalDirection.NEUTRAL &&
@@ -545,13 +697,13 @@ fun RadarScreen(
                         }
                     }
                 }
-                if (filtered.isEmpty() && !state.isRadarScanning) {
+                if (filtered.isEmpty()) {
                     item {
                         StormCard {
                             Box(modifier = Modifier.fillMaxWidth().padding(20.dp), contentAlignment = Alignment.Center) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Icon(Icons.Rounded.Radar, contentDescription = null, tint = StormTextMuted)
-                                    Text("موردی در این دسته یافت نشد. دکمه اسکن زنده رادار را لمس کنید.", style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
+                                    Text("موردی در این دسته یافت نشد. دکمه اسکن کامل بازار را لمس کنید.", style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
                                 }
                             }
                         }

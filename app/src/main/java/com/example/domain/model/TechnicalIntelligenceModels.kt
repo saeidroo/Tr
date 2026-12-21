@@ -278,6 +278,20 @@ data class RadarCoverageStats(
     val activeBatchSize: Int = 0
 )
 
+data class RadarScanProgress(
+    val isRunning: Boolean = false,
+    val totalEligible: Int = 0,
+    val processed: Int = 0,
+    val scanned: Int = 0,
+    val pending: Int = 0,
+    val failed: Int = 0,
+    val skipped: Int = 0,
+    val coveragePercent: Double = 0.0,
+    val currentBatch: Int = 0,
+    val totalBatchesEstimate: Int = 0,
+    val statusTextFa: String = ""
+)
+
 enum class ValidationGateStatus(val labelFa: String) {
     VALIDATED("معتبر خارج از نمونه (VALIDATED)"),
     INSUFFICIENT_VALIDATION("اعتبارسنجی ناکافی (INSUFFICIENT_VALIDATION)")

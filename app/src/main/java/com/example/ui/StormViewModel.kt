@@ -93,7 +93,8 @@ data class StormUiState(
     val statusBannerFa: String? = null,
     val technicalReport: com.example.domain.model.TechnicalBrainReport? = null,
     val fullBacktestReport: com.example.domain.model.FullBacktestReport? = null,
-    val radarCoverage: com.example.domain.model.RadarCoverageStats = com.example.domain.model.RadarCoverageStats()
+    val radarCoverage: com.example.domain.model.RadarCoverageStats = com.example.domain.model.RadarCoverageStats(),
+    val radarScanProgress: com.example.domain.model.RadarScanProgress = com.example.domain.model.RadarScanProgress()
 )
 
 class StormViewModel(application: Application) : AndroidViewModel(application) {
@@ -128,6 +129,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     private var auditJob: Job? = null
     private var analyzeJob: Job? = null
     private var radarJob: Job? = null
+    private val activeRadarScanToken = AtomicInteger(0)
     private var searchJob: Job? = null
     private val trainingMutex = Mutex()
 
@@ -153,7 +155,6 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshGlance()
             analyzeSymbol("BTCUSDT", "1h", "AUTO", forceRefresh = false)
-            runRadarScan()
         }
         viewModelScope.launch(Dispatchers.IO) {
             val cat = runCatching { marketRepo.preloadMarketCatalog() }.getOrDefault(emptyList())
@@ -388,10 +389,9 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     radarModel = restored,
                     canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != restored.metrics.trainedAtMs },
-                    statusBannerFa = "مدل رادار به نسخه قهرمان قبلی (${restored.version}) بازگردانده شد."
+                    statusBannerFa = "مدل رادار به نسخه قهرمان قبلی (${restored.version}) بازگردانده شد. برای اسکن جدید روی «اسکن کامل بازار» بزنید."
                 )
             }
-            runRadarScan()
         }
     }
 
@@ -400,14 +400,45 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleExcludeMajorCoins() {
-        _uiState.update { it.copy(excludeMajorCoins = !it.excludeMajorCoins) }
-        runRadarScan()
+        radarJob?.cancel()
+        radarJob = null
+        val next = !_uiState.value.excludeMajorCoins
+        _uiState.update {
+            it.copy(
+                excludeMajorCoins = next,
+                isRadarScanning = false,
+                radarScan = null,
+                radarScanProgress = com.example.domain.model.RadarScanProgress(),
+                radarCoverage = com.example.domain.model.RadarCoverageStats(),
+                statusBannerFa = if (next) {
+                    "فیلتر حذف ارزهای بزرگ فعال شد. برای شروع اسکن جدید روی «اسکن کامل بازار» بزنید."
+                } else {
+                    "نمایش همه ارزها فعال شد. برای شروع اسکن جدید روی «اسکن کامل بازار» بزنید."
+                }
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.clearRadarQueue() }
+        }
     }
 
     fun setRadarInterval(tf: String) {
-        if (_uiState.value.radarInterval == tf && _uiState.value.radarScan != null) return
-        _uiState.update { it.copy(radarInterval = tf) }
-        runRadarScan()
+        if (_uiState.value.radarInterval == tf) return
+        radarJob?.cancel()
+        radarJob = null
+        _uiState.update {
+            it.copy(
+                radarInterval = tf,
+                isRadarScanning = false,
+                radarScan = null,
+                radarScanProgress = com.example.domain.model.RadarScanProgress(),
+                radarCoverage = com.example.domain.model.RadarCoverageStats(),
+                statusBannerFa = "تایم‌فریم اسکن به $tf تغییر کرد. برای شروع اسکن جدید روی «اسکن کامل بازار» بزنید."
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.clearRadarQueue() }
+        }
     }
 
     fun ensureTrackingFresh() {
@@ -759,10 +790,56 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun cancelRadarScan() {
+        val activeJob = radarJob ?: return
+        activeRadarScanToken.incrementAndGet()
+        radarJob = null
+        activeJob.cancel()
+        _uiState.update {
+            it.copy(
+                isRadarScanning = false,
+                radarScanProgress = com.example.domain.model.RadarScanProgress(
+                    isRunning = false,
+                    statusTextFa = "اسکن توسط کاربر متوقف شد."
+                ),
+                statusBannerFa = "اسکن کامل بازار متوقف شد؛ پیشرفت صف ذخیره شده است."
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { dao.getRadarScanState() }.getOrNull()?.let { st ->
+                _uiState.update {
+                    it.copy(
+                        radarCoverage = com.example.domain.model.RadarCoverageStats(
+                            totalEligible = st.totalEligible,
+                            scanned = st.scanned,
+                            pending = st.pending,
+                            failed = st.failed,
+                            skipped = st.skipped,
+                            coveragePercent = st.coveragePercent,
+                            lastCursor = st.lastCursor,
+                            lastScanTimeMs = st.lastScanTimeMs,
+                            activeBatchSize = st.activeBatchSize
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun runRadarScan() {
         radarJob?.cancel()
+        val scanToken = activeRadarScanToken.incrementAndGet()
         radarJob = viewModelScope.launch {
-            _uiState.update { it.copy(isRadarScanning = true, radarError = null) }
+            _uiState.update {
+                it.copy(
+                    isRadarScanning = true,
+                    radarError = null,
+                    radarScanProgress = com.example.domain.model.RadarScanProgress(
+                        isRunning = true,
+                        statusTextFa = "در حال دریافت لیست کل ارزهای واجد شرایط..."
+                    )
+                )
+            }
             try {
                 val excludeMajors = _uiState.value.excludeMajorCoins
                 val scanTf = _uiState.value.radarInterval
@@ -772,10 +849,18 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         histModel = _uiState.value.historicalModel,
                         interval = scanTf,
                         excludeMajors = excludeMajors,
-                        stormDao = dao
+                        stormDao = dao,
+                        scanAllEligible = true,
+                        maxRetriesPerSymbol = 2,
+                        onProgress = { prog ->
+                            if (activeRadarScanToken.get() == scanToken) {
+                                _uiState.update { it.copy(radarScanProgress = prog) }
+                            }
+                        }
                     )
                 }
-                // Log actionable direction-keyed episodes without clobbering already-open or resolved episodes today
+                if (activeRadarScanToken.get() != scanToken) return@launch
+                // Log actionable direction-keyed episodes only once after the full sweep finishes
                 withContext(Dispatchers.IO) {
                     val nowMs = System.currentTimeMillis()
                     val dayKey = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
@@ -818,27 +903,45 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     if (newEpisodes.isNotEmpty()) {
                         dao.insertRadarEpisodesIfAbsent(newEpisodes)
                     }
-                    // Immediately update live prices & resolve any open tracked coins
                     refreshTrackedCoinsInternal(showBanner = false)
                 }
-                _uiState.update {
-                    it.copy(
-                        radarScan = output,
-                        radarCoverage = output.coverageStats,
-                        marketTrend = output.marketTrend ?: it.marketTrend,
-                        isRadarScanning = false,
-                        exchangeHealth = marketRepo.getExchangeHealthList()
-                    )
+                if (activeRadarScanToken.get() == scanToken) {
+                    radarJob = null
+                    _uiState.update {
+                        it.copy(
+                            radarScan = output,
+                            radarCoverage = output.coverageStats,
+                            marketTrend = output.marketTrend ?: it.marketTrend,
+                            isRadarScanning = false,
+                            radarScanProgress = com.example.domain.model.RadarScanProgress(
+                                isRunning = false,
+                                totalEligible = output.deepTargetsCount,
+                                processed = output.deepTargetsCount,
+                                scanned = output.totalTickersScanned,
+                                pending = 0,
+                                failed = output.coverageStats.failed,
+                                skipped = output.coverageStats.skipped,
+                                coveragePercent = output.coverageStats.coveragePercent,
+                                statusTextFa = "اسکن کامل بازار پایان یافت: ${output.totalTickersScanned} موفق، ${output.failedOrSkippedCount} ناموفق/ردشده."
+                            ),
+                            statusBannerFa = "اسکن کامل بازار پایان یافت: ${output.totalTickersScanned} ارز بررسی شد، ${output.failedOrSkippedCount} ناموفق/ردشده.",
+                            exchangeHealth = marketRepo.getExchangeHealthList()
+                        )
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Radar scan failed", e)
-                _uiState.update {
-                    it.copy(
-                        isRadarScanning = false,
-                        radarError = e.localizedMessage ?: "خطا در اسکن زنده رادار"
-                    )
+                if (activeRadarScanToken.get() == scanToken) {
+                    radarJob = null
+                    _uiState.update {
+                        it.copy(
+                            isRadarScanning = false,
+                            radarScanProgress = com.example.domain.model.RadarScanProgress(isRunning = false),
+                            radarError = e.localizedMessage ?: "خطا در اسکن زنده رادار"
+                        )
+                    }
                 }
             }
         }
@@ -1183,10 +1286,9 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         it.copy(
                             radarModel = trained,
                             canRollbackRadar = true,
-                            statusBannerFa = "رادار V7.1 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (Brier=${"%.3f".format(trained.metrics.brierScore)} | پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}%)"
+                            statusBannerFa = "رادار V7.1 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (Brier=${"%.3f".format(trained.metrics.brierScore)} | پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}%). برای اسکن با مدل جدید روی «اسکن کامل بازار» بزنید."
                         )
                     }
-                    runRadarScan()
                 } else {
                     _uiState.update {
                         it.copy(statusBannerFa = "مدل جدید رادار آستانه ارتقای Champion را رد نکرد؛ مدل قبلی حفظ شد.")

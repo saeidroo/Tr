@@ -261,6 +261,7 @@ private fun StormSignalApp(
                             episodes = episodes,
                             initialFilter = radarInitialFilter,
                             onRunScan = { viewModel.runRadarScan() },
+                            onCancelScan = { viewModel.cancelRadarScan() },
                             onTrainRadarLive = { viewModel.trainRadarModelLive() },
                             onSelectRadarInterval = { viewModel.setRadarInterval(it) },
                             onToggleExcludeMajors = { viewModel.toggleExcludeMajorCoins() },
