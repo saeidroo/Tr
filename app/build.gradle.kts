@@ -10,7 +10,7 @@ plugins {
 }
 
 android {
-    namespace = "com.example"
+    namespace = "com.stormsignal.app"
 
     compileSdk {
         version = release(36) {
@@ -48,7 +48,7 @@ android {
     buildTypes {
         release {
             isCrunchPngs = false
-            isMinifyEnabled = false
+            isMinifyEnabled = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -77,6 +77,13 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                listOf("runLiveBenchmarks", "datasetManifest").forEach { key ->
+                    providers.systemProperty(key).orNull?.let { value ->
+                        it.systemProperty(key, value)
+                    }
+                }
+            }
         }
     }
 
@@ -165,8 +172,7 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     implementation(libs.androidx.room.runtime)
     implementation(libs.firebase.ai)
-    implementation(libs.firebase.appcheck.recaptcha)
-    implementation(libs.firebase.appcheck.debug)
+    implementation(libs.firebase.appcheck.playintegrity)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.okhttp)
@@ -186,6 +192,7 @@ dependencies {
 
     debugImplementation(libs.androidx.compose.ui.test.manifest)
     debugImplementation(libs.androidx.compose.ui.tooling)
+    debugImplementation(libs.firebase.appcheck.debug)
 
     "ksp"(libs.androidx.room.compiler)
 }

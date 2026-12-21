@@ -1,0 +1,544 @@
+package com.stormsignal.app.data.local
+
+import com.stormsignal.app.domain.engine.HistoricalBrainEngine
+import com.stormsignal.app.domain.engine.RadarLearningEngine
+import com.stormsignal.app.domain.model.CalibrationConfig
+import com.stormsignal.app.domain.model.Candle
+import com.stormsignal.app.domain.model.HistoricalMetrics
+import com.stormsignal.app.domain.model.HistoricalModelState
+import com.stormsignal.app.domain.model.HistoricalRegimeStat
+import com.stormsignal.app.domain.model.LogisticWeights
+import com.stormsignal.app.domain.model.RadarFeatureLift
+import com.stormsignal.app.domain.model.RadarMetrics
+import com.stormsignal.app.domain.model.RadarModelState
+import com.stormsignal.app.domain.model.UnifiedAnalysisResult
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+
+/**
+ * Clean JSON serialization + SHA-256 integrity verification for Room model blobs,
+ * decision snapshots, Audit Bundle export, and CSV/JSON historical OHLCV dataset import.
+ */
+object ModelJsonSerializer {
+
+    const val SCHEMA_VERSION = 2
+
+    data class DecodeOutcome<T>(
+        val value: T,
+        val isValid: Boolean,
+        val errorReason: String = ""
+    )
+
+    fun sha256Hex(payload: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(payload.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyChecksum(payload: String, expectedSha256: String): Boolean {
+        if (expectedSha256.isBlank()) return true // legacy v2 row before checksum column existed
+        return sha256Hex(payload).equals(expectedSha256.trim(), ignoreCase = true)
+    }
+
+    private fun putNullableDouble(obj: JSONObject, key: String, value: Double): JSONObject =
+        if (value.isFinite()) obj.put(key, value) else obj.put(key, JSONObject.NULL)
+
+    private fun optNullableDouble(obj: JSONObject, key: String, fallback: Double = Double.NaN): Double {
+        if (!obj.has(key) || obj.isNull(key)) return fallback
+        val v = obj.optDouble(key, fallback)
+        return if (v.isFinite()) v else fallback
+    }
+
+    fun encodeHistorical(m: HistoricalModelState): String {
+        val root = JSONObject()
+        root.put("schemaVersion", SCHEMA_VERSION)
+        root.put("version", m.version)
+        root.put("timeframe", m.timeframe)
+        root.put("longWeights", encodeLogistic(m.longWeights))
+        root.put("shortWeights", encodeLogistic(m.shortWeights))
+        root.put("featureMeans", encodeDoubleList(m.featureMeans))
+        root.put("featureStds", encodeDoubleList(m.featureStds))
+        root.put("isChampion", m.isChampion)
+        val calObj = JSONObject()
+        putNullableDouble(calObj, "plattScale", m.calibration.plattScale)
+        putNullableDouble(calObj, "plattBias", m.calibration.plattBias)
+        putNullableDouble(calObj, "validationBrier", m.calibration.validationBrier)
+        putNullableDouble(calObj, "validationEce", m.calibration.validationEce)
+        calObj.put("calibrationSamples", m.calibration.calibrationSamples)
+        root.put("calibration", calObj)
+        val regArr = JSONArray()
+        m.regimes.values.filter { it.sampleCount > 0 }.forEach { r ->
+            val obj = JSONObject()
+                .put("k", r.regimeKey)
+                .put("n", r.sampleCount)
+            putNullableDouble(obj, "l", r.longHitRate)
+            putNullableDouble(obj, "s", r.shortHitRate)
+            putNullableDouble(obj, "a", r.avgForwardReturnPct)
+            regArr.put(obj)
+        }
+        root.put("regimes", regArr)
+        val metObj = JSONObject()
+            .put("totalSamples", m.metrics.totalSamples)
+            .put("symbolsTrained", m.metrics.symbolsTrained)
+            .put("classBalanced", m.metrics.classBalanced)
+            .put("trainedAtMs", m.metrics.trainedAtMs)
+            .put("dataSourceLabel", m.metrics.dataSourceLabel)
+            .put("oosTradeCount", m.metrics.oosTradeCount)
+            .put("trainSamples", m.metrics.trainSamples)
+            .put("validationSamples", m.metrics.validationSamples)
+            .put("testSamples", m.metrics.testSamples)
+            .put("isCalibrated", m.metrics.isCalibrated)
+            .put("championPromoted", m.metrics.championPromoted)
+            .put("evaluationSummaryFa", m.metrics.evaluationSummaryFa)
+            .put("validationStatus", m.metrics.validationStatus)
+            .put("datasetProvenance", m.metrics.datasetProvenance)
+            .put("purgedSplitVerified", m.metrics.purgedSplitVerified)
+            .put("oosLongTradeCount", m.metrics.oosLongTradeCount)
+            .put("oosShortTradeCount", m.metrics.oosShortTradeCount)
+        putNullableDouble(metObj, "oosLongPrecision", m.metrics.oosLongPrecision)
+        putNullableDouble(metObj, "oosShortPrecision", m.metrics.oosShortPrecision)
+        putNullableDouble(metObj, "oosLongProfitFactor", m.metrics.oosLongProfitFactor)
+        putNullableDouble(metObj, "oosShortProfitFactor", m.metrics.oosShortProfitFactor)
+        putNullableDouble(metObj, "oosBalancedAccuracy", m.metrics.oosBalancedAccuracy)
+        putNullableDouble(metObj, "oosLongRecall", m.metrics.oosLongRecall)
+        putNullableDouble(metObj, "oosShortRecall", m.metrics.oosShortRecall)
+        putNullableDouble(metObj, "brierScore", m.metrics.brierScore)
+        putNullableDouble(metObj, "logLoss", m.metrics.logLoss)
+        putNullableDouble(metObj, "calibrationErrorEce", m.metrics.calibrationErrorEce)
+        putNullableDouble(metObj, "oosNetExpectancyPct", m.metrics.oosNetExpectancyPct)
+        putNullableDouble(metObj, "oosMaxDrawdownPct", m.metrics.oosMaxDrawdownPct)
+        putNullableDouble(metObj, "winRateCiLowerPct", m.metrics.winRateCiLowerPct)
+        putNullableDouble(metObj, "winRateCiUpperPct", m.metrics.winRateCiUpperPct)
+        root.put("metrics", metObj)
+        return root.toString()
+    }
+
+    fun decodeHistoricalChecked(
+        json: String,
+        expectedSha256: String = ""
+    ): DecodeOutcome<HistoricalModelState> {
+        if (!verifyChecksum(json, expectedSha256)) {
+            return DecodeOutcome(
+                value = HistoricalBrainEngine.defaultModelState(),
+                isValid = false,
+                errorReason = "Checksum mismatch on persisted historical model"
+            )
+        }
+        return runCatching {
+            val root = JSONObject(json)
+            val lw = decodeLogistic(root.getJSONObject("longWeights"))
+            val sw = decodeLogistic(root.getJSONObject("shortWeights"))
+            require(lw.weights.size == 12 && sw.weights.size == 12) {
+                "Invalid historical weight vector dimension"
+            }
+            require(lw.weights.all { it.isFinite() } && sw.weights.all { it.isFinite() }) {
+                "Non-finite weights detected"
+            }
+            val regMap = LinkedHashMap<String, HistoricalRegimeStat>()
+            val regArr = root.getJSONArray("regimes")
+            for (i in 0 until regArr.length()) {
+                val o = regArr.getJSONObject(i)
+                val cnt = o.optInt("n", 0)
+                if (cnt > 0) {
+                    val k = o.getString("k")
+                    regMap[k] = HistoricalRegimeStat(
+                        regimeKey = k,
+                        sampleCount = cnt,
+                        longHitRate = optNullableDouble(o, "l"),
+                        shortHitRate = optNullableDouble(o, "s"),
+                        avgForwardReturnPct = optNullableDouble(o, "a")
+                    )
+                }
+            }
+            val met = root.getJSONObject("metrics")
+            val calObj = root.optJSONObject("calibration")
+            val calCfg = if (calObj != null) {
+                CalibrationConfig(
+                    plattScale = optNullableDouble(calObj, "plattScale", 1.0),
+                    plattBias = optNullableDouble(calObj, "plattBias", 0.0),
+                    validationBrier = optNullableDouble(calObj, "validationBrier", Double.NaN),
+                    validationEce = optNullableDouble(calObj, "validationEce", Double.NaN),
+                    calibrationSamples = calObj.optInt("calibrationSamples", 0)
+                )
+            } else CalibrationConfig()
+
+            val state = HistoricalModelState(
+                version = root.getString("version"),
+                longWeights = lw,
+                shortWeights = sw,
+                regimes = regMap,
+                metrics = HistoricalMetrics(
+                    totalSamples = met.getInt("totalSamples"),
+                    symbolsTrained = met.getInt("symbolsTrained"),
+                    oosLongPrecision = optNullableDouble(met, "oosLongPrecision"),
+                    oosShortPrecision = optNullableDouble(met, "oosShortPrecision"),
+                    oosLongProfitFactor = optNullableDouble(met, "oosLongProfitFactor"),
+                    oosShortProfitFactor = optNullableDouble(met, "oosShortProfitFactor"),
+                    oosBalancedAccuracy = optNullableDouble(met, "oosBalancedAccuracy"),
+                    classBalanced = met.optBoolean("classBalanced", true),
+                    trainedAtMs = met.getLong("trainedAtMs"),
+                    dataSourceLabel = met.optString("dataSourceLabel", "Local Room Model"),
+                    oosLongRecall = optNullableDouble(met, "oosLongRecall"),
+                    oosShortRecall = optNullableDouble(met, "oosShortRecall"),
+                    brierScore = optNullableDouble(met, "brierScore"),
+                    logLoss = optNullableDouble(met, "logLoss"),
+                    calibrationErrorEce = optNullableDouble(met, "calibrationErrorEce"),
+                    oosNetExpectancyPct = optNullableDouble(met, "oosNetExpectancyPct"),
+                    oosMaxDrawdownPct = optNullableDouble(met, "oosMaxDrawdownPct"),
+                    oosTradeCount = met.optInt("oosTradeCount", 0),
+                    winRateCiLowerPct = optNullableDouble(met, "winRateCiLowerPct"),
+                    winRateCiUpperPct = optNullableDouble(met, "winRateCiUpperPct"),
+                    trainSamples = met.optInt("trainSamples", 0),
+                    validationSamples = met.optInt("validationSamples", 0),
+                    testSamples = met.optInt("testSamples", 0),
+                    isCalibrated = met.optBoolean("isCalibrated", false),
+                    championPromoted = met.optBoolean("championPromoted", false),
+                    evaluationSummaryFa = met.optString("evaluationSummaryFa", ""),
+                    validationStatus = met.optString("validationStatus", "UNVALIDATED_BASELINE"),
+                    datasetProvenance = met.optString("datasetProvenance", "UNVERIFIED_NONE"),
+                    purgedSplitVerified = met.optBoolean("purgedSplitVerified", false),
+                    oosLongTradeCount = met.optInt("oosLongTradeCount", 0),
+                    oosShortTradeCount = met.optInt("oosShortTradeCount", 0)
+                ),
+                featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
+                featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
+                calibration = calCfg,
+                isChampion = root.optBoolean("isChampion", false),
+                timeframe = root.optString("timeframe", "")
+            )
+            DecodeOutcome(state, isValid = true)
+        }.getOrElse { err ->
+            DecodeOutcome(
+                value = HistoricalBrainEngine.defaultModelState(),
+                isValid = false,
+                errorReason = err.message ?: "Malformed historical model JSON"
+            )
+        }
+    }
+
+    fun decodeHistorical(json: String): HistoricalModelState =
+        decodeHistoricalChecked(json).value
+
+    fun encodeRadar(m: RadarModelState): String {
+        val root = JSONObject()
+        root.put("schemaVersion", SCHEMA_VERSION)
+        root.put("version", m.version)
+        root.put("pumpWeights", encodeLogistic(m.pumpWeights))
+        root.put("dumpWeights", encodeLogistic(m.dumpWeights))
+        root.put("featureMeans", encodeDoubleList(m.featureMeans))
+        root.put("featureStds", encodeDoubleList(m.featureStds))
+        root.put("isChampion", m.isChampion)
+        val liftArr = JSONArray()
+        m.featureLifts.forEach { l ->
+            val obj = JSONObject()
+                .put("i", l.index)
+                .put("n", l.nameFa)
+            putNullableDouble(obj, "pw", l.pumpWeight)
+            putNullableDouble(obj, "dw", l.dumpWeight)
+            putNullableDouble(obj, "l", l.liftPct)
+            liftArr.put(obj)
+        }
+        root.put("lifts", liftArr)
+        val reasonsArr = JSONArray()
+        m.metrics.rejectionReasonsFa.forEach { reasonsArr.put(it) }
+        val metricsObj = JSONObject()
+            .put("totalSamples", m.metrics.totalSamples)
+            .put("symbolsTrained", m.metrics.symbolsTrained)
+            .put("pumpThreshold", m.metrics.pumpThreshold)
+            .put("dumpThreshold", m.metrics.dumpThreshold)
+            .put("atrNormalized", m.metrics.atrNormalized)
+            .put("trainedAtMs", m.metrics.trainedAtMs)
+            .put("validationSamples", m.metrics.validationSamples)
+            .put("testSamples", m.metrics.testSamples)
+            .put("isCalibrated", m.metrics.isCalibrated)
+            .put("championPromoted", m.metrics.championPromoted)
+            .put("validationStatus", m.metrics.validationStatus)
+            .put("datasetProvenance", m.metrics.datasetProvenance)
+            .put("purgedSplitVerified", m.metrics.purgedSplitVerified)
+            .put("oosPumpTradeCount", m.metrics.oosPumpTradeCount)
+            .put("oosDumpTradeCount", m.metrics.oosDumpTradeCount)
+            .put("rejectionReasonsFa", reasonsArr)
+            .put("lastSelfLearnStatusFa", m.metrics.lastSelfLearnStatusFa)
+            .put("lastSelfLearnRejectedCount", m.metrics.lastSelfLearnRejectedCount)
+        putNullableDouble(metricsObj, "oosPumpPrecision", m.metrics.oosPumpPrecision)
+        putNullableDouble(metricsObj, "oosDumpPrecision", m.metrics.oosDumpPrecision)
+        putNullableDouble(metricsObj, "oosPumpProfitFactor", m.metrics.oosPumpProfitFactor)
+        putNullableDouble(metricsObj, "oosDumpProfitFactor", m.metrics.oosDumpProfitFactor)
+        putNullableDouble(metricsObj, "brierScore", m.metrics.brierScore)
+        putNullableDouble(metricsObj, "logLoss", m.metrics.logLoss)
+        putNullableDouble(metricsObj, "calibrationErrorEce", m.metrics.calibrationErrorEce)
+        root.put("metrics", metricsObj)
+        return root.toString()
+    }
+
+    fun decodeRadarChecked(
+        json: String,
+        expectedSha256: String = ""
+    ): DecodeOutcome<RadarModelState> {
+        if (!verifyChecksum(json, expectedSha256)) {
+            return DecodeOutcome(
+                value = RadarLearningEngine.defaultModelState(),
+                isValid = false,
+                errorReason = "Checksum mismatch on persisted radar model"
+            )
+        }
+        return runCatching {
+            val root = JSONObject(json)
+            val pw = decodeLogistic(root.getJSONObject("pumpWeights"))
+            val dw = decodeLogistic(root.getJSONObject("dumpWeights"))
+            require(pw.weights.size == 10 && dw.weights.size == 10) {
+                "Invalid radar weight vector dimension"
+            }
+            require(pw.weights.all { it.isFinite() } && dw.weights.all { it.isFinite() }) {
+                "Non-finite radar weights"
+            }
+            val lifts = mutableListOf<RadarFeatureLift>()
+            val lArr = root.getJSONArray("lifts")
+            for (i in 0 until lArr.length()) {
+                val o = lArr.getJSONObject(i)
+                lifts.add(
+                    RadarFeatureLift(
+                        index = o.getInt("i"),
+                        nameFa = o.getString("n"),
+                        pumpWeight = optNullableDouble(o, "pw", 0.0),
+                        dumpWeight = optNullableDouble(o, "dw", 0.0),
+                        liftPct = optNullableDouble(o, "l", Double.NaN)
+                    )
+                )
+            }
+            val met = root.getJSONObject("metrics")
+            val reasons = mutableListOf<String>()
+            met.optJSONArray("rejectionReasonsFa")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i)
+                    if (s.isNotBlank()) reasons.add(s)
+                }
+            }
+            val hasExplicitValidation = met.has("validationStatus")
+            val validationStatus = if (hasExplicitValidation) {
+                met.optString("validationStatus", "UNVALIDATED_BASELINE")
+            } else {
+                "UNVALIDATED_BASELINE"
+            }
+            val state = RadarModelState(
+                version = root.getString("version"),
+                pumpWeights = pw,
+                dumpWeights = dw,
+                featureLifts = lifts,
+                metrics = RadarMetrics(
+                    totalSamples = met.getInt("totalSamples"),
+                    symbolsTrained = met.getInt("symbolsTrained"),
+                    oosPumpPrecision = optNullableDouble(met, "oosPumpPrecision"),
+                    oosDumpPrecision = optNullableDouble(met, "oosDumpPrecision"),
+                    oosPumpProfitFactor = optNullableDouble(met, "oosPumpProfitFactor"),
+                    oosDumpProfitFactor = optNullableDouble(met, "oosDumpProfitFactor"),
+                    pumpThreshold = met.getDouble("pumpThreshold"),
+                    dumpThreshold = met.getDouble("dumpThreshold"),
+                    atrNormalized = met.optBoolean("atrNormalized", true),
+                    trainedAtMs = met.getLong("trainedAtMs"),
+                    brierScore = optNullableDouble(met, "brierScore"),
+                    logLoss = optNullableDouble(met, "logLoss"),
+                    calibrationErrorEce = optNullableDouble(met, "calibrationErrorEce"),
+                    validationSamples = met.optInt("validationSamples", 0),
+                    testSamples = met.optInt("testSamples", 0),
+                    isCalibrated = if (hasExplicitValidation) met.optBoolean("isCalibrated", false) else false,
+                    championPromoted = if (hasExplicitValidation) met.optBoolean("championPromoted", false) else false,
+                    validationStatus = validationStatus,
+                    datasetProvenance = met.optString("datasetProvenance", "UNVERIFIED_NONE"),
+                    purgedSplitVerified = met.optBoolean("purgedSplitVerified", false),
+                    oosPumpTradeCount = met.optInt("oosPumpTradeCount", 0),
+                    oosDumpTradeCount = met.optInt("oosDumpTradeCount", 0),
+                    rejectionReasonsFa = reasons,
+                    lastSelfLearnStatusFa = met.optString("lastSelfLearnStatusFa", ""),
+                    lastSelfLearnRejectedCount = met.optInt("lastSelfLearnRejectedCount", 0)
+                ),
+                featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
+                featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
+                isChampion = if (hasExplicitValidation) root.optBoolean("isChampion", false) else false
+            )
+            DecodeOutcome(state, isValid = true)
+        }.getOrElse { err ->
+            DecodeOutcome(
+                value = RadarLearningEngine.defaultModelState(),
+                isValid = false,
+                errorReason = err.message ?: "Malformed radar model JSON"
+            )
+        }
+    }
+
+    fun decodeRadar(json: String): RadarModelState =
+        decodeRadarChecked(json).value
+
+    private fun encodeDoubleList(values: List<Double>): JSONArray {
+        val arr = JSONArray()
+        values.forEach { if (it.isFinite()) arr.put(it) else arr.put(0.0) }
+        return arr
+    }
+
+    private fun decodeDoubleList(arr: JSONArray?): List<Double> {
+        if (arr == null) return emptyList()
+        return List(arr.length()) { arr.optDouble(it, 0.0) }
+    }
+
+    private fun encodeLogistic(lw: LogisticWeights): JSONObject {
+        val arr = JSONArray()
+        lw.weights.forEach { arr.put(it) }
+        return JSONObject().put("bias", lw.bias).put("weights", arr)
+    }
+
+    private fun decodeLogistic(o: JSONObject): LogisticWeights {
+        val arr = o.getJSONArray("weights")
+        val w = List(arr.length()) { arr.getDouble(it) }
+        return LogisticWeights(o.getDouble("bias"), w)
+    }
+
+    /**
+     * Parses CSV or JSON historical OHLCV files imported by the user via Android OpenDocument.
+     */
+    fun parseImportedCandles(rawText: String): List<Candle> {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("[") || trimmed.startsWith("{")) {
+            return parseJsonCandles(trimmed)
+        }
+        return parseCsvCandles(trimmed)
+    }
+
+    private fun parseJsonCandles(text: String): List<Candle> {
+        val arr = if (text.startsWith("[")) JSONArray(text)
+        else {
+            val obj = JSONObject(text)
+            obj.optJSONArray("bars") ?: obj.optJSONArray("candles") ?: obj.optJSONArray("data") ?: return emptyList()
+        }
+        val out = mutableListOf<Candle>()
+        for (i in 0 until arr.length()) {
+            val item = arr.get(i)
+            when (item) {
+                is JSONArray -> if (item.length() >= 6) {
+                    val t = item.getLong(0).let { if (it > 10_000_000_000L) it / 1000L else it }
+                    val o = item.getDouble(1); val h = item.getDouble(2)
+                    val l = item.getDouble(3); val c = item.getDouble(4)
+                    val v = item.getDouble(5)
+                    if (t > 0L && o.isFinite() && h.isFinite() && l.isFinite() && c.isFinite() && v.isFinite() && c > 0.0 && h >= l && v >= 0.0) {
+                        out.add(Candle(t, o, h, l, c, v))
+                    }
+                }
+                is JSONObject -> {
+                    val tRaw = item.optLong("time", item.optLong("timestamp", item.optLong("t", 0L)))
+                    val t = if (tRaw > 10_000_000_000L) tRaw / 1000L else tRaw
+                    val o = item.optDouble("open", item.optDouble("o", 0.0))
+                    val h = item.optDouble("high", item.optDouble("h", 0.0))
+                    val l = item.optDouble("low", item.optDouble("l", 0.0))
+                    val c = item.optDouble("close", item.optDouble("c", 0.0))
+                    val v = item.optDouble("volume", item.optDouble("v", 0.0))
+                    if (t > 0L && o.isFinite() && h.isFinite() && l.isFinite() && c.isFinite() && v.isFinite() && c > 0.0 && h >= l && v >= 0.0) {
+                        out.add(Candle(t, o, h, l, c, v))
+                    }
+                }
+            }
+        }
+        return out.distinctBy { it.timeSec }.sortedBy { it.timeSec }
+    }
+
+    private fun parseCsvCandles(text: String): List<Candle> {
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        val out = mutableListOf<Candle>()
+        var synthTime = 1_577_836_800L // 2020-01-01 fallback if no numeric timestamp
+        for (line in lines) {
+            val cols = line.split(",", ";", "\t").map { it.trim().removeSurrounding("\"") }
+            if (cols.size < 5) continue
+            val nums = cols.mapNotNull { it.toDoubleOrNull()?.takeIf(Double::isFinite) }
+            if (nums.size < 5) continue
+            val vals = if (cols[0].toLongOrNull() != null && cols.size >= 6) {
+                val rawT = cols[0].toLong()
+                val sec = if (rawT > 10_000_000_000L) rawT / 1000L else rawT
+                listOf(sec.toDouble(), nums[1], nums[2], nums[3], nums[4], nums.getOrElse(5) { 0.0 })
+            } else {
+                synthTime += 86400L
+                val offset = if (nums.size >= 6) 1 else 0
+                listOf(
+                    synthTime.toDouble(),
+                    nums[offset], nums[offset + 1], nums[offset + 2], nums[offset + 3],
+                    nums.getOrElse(offset + 4) { 0.0 }
+                )
+            }
+            val t = vals[0]; val o = vals[1]; val h = vals[2]; val l = vals[3]; val c = vals[4]; val v = vals[5]
+            if (o > 0.0 && c > 0.0 && l > 0.0 && h >= l && v >= 0.0) {
+                out.add(Candle(t.toLong(), o, h, l, c, v))
+            }
+        }
+        return out.distinctBy { it.timeSec }.sortedBy { it.timeSec }
+    }
+
+    fun buildDecisionSnapshotJson(analysis: UnifiedAnalysisResult): String {
+        val rejectionArr = JSONArray()
+        analysis.consensus.rejectionCodes.forEach { rejectionArr.put(it) }
+        return JSONObject()
+            .put("symbol", analysis.canonicalSymbol)
+            .put("interval", analysis.interval)
+            .put("source", analysis.source)
+            .put("closedBarTimeSec", analysis.closedBars.lastOrNull()?.timeSec ?: 0L)
+            .put("techScore", analysis.technical.score0To10)
+            .put("genesisDirScore", analysis.genesis.directionalScore0To10)
+            .put("genesisQuality", analysis.genesis.qualityGateScore0To10)
+            .put("historicalScore", analysis.historical.score0To10)
+            .put("unifiedScore", analysis.consensus.unifiedScore0To100)
+            .put("isCalibrated", analysis.consensus.isProbabilityCalibrated)
+            .put("rejectionCodes", rejectionArr)
+            .toString()
+    }
+
+    /**
+     * Generates a complete Storm Signal JSON Audit Bundle (without any AutoPilot data).
+     */
+    fun buildAuditBundleJson(
+        analysis: UnifiedAnalysisResult?,
+        histModel: HistoricalModelState,
+        radarModel: RadarModelState
+    ): String {
+        val root = JSONObject()
+        root.put("app", "Storm Signal Android (Tri-Brain & Genesis 64 - No AutoPilot)")
+        root.put("exportedAtMs", System.currentTimeMillis())
+        if (analysis != null) {
+            root.put(
+                "activeAnalysis",
+                JSONObject()
+                    .put("symbol", analysis.canonicalSymbol)
+                    .put("interval", analysis.interval)
+                    .put("source", analysis.source)
+                    .put("price", analysis.price)
+                    .put("verdict", analysis.consensus.verdict.name)
+                    .put("direction", analysis.consensus.direction.name)
+                    .put("unifiedScore", analysis.consensus.unifiedScore0To100)
+                    .put("confidence", analysis.consensus.confidence0To100)
+                    .put("grade", analysis.consensus.signalGrade)
+                    .put("isProbabilityCalibrated", analysis.consensus.isProbabilityCalibrated)
+                    .put("calibrationStatusFa", analysis.consensus.calibrationStatusFa)
+                    .put("technicalScore10", analysis.technical.score0To10)
+                    .put("genesisDirectionalScore10", analysis.genesis.directionalScore0To10)
+                    .put("genesisQualityGate10", analysis.genesis.qualityGateScore0To10)
+                    .put("genesisRegistryCount", analysis.genesis.registryCount)
+                    .put("historicalScore10", analysis.historical.score0To10)
+                    .put("tradePlan", JSONObject()
+                        .put("side", analysis.tradePlan.side.name)
+                        .put("entry", analysis.tradePlan.entry)
+                        .put("sl", analysis.tradePlan.sl)
+                        .put("tp1", analysis.tradePlan.tp1)
+                        .put("tp2", analysis.tradePlan.tp2)
+                        .put("tp3", analysis.tradePlan.tp3)
+                        .put("rr1", analysis.tradePlan.rr1)
+                        .put("evNetPct", analysis.tradePlan.evNetPct)
+                    )
+                    .put("backtest", JSONObject()
+                        .put("trades", analysis.backtest.totalTrades)
+                        .put("winRatePct", analysis.backtest.winRatePct)
+                        .put("profitFactor", analysis.backtest.profitFactor)
+                        .put("netReturnPct", analysis.backtest.netReturnPct)
+                    )
+            )
+        }
+        root.put("historicalModel", JSONObject(encodeHistorical(histModel)))
+        root.put("radarModel", JSONObject(encodeRadar(radarModel)))
+        return root.toString(2)
+    }
+}
