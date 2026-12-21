@@ -44,11 +44,40 @@ object HistoricalBrainEngine {
         "فشردگی و انبساط نوسان"
     )
 
+    val SUPPORTED_TIMEFRAMES = listOf("15m", "1h", "4h", "1d", "1w")
+
+    fun normalizeTimeframe(interval: String): String {
+        val norm = interval.trim().lowercase()
+        return if (norm in SUPPORTED_TIMEFRAMES) norm else norm.ifBlank { "1d" }
+    }
+
+    private fun expectedStepSec(timeframe: String): Long = when (normalizeTimeframe(timeframe)) {
+        "15m" -> 900L
+        "1h" -> 3_600L
+        "4h" -> 14_400L
+        "1w" -> 604_800L
+        else -> 86_400L
+    }
+
+    fun isValidatedForTimeframe(model: HistoricalModelState, interval: String): Boolean {
+        val targetTf = normalizeTimeframe(interval)
+        if (model.timeframe.isBlank()) return false
+        if (normalizeTimeframe(model.timeframe) != targetTf) return false
+        val m = model.metrics
+        return m.validationStatus == "VALIDATED_PURGED_OOS" &&
+            m.purgedSplitVerified &&
+            m.oosLongTradeCount > 0 &&
+            m.oosShortTradeCount > 0 &&
+            m.oosTradeCount > 0
+    }
+
     /**
-     * Symmetric prior weights WITHOUT fabricated empirical performance statistics.
-     * Marked explicitly as UNVALIDATED_BASELINE until trained and verified via strict Purged Walk-Forward.
+     * Symmetric prior weights WITHOUT fabricated empirical performance statistics or fake regimes.
+     * Marked explicitly as UNVALIDATED_BASELINE until trained and verified via strict Purged Walk-Forward
+     * on the exact target timeframe.
      */
-    fun defaultModelState(): HistoricalModelState {
+    fun defaultModelState(timeframe: String = "1d"): HistoricalModelState {
+        val normTf = normalizeTimeframe(timeframe)
         val longW = listOf(
             0.58,  // f0: EMA stack (20/50/200)
             0.20,  // f1: dist EMA50 (healthy trend structure)
@@ -66,10 +95,10 @@ object HistoricalBrainEngine {
         val shortW = longW.map { -it }
 
         return HistoricalModelState(
-            version = "UNVALIDATED-PRIOR-V4",
+            version = "UNVALIDATED-PRIOR-${normTf.uppercase()}-V4",
             longWeights = LogisticWeights(bias = 0.0, weights = longW),
             shortWeights = LogisticWeights(bias = 0.0, weights = shortW),
-            regimes = defaultRegimes(),
+            regimes = emptyMap(),
             metrics = HistoricalMetrics(
                 totalSamples = 0,
                 symbolsTrained = 0,
@@ -80,7 +109,7 @@ object HistoricalBrainEngine {
                 oosBalancedAccuracy = Double.NaN,
                 classBalanced = true,
                 trainedAtMs = 0L,
-                dataSourceLabel = "وزن‌های اولیه تأییدنشده (بدون دیتاست/گزارش قابل بازتولید)",
+                dataSourceLabel = "وزن‌های اولیه تأییدنشده تایم‌فریم $normTf (بدون دیتاست/گزارش قابل بازتولید)",
                 oosLongRecall = Double.NaN,
                 oosShortRecall = Double.NaN,
                 brierScore = Double.NaN,
@@ -96,7 +125,7 @@ object HistoricalBrainEngine {
                 testSamples = 0,
                 isCalibrated = false,
                 championPromoted = false,
-                evaluationSummaryFa = "مدل پایه تأییدنشده — نیازمند آموزش Purged Walk-Forward روی داده واقعی",
+                evaluationSummaryFa = "مدل پایه تأییدنشده ($normTf) — نیازمند آموزش مستقل Purged Walk-Forward روی داده واقعی",
                 validationStatus = "UNVALIDATED_BASELINE",
                 datasetProvenance = "UNVERIFIED_NONE",
                 purgedSplitVerified = false,
@@ -106,7 +135,8 @@ object HistoricalBrainEngine {
             featureMeans = List(12) { 0.0 },
             featureStds = List(12) { 1.0 },
             calibration = CalibrationConfig(1.0, 0.0, Double.NaN, Double.NaN, 0),
-            isChampion = false
+            isChampion = false,
+            timeframe = normTf
         )
     }
 
@@ -114,13 +144,16 @@ object HistoricalBrainEngine {
         reasonFa: String,
         dataSourceLabel: String,
         trainedSymbols: Int,
+        timeframe: String = "1d",
         trainCount: Int = 0,
         valCount: Int = 0,
         testCount: Int = 0
     ): HistoricalModelState {
-        val base = defaultModelState()
+        val normTf = normalizeTimeframe(timeframe)
+        val base = defaultModelState(normTf)
         return base.copy(
-            version = "INSUFFICIENT-VAL-${System.currentTimeMillis() / 1000L}",
+            version = "INSUFFICIENT-VAL-${normTf.uppercase()}-${System.currentTimeMillis() / 1000L}",
+            regimes = emptyMap(),
             metrics = base.metrics.copy(
                 totalSamples = trainCount + valCount + testCount,
                 symbolsTrained = trainedSymbols,
@@ -136,39 +169,9 @@ object HistoricalBrainEngine {
                 datasetProvenance = dataSourceLabel,
                 purgedSplitVerified = false
             ),
-            isChampion = false
+            isChampion = false,
+            timeframe = normTf
         )
-    }
-
-    private fun defaultRegimes(): Map<String, HistoricalRegimeStat> {
-        val trends = listOf("UP", "FLAT", "DOWN")
-        val vols = listOf("LOW_VOL", "MID_VOL", "HIGH_VOL")
-        val cycles = listOf("DISCOUNT", "MID_CYCLE", "PREMIUM")
-        val map = LinkedHashMap<String, HistoricalRegimeStat>()
-        for (t in trends) {
-            for (v in vols) {
-                for (c in cycles) {
-                    val key = "$t|$v|$c"
-                    val baseLong = when (t) {
-                        "UP" -> 0.59
-                        "DOWN" -> 0.41
-                        else -> 0.50
-                    }
-                    // Symmetric mean-reversion nuance: discount favors pullbacks slightly, premium trims chase
-                    val cycleAdj = when (c) {
-                        "DISCOUNT" -> 0.025
-                        "PREMIUM" -> -0.025
-                        else -> 0.0
-                    }
-                    val volDamp = if (v == "HIGH_VOL") 0.85 else 1.0
-                    val lRate = IndicatorMath.clamp(0.50 + (baseLong - 0.50 + cycleAdj) * volDamp, 0.38, 0.64)
-                    val sRate = 1.0 - lRate
-                    val avgRet = (lRate - 0.50) * 16.0
-                    map[key] = HistoricalRegimeStat(key, 350, lRate, sRate, avgRet)
-                }
-            }
-        }
-        return map
     }
 
     /**
@@ -295,9 +298,55 @@ object HistoricalBrainEngine {
     fun evaluate(
         closedBars: List<Candle>,
         model: HistoricalModelState,
-        btcBars: List<Candle>? = null
+        btcBars: List<Candle>? = null,
+        interval: String = model.timeframe
     ): HistoricalBrainResult {
+        val targetTf = normalizeTimeframe(interval.ifBlank { model.timeframe })
         val n = closedBars.size
+        val regimeKey = if (n >= 30) {
+            val closesTmp = closedBars.map { it.close }
+            val ema20Tmp = IndicatorMath.ema(closesTmp, min(20, max(10, n - 5)))
+            val ema50Tmp = IndicatorMath.ema(closesTmp, min(50, max(15, n - 5)))
+            val ema200Tmp = IndicatorMath.ema(closesTmp, min(200, max(20, n - 5)))
+            val atrTmp = IndicatorMath.atr(closedBars, 14)
+            val idxTmp = n - 1
+            val priceTmp = closedBars[idxTmp].close.coerceAtLeast(1e-9)
+            val rStart = max(0, idxTmp - 59)
+            var hi60 = Double.NEGATIVE_INFINITY
+            var lo60 = Double.POSITIVE_INFINITY
+            for (j in rStart..idxTmp) {
+                if (closedBars[j].high > hi60) hi60 = closedBars[j].high
+                if (closedBars[j].low < lo60) lo60 = closedBars[j].low
+            }
+            val pos60 = if (hi60 > lo60) ((priceTmp - lo60) / (hi60 - lo60)) * 2.0 - 1.0 else 0.0
+            buildRegimeKey(priceTmp, ema20Tmp[idxTmp], ema50Tmp[idxTmp], ema200Tmp[idxTmp], (atrTmp[idxTmp] / priceTmp) * 100.0, pos60)
+        } else "UNKNOWN"
+
+        if (!isValidatedForTimeframe(model, targetTf)) {
+            val mismatch = model.timeframe.isNotBlank() && normalizeTimeframe(model.timeframe) != targetTf
+            val summary = if (mismatch) {
+                "مدل متعلق به تایم‌فریم ${model.timeframe} است و برای $targetTf معتبر نیست (INSUFFICIENT_VALIDATION) — بدون رأی در اجماع"
+            } else {
+                "مدل تاریخی تایم‌فریم $targetTf اعتبارسنجی نشده (INSUFFICIENT_VALIDATION) — بدون رأی در اجماع"
+            }
+            return HistoricalBrainResult(
+                direction = SignalDirection.NEUTRAL,
+                score0To10 = 5.0,
+                score0To100 = 50.0,
+                longProb = Double.NaN,
+                shortProb = Double.NaN,
+                netEdge = Double.NaN,
+                regimeKey = regimeKey,
+                regimeSummaryFa = summary,
+                confidence = Double.NaN,
+                topDriversFa = emptyList(),
+                isProbabilityCalibrated = false,
+                timeframe = targetTf,
+                validationStatus = "INSUFFICIENT_VALIDATION",
+                isParticipatingInConsensus = false
+            )
+        }
+
         val closes = closedBars.map { it.close }
         val ema20 = IndicatorMath.ema(closes, min(20, max(10, n - 5)))
         val ema50 = IndicatorMath.ema(closes, min(50, max(15, n - 5)))
@@ -320,10 +369,12 @@ object HistoricalBrainEngine {
         val rawShortProb = applyCalibration(predictLogistic(model.shortWeights, stdFeats), model.calibration)
 
         val atrPct = (atr[idx] / closedBars[idx].close) * 100.0
-        val regimeKey = buildRegimeKey(closedBars[idx].close, ema20[idx], ema50[idx], ema200[idx], atrPct, feats[6])
-        val regStat = model.regimes[regimeKey]
+        val evalRegimeKey = buildRegimeKey(closedBars[idx].close, ema20[idx], ema50[idx], ema200[idx], atrPct, feats[6])
+        val regStat = model.regimes[evalRegimeKey]?.takeIf {
+            it.sampleCount > 0 && it.longHitRate.isFinite() && it.shortHitRate.isFinite()
+        }
 
-        // Blend logistic model (80%) with regime prototype prior (20%) when sufficient regime samples exist
+        // Blend logistic model (80%) with empirical regime stat (20%) ONLY when sufficient real regime samples exist
         val regWeight = if (regStat != null && regStat.sampleCount >= 25) 0.20 else 0.0
         val longProb = IndicatorMath.clamp(rawLongProb * (1.0 - regWeight) + (regStat?.longHitRate ?: 0.5) * regWeight, 0.05, 0.95)
         val shortProb = IndicatorMath.clamp(rawShortProb * (1.0 - regWeight) + (regStat?.shortHitRate ?: 0.5) * regWeight, 0.05, 0.95)
@@ -352,9 +403,11 @@ object HistoricalBrainEngine {
         }
 
         val confidence = IndicatorMath.clamp((0.45 + abs(netEdge) * 0.95) * 100.0, 25.0, 94.0)
-        val regFa = regStat?.let {
-            "رژیم $regimeKey (${it.sampleCount} نمونه | برد لانگ ${(it.longHitRate * 100).toInt()}% / شورت ${(it.shortHitRate * 100).toInt()}%)"
-        } ?: "رژیم $regimeKey"
+        val regFa = if (regStat != null) {
+            "رژیم $evalRegimeKey (${regStat.sampleCount} نمونه واقعی | برد لانگ ${(regStat.longHitRate * 100).toInt()}% / شورت ${(regStat.shortHitRate * 100).toInt()}%)"
+        } else {
+            "رژیم $evalRegimeKey (بدون نمونه واقعی)"
+        }
 
         return HistoricalBrainResult(
             direction = direction,
@@ -363,11 +416,14 @@ object HistoricalBrainEngine {
             longProb = longProb,
             shortProb = shortProb,
             netEdge = netEdge,
-            regimeKey = regimeKey,
+            regimeKey = evalRegimeKey,
             regimeSummaryFa = regFa,
             confidence = confidence,
             topDriversFa = topDriversFa,
-            isProbabilityCalibrated = model.metrics.isCalibrated && model.calibration.calibrationSamples >= 25
+            isProbabilityCalibrated = model.metrics.isCalibrated && model.calibration.calibrationSamples >= 25,
+            timeframe = targetTf,
+            validationStatus = "VALIDATED_PURGED_OOS",
+            isParticipatingInConsensus = true
         )
     }
 
@@ -478,7 +534,7 @@ object HistoricalBrainEngine {
         if (chPf < 1.02 || cm.oosBalancedAccuracy < 0.50) {
             return false to "عملکرد رقیب در OOS کمتر از آستانه سودآوری است (PF=${"%.2f".format(chPf)} | BalAcc=${(cm.oosBalancedAccuracy * 100).toInt()}%)؛ بازگشت به قهرمان."
         }
-        val championValidated = pm.validationStatus == "VALIDATED_PURGED_OOS" &&
+        val championValidated = isValidatedForTimeframe(champion, challenger.timeframe) &&
             pm.brierScore.isFinite() && pm.oosBalancedAccuracy.isFinite()
         if (!championValidated) {
             return if (cm.brierScore <= 0.25 && cm.oosNetExpectancyPct >= -0.05) {
@@ -517,9 +573,11 @@ object HistoricalBrainEngine {
         symbolSeriesMap: Map<String, List<Candle>>,
         btcDaily: List<Candle>?,
         dataSourceLabel: String,
+        timeframe: String = "1d",
         onProgress: ((Float, String) -> Unit)? = null
     ): HistoricalModelState {
-        val baseline = defaultModelState()
+        val normTf = normalizeTimeframe(timeframe)
+        val baseline = defaultModelState(normTf)
         val samples = mutableListOf<TrainingSample>()
 
         val btcByTime = btcDaily?.let { bars ->
@@ -610,9 +668,10 @@ object HistoricalBrainEngine {
 
         if (samples.size < 120) {
             return insufficientValidationState(
-                reasonFa = "تعداد نمونه‌های آموزشی کافی نیست (${samples.size} < 120)؛ اعتبارسنجی Purged Walk-Forward انجام نشد.",
+                reasonFa = "تعداد نمونه‌های آموزشی ($normTf) کافی نیست (${samples.size} < 120)؛ اعتبارسنجی Purged Walk-Forward انجام نشد.",
                 dataSourceLabel = dataSourceLabel,
                 trainedSymbols = trainedSymbols,
+                timeframe = normTf,
                 trainCount = samples.size
             )
         }
@@ -620,13 +679,14 @@ object HistoricalBrainEngine {
         // Strictly chronological 3-way Walk-Forward split with MANDATORY barrier purge gaps (no unpurged fallback!)
         samples.sortBy { it.timeSec }
         val distinctTimes = samples.map { it.timeSec }.distinct().sorted()
+        val defaultStep = expectedStepSec(normTf)
         val medianStepSec = if (distinctTimes.size >= 3) {
             val diffs = (1 until distinctTimes.size)
                 .map { distinctTimes[it] - distinctTimes[it - 1] }
                 .filter { it > 0L }
                 .sorted()
-            diffs.getOrElse(diffs.size / 2) { 86_400L }
-        } else 86_400L
+            diffs.getOrElse(diffs.size / 2) { defaultStep }
+        } else defaultStep
         val purgeGapSec = medianStepSec * 7L
 
         val trainEndTarget = (samples.size * 0.60).toInt().coerceIn(60, samples.size - 40)
@@ -638,9 +698,10 @@ object HistoricalBrainEngine {
         val purgedValStart = samples.indexOfFirst { it.timeSec >= trainSet.last().timeSec + purgeGapSec }
         if (purgedValStart !in trainEnd..(samples.size - 40)) {
             return insufficientValidationState(
-                reasonFa = "مرز Purge بین Train و Validation قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
+                reasonFa = "مرز Purge بین Train و Validation در $normTf قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
                 dataSourceLabel = dataSourceLabel,
                 trainedSymbols = trainedSymbols,
+                timeframe = normTf,
                 trainCount = trainSet.size
             )
         }
@@ -656,9 +717,10 @@ object HistoricalBrainEngine {
         val purgedTestStart = samples.indexOfFirst { it.timeSec >= valSet.last().timeSec + purgeGapSec }
         if (purgedTestStart !in valEnd..(samples.size - 20)) {
             return insufficientValidationState(
-                reasonFa = "مرز Purge بین Validation و Test قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
+                reasonFa = "مرز Purge بین Validation و Test در $normTf قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
                 dataSourceLabel = dataSourceLabel,
                 trainedSymbols = trainedSymbols,
+                timeframe = normTf,
                 trainCount = trainSet.size,
                 valCount = valSet.size
             )
@@ -701,15 +763,15 @@ object HistoricalBrainEngine {
         val regimeMap = LinkedHashMap<String, HistoricalRegimeStat>()
         trainSet.groupBy { it.regimeKey }.forEach { (key, grp) ->
             val cnt = grp.size
-            val lHits = grp.count { it.longHit }
-            val sHits = grp.count { it.shortHit }
-            val resolvedHits = lHits + sHits
-            val lRate = IndicatorMath.clamp((lHits + 5.0) / (resolvedHits + 10.0), 0.30, 0.70)
-            val sRate = IndicatorMath.clamp((sHits + 5.0) / (resolvedHits + 10.0), 0.30, 0.70)
-            val avgRet = grp.map { it.forwardRetPct }.average()
-            regimeMap[key] = HistoricalRegimeStat(key, cnt, lRate, sRate, avgRet)
+            if (cnt > 0) {
+                val lHits = grp.count { it.longHit }
+                val sHits = grp.count { it.shortHit }
+                val lRate = lHits.toDouble() / cnt.toDouble()
+                val sRate = sHits.toDouble() / cnt.toDouble()
+                val avgRet = grp.map { it.forwardRetPct }.average()
+                regimeMap[key] = HistoricalRegimeStat(key, cnt, lRate, sRate, avgRet)
+            }
         }
-        defaultRegimes().forEach { (k, v) -> regimeMap.putIfAbsent(k, v) }
 
         // Evaluate strictly on unseen future testSet with first-hit SL/TP accounting
         var lPreds = 0; var lCorrect = 0; var lGrossWin = 0.0; var lGrossLoss = 0.0
@@ -792,7 +854,7 @@ object HistoricalBrainEngine {
 
         onProgress?.invoke(1.0f, if (fullyValidated) "آموزش Purged Walk-Forward تکمیل شد!" else "اعتبارسنجی ناکافی به دلیل نبود معامله OOS.")
         return HistoricalModelState(
-            version = "V4.1-PURGED-WF-${System.currentTimeMillis() / 1000L}",
+            version = "V4.1-${normTf.uppercase()}-PURGED-WF-${System.currentTimeMillis() / 1000L}",
             longWeights = trainedLong,
             shortWeights = trainedShort,
             regimes = regimeMap,
@@ -832,7 +894,8 @@ object HistoricalBrainEngine {
             featureMeans = meansList,
             featureStds = stdsList,
             calibration = calibrationCfg,
-            isChampion = fullyValidated
+            isChampion = fullyValidated,
+            timeframe = normTf
         )
     }
 

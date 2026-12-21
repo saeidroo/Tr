@@ -621,12 +621,27 @@ class StormPhase3To9UnitTest {
     fun phase4And6_shortSeriesWarmupAndFeatureStandardization() {
         val shortValid = generateBars(35, driftPerBar = 0.003)
         val tech = TechnicalBrainEngine.analyze(shortValid)
-        val hist = HistoricalBrainEngine.evaluate(shortValid, HistoricalBrainEngine.defaultModelState(), null)
+        val histUnvalidated = HistoricalBrainEngine.evaluate(shortValid, HistoricalBrainEngine.defaultModelState("4h"), null, interval = "4h")
         val radar = RadarLearningEngine.scoreLatest(shortValid, RadarLearningEngine.defaultModelState(), 0.0)
 
         assertFalse(tech.ema200Valid)
         assertTrue(tech.ema200.isNaN() && tech.ema200Series.isEmpty() && tech.score0To10.isFinite())
-        assertTrue(hist.longProb.isFinite() && hist.shortProb.isFinite())
+        assertEquals("INSUFFICIENT_VALIDATION", histUnvalidated.validationStatus)
+        assertFalse(histUnvalidated.isParticipatingInConsensus)
+        assertTrue(histUnvalidated.longProb.isNaN() && histUnvalidated.shortProb.isNaN())
+        val base4h = HistoricalBrainEngine.defaultModelState("4h")
+        val valid4h = base4h.copy(
+            metrics = base4h.metrics.copy(
+                validationStatus = "VALIDATED_PURGED_OOS",
+                purgedSplitVerified = true,
+                oosTradeCount = 24,
+                oosLongTradeCount = 12,
+                oosShortTradeCount = 12
+            )
+        )
+        val histValid = HistoricalBrainEngine.evaluate(shortValid, valid4h, null, interval = "4h")
+        assertTrue(histValid.isParticipatingInConsensus)
+        assertTrue(histValid.longProb.isFinite() && histValid.shortProb.isFinite())
         assertTrue(radar.pumpProb.isFinite() && radar.dumpProb.isFinite())
 
         val feats = doubleArrayOf(0.5, -0.5, 0.25, 0.8, 0.1, -0.1, 0.3, -0.2, 0.4, 0.0, 1.0, -0.3)

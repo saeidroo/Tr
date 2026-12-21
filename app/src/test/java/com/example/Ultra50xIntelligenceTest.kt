@@ -687,5 +687,320 @@ class Ultra50xIntelligenceTest {
         assertTrue(cancelledThrown)
         assertTrue(cancelCounter.get() < tickers.size + 1)
     }
+
+    @Test
+    fun historicalBrainPerTimeframeValidationAndConsensusNormalization_verified() {
+        val histEngine = com.example.domain.engine.HistoricalBrainEngine
+        assertEquals(listOf("15m", "1h", "4h", "1d", "1w"), histEngine.SUPPORTED_TIMEFRAMES)
+
+        // Every timeframe baseline has zero fabricated regimes and is unvalidated
+        histEngine.SUPPORTED_TIMEFRAMES.forEach { tf ->
+            val base = histEngine.defaultModelState(tf)
+            assertEquals(tf, base.timeframe)
+            assertTrue("Baseline for $tf must have empty regimes", base.regimes.isEmpty())
+            assertFalse("Baseline for $tf must not be validated", histEngine.isValidatedForTimeframe(base, tf))
+        }
+
+        // Validated 1d model MUST be rejected when evaluated on 4h (cross-timeframe mismatch)
+        val valid1dBase = histEngine.defaultModelState("1d")
+        val valid1d = valid1dBase.copy(
+            metrics = valid1dBase.metrics.copy(
+                validationStatus = "VALIDATED_PURGED_OOS",
+                purgedSplitVerified = true,
+                oosTradeCount = 40,
+                oosLongTradeCount = 20,
+                oosShortTradeCount = 20
+            )
+        )
+        assertTrue(histEngine.isValidatedForTimeframe(valid1d, "1d"))
+        assertFalse(histEngine.isValidatedForTimeframe(valid1d, "4h"))
+
+        val bars = makeTrendBars(200, stepPct = 0.0045)
+        val crossEval = histEngine.evaluate(bars, valid1d, bars, interval = "4h")
+        assertEquals("INSUFFICIENT_VALIDATION", crossEval.validationStatus)
+        assertFalse(crossEval.isParticipatingInConsensus)
+        assertEquals(SignalDirection.NEUTRAL, crossEval.direction)
+        assertTrue(crossEval.longProb.isNaN() && crossEval.shortProb.isNaN() && crossEval.confidence.isNaN())
+
+        val matchingEval = histEngine.evaluate(bars, valid1d, bars, interval = "1d")
+        assertEquals("VALIDATED_PURGED_OOS", matchingEval.validationStatus)
+        assertTrue(matchingEval.isParticipatingInConsensus)
+        assertTrue(matchingEval.longProb.isFinite() && matchingEval.shortProb.isFinite())
+
+        // TriBrainConsensusEngine: excluded Historical => 50/50/0 with 2-of-2; validated => 35/35/30
+        val tech = TechnicalBrainEngine.analyze(bars)
+        val contract = com.example.domain.model.DataContract(
+            source = "BINANCE",
+            interval = "4h",
+            rawBars = bars.size,
+            closedBarsCount = bars.size,
+            droppedFormingBar = false,
+            missingBars = 0,
+            monotonicOk = true,
+            integrityScore = 1.0,
+            fetchedAtMs = 1_765_000_000_000L
+        )
+        val news = com.example.domain.model.NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "NONE", 1_765_000_000_000L)
+        val bullMtf = listOf("15m", "1h", "4h", "1d").map {
+            com.example.domain.model.TimeframeAlignment(it, SignalDirection.LONG, 0.85, "صعودی", 66.0, 29.0, true)
+        }
+        val genesis = com.example.domain.engine.Genesis64Engine.evaluate(bars, tech, contract, bullMtf, news, bars)
+
+        val (consExcluded, _) = com.example.domain.engine.TriBrainConsensusEngine.buildConsensusAndPlan(
+            tech = tech,
+            genesis = genesis,
+            historical = crossEval,
+            mtfAlignments = bullMtf,
+            news = news
+        )
+        assertEquals(0.50, consExcluded.technicalWeight, 1e-6)
+        assertEquals(0.50, consExcluded.genesisWeight, 1e-6)
+        assertEquals(0.00, consExcluded.historicalWeight, 1e-6)
+        assertEquals(SignalDirection.LONG, consExcluded.direction)
+
+        val (consIncluded, _) = com.example.domain.engine.TriBrainConsensusEngine.buildConsensusAndPlan(
+            tech = tech,
+            genesis = genesis,
+            historical = matchingEval,
+            mtfAlignments = bullMtf,
+            news = news
+        )
+        assertEquals(0.35, consIncluded.technicalWeight, 1e-6)
+        assertEquals(0.35, consIncluded.genesisWeight, 1e-6)
+        assertEquals(0.30, consIncluded.historicalWeight, 1e-6)
+
+        // Compare challenger vs champion ignores a cross-timeframe champion as baseline
+        val valid4h = valid1d.copy(
+            timeframe = "4h",
+            metrics = valid1d.metrics.copy(
+                testSamples = 40,
+                oosLongProfitFactor = 1.60,
+                oosShortProfitFactor = 1.55,
+                oosBalancedAccuracy = 0.62,
+                brierScore = 0.19,
+                calibrationErrorEce = 0.04,
+                oosNetExpectancyPct = 0.45
+            )
+        )
+        val betterChampion1d = valid1d.copy(
+            metrics = valid1d.metrics.copy(
+                testSamples = 80,
+                oosLongProfitFactor = 3.0,
+                oosShortProfitFactor = 3.0,
+                oosBalancedAccuracy = 0.90,
+                brierScore = 0.05,
+                calibrationErrorEce = 0.01,
+                oosNetExpectancyPct = 1.5
+            )
+        )
+        val (promoted, reasonFa) = histEngine.compareChallengerVsChampion(champion = betterChampion1d, challenger = valid4h)
+        assertTrue("Cross-timeframe champion must NOT block a valid 4h challenger", promoted)
+        assertTrue("Reason should disclose replacing unvalidated baseline", reasonFa.contains("پایه"))
+    }
+
+    @Test
+    fun genesisAvailabilityUtcLesson60AndTimeframeRiskScaling_verified() {
+        val reg = com.example.domain.engine.GenesisLessonRegistry
+        val prevAnalyzer = com.example.domain.engine.PreviousDayCandleAnalyzer
+        val genEngine = com.example.domain.engine.Genesis64Engine
+
+        // 1. Exact 24/7 crypto annualization factors (unknown fails closed as null)
+        assertEquals(35_040.0, reg.periodsPerYearForTimeframe("15m")!!, 1e-6)
+        assertEquals(8_760.0, reg.periodsPerYearForTimeframe("1h")!!, 1e-6)
+        assertEquals(2_190.0, reg.periodsPerYearForTimeframe("4h")!!, 1e-6)
+        assertEquals(365.0, reg.periodsPerYearForTimeframe("1d")!!, 1e-6)
+        assertEquals(365.0 / 7.0, reg.periodsPerYearForTimeframe("1w")!!, 1e-6)
+        assertNull(reg.periodsPerYearForTimeframe("3m"))
+        assertNull(reg.periodsPerYearForTimeframe(""))
+
+        // 2. PreviousDayCandleAnalyzer rejects non-UTC-midnight, duplicates, invalid OHLC, and forming candles
+        val utcDay0 = 1_728_000_000L // exact 00:00 UTC
+        val validDays = (0 until 5).map { d ->
+            val o = 100.0 + d
+            val c = o + 2.0
+            Candle(utcDay0 + d * 86_400L, o, c + 1.0, o - 0.5, c, 1000.0)
+        }
+        val nowSec = utcDay0 + 5 * 86_400L + 3_600L
+
+        val unaligned = validDays.map { it.copy(timeSec = it.timeSec + 3_600L) }
+        assertFalse("Non-UTC-midnight daily candles must be rejected", prevAnalyzer.evaluate(unaligned, SignalDirection.LONG, nowSec).available)
+
+        val duplicated = listOf(validDays[0], validDays[1], validDays[2], validDays[2], validDays[3], validDays[4])
+        val dupCheck = prevAnalyzer.evaluate(duplicated, SignalDirection.LONG, nowSec)
+        assertTrue(dupCheck.available)
+        assertEquals("Latest non-duplicate valid day must be day 4", validDays[4].timeSec, dupCheck.completedDayTimeSec)
+
+        // All-duplicated days -> fewer than 3 unique valid days -> unavailable
+        val allDup = validDays.flatMap { listOf(it, it.copy(close = it.close + 0.1, high = it.high + 0.1)) }
+        assertFalse("Fully duplicated UTC daily bars must fail closed", prevAnalyzer.evaluate(allDup, SignalDirection.LONG, nowSec).available)
+
+        val okPrev = prevAnalyzer.evaluate(validDays, SignalDirection.LONG, nowSec)
+        assertTrue(okPrev.available)
+        assertEquals(validDays.last().timeSec, okPrev.completedDayTimeSec)
+
+        // 3. Missing daily bars, BTC, MTF, and news => lessons unavailable (NaN) with ZERO fallback in Lesson 60
+        val bars = makeTrendBars(120, stepPct = 0.0025)
+        val tech = TechnicalBrainEngine.analyze(bars)
+        val contract4h = com.example.domain.model.DataContract(
+            source = "BINANCE",
+            interval = "4h",
+            rawBars = bars.size,
+            closedBarsCount = bars.size,
+            droppedFormingBar = false,
+            missingBars = 0,
+            monotonicOk = true,
+            integrityScore = 1.0,
+            fetchedAtMs = nowSec * 1000L
+        )
+        val emptyNews = com.example.domain.model.NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "NONE", nowSec * 1000L)
+        val resMissing = genEngine.evaluate(
+            closedBars = bars,
+            tech = tech,
+            contract = contract4h,
+            mtfAlignments = emptyList(),
+            news = emptyNews,
+            btcBars = null,
+            dailyClosedBars = null,
+            nowSecOverride = nowSec
+        )
+
+        val l60Missing = resMissing.lessons.first { it.id == 60 }
+        assertFalse("Lesson 60 MUST be unavailable without valid UTC daily bars", l60Missing.available)
+        assertTrue("Lesson 60 MUST NOT substitute an intraday score", l60Missing.score0To10.isNaN())
+        assertEquals(SignalDirection.NEUTRAL, l60Missing.stance)
+
+        for (id in listOf(13, 41, 42, 43, 46, 47, 49, 50, 55, 56, 60)) {
+            val l = resMissing.lessons.first { it.id == id }
+            assertFalse("Lesson #$id must be unavailable when its source input is missing", l.available)
+            assertTrue("Lesson #$id score must be NaN when unavailable", l.score0To10.isNaN())
+        }
+        assertEquals(resMissing.lessons.count { it.available }, resMissing.availableLessonCount)
+        assertEquals(resMissing.lessons.count { !it.available }, resMissing.unavailableLessonCount)
+        assertTrue(resMissing.unavailableLessonCount >= 11)
+        assertTrue("No contextual lessons available => contextualScore0To10 must be NaN", resMissing.contextualScore0To10.isNaN())
+
+        // Domain 8 directional average must match ONLY its available directional lessons (excluding Lesson 60)
+        val d8 = resMissing.domains.first { it.id == "governance" }
+        val expectedD8 = resMissing.lessons
+            .filter { it.domainId == "governance" && it.isDirectional && it.available }
+            .map { it.score0To10 }
+            .average()
+        assertEquals(expectedD8, d8.directionalAvg, 1e-9)
+
+        // 4. Timeframe-aware Sharpe/Sortino scaling: 15m vs 1w differ, unsupported interval fails closed
+        val res15m = genEngine.evaluate(bars, tech, contract4h.copy(interval = "15m"), emptyList(), emptyNews, null, validDays, nowSec)
+        val res1w = genEngine.evaluate(bars, tech, contract4h.copy(interval = "1w"), emptyList(), emptyNews, null, validDays, nowSec)
+        val resUnknown = genEngine.evaluate(bars, tech, contract4h.copy(interval = "3m"), emptyList(), emptyNews, null, validDays, nowSec)
+        val l29_15m = res15m.lessons.first { it.id == 29 }
+        val l29_1w = res1w.lessons.first { it.id == 29 }
+        val l29_unk = resUnknown.lessons.first { it.id == 29 }
+        assertTrue(l29_15m.available && l29_1w.available)
+        assertTrue(l29_15m.metricText.contains("(15m)") && l29_1w.metricText.contains("(1w)"))
+        assertTrue("15m and 1w annualized Sharpe strings must differ", l29_15m.metricText != l29_1w.metricText)
+        assertFalse("Unsupported timeframe must fail closed for Lesson 29", l29_unk.available)
+        assertTrue(l29_unk.score0To10.isNaN())
+
+        // Valid UTC daily bars activate Lesson 60
+        assertTrue(res1w.lessons.first { it.id == 60 }.available)
+        assertTrue(res1w.lessons.first { it.id == 60 }.score0To10.isFinite())
+    }
+
+    @Test
+    fun yahooMissingAndZeroVolume_failClosedAcrossAuditIndicatorsAndGenesis() {
+        val repo = com.example.data.network.MarketDataRepository()
+        val baseT = 1_700_006_400L // aligned to 4h
+        val validBars = makeTrendBars(60, stepPct = 0.0025, volume = 1000.0).mapIndexed { i, b ->
+            b.copy(timeSec = baseT + i * 3600L)
+        }
+        val nanVolBars = validBars.mapIndexed { i, b ->
+            if (i in listOf(55, 58, 59)) b.copy(volume = Double.NaN) else b
+        }
+        val zeroVolLast = validBars.mapIndexed { i, b ->
+            if (i == validBars.lastIndex) b.copy(volume = 0.0) else b
+        }
+        val negVolOne = validBars.mapIndexed { i, b ->
+            if (i == 10) b.copy(volume = -1.0) else b
+        }
+        val nowSec = baseT + 70 * 3600L
+
+        // 1. resampleCandles: negative or NaN volume in any bar poisons the entire 4H bucket to NaN
+        val resampledNeg = repo.resampleCandles(
+            listOf(
+                Candle(baseT, 10.0, 11.0, 9.5, 10.5, 100.0),
+                Candle(baseT + 3600L, 10.5, 11.2, 10.2, 11.0, -3.0),
+                Candle(baseT + 7200L, 11.0, 11.5, 10.8, 11.2, 50.0)
+            ),
+            14_400L
+        )
+        assertEquals(1, resampledNeg.size)
+        assertTrue(resampledNeg[0].volume.isNaN())
+
+        val resampledOk = repo.resampleCandles(
+            listOf(
+                Candle(baseT, 10.0, 11.0, 9.5, 10.5, 100.0),
+                Candle(baseT + 3600L, 10.5, 11.2, 10.2, 11.0, 0.0),
+                Candle(baseT + 7200L, 11.0, 11.5, 10.8, 11.2, 50.0)
+            ),
+            14_400L
+        )
+        assertEquals(150.0, resampledOk[0].volume, 1e-12)
+
+        // 2. buildAuditedBatch: Yahoo preserves OHLC with NaN volume & flags contract; Binance rejects NaN volume
+        val yahooBatch = repo.buildAuditedBatch("XAGUSD", "XAGUSD", "1h", "YAHOO(SI=F)", nanVolBars, nowSecOverride = nowSec)
+        assertEquals(60, yahooBatch.closedBars.size)
+        assertEquals(3, yahooBatch.contract.missingVolumeCount)
+        assertFalse(yahooBatch.contract.volumeOk)
+        assertTrue("Yahoo missing volume must reduce integrity score below 1.0", yahooBatch.contract.integrityScore < 1.0)
+        assertEquals(0, yahooBatch.contract.nanOrInfCount)
+
+        val yahooNegBatch = repo.buildAuditedBatch("XAGUSD", "XAGUSD", "1h", "YAHOO(SI=F)", negVolOne, nowSecOverride = nowSec)
+        assertEquals(59, yahooNegBatch.closedBars.size)
+        assertEquals(1, yahooNegBatch.contract.negativeVolumeCount)
+        assertEquals(0, yahooNegBatch.contract.nanOrInfCount)
+
+        val binanceBatch = repo.buildAuditedBatch("BTCUSDT", "BTCUSDT", "1h", "BINANCE", nanVolBars, nowSecOverride = nowSec)
+        assertEquals(57, binanceBatch.closedBars.size)
+        assertEquals(3, binanceBatch.contract.nanOrInfCount)
+        assertEquals(0, binanceBatch.contract.missingVolumeCount)
+
+        // 3. StrictIndicatorMath: price-only RSI/EMA remain VALID on NaN-volume bars; volume engines fail closed
+        assertEquals(IndicatorValidityStatus.VALID, StrictIndicatorMath.rsi(nanVolBars.map { it.close }, 14).status)
+        assertEquals(IndicatorValidityStatus.VALID, StrictIndicatorMath.ema(nanVolBars.map { it.close }, 20).status)
+
+        assertEquals(IndicatorValidityStatus.INVALID_INPUT, StrictIndicatorMath.cmf(nanVolBars, 20).status)
+        assertEquals(IndicatorValidityStatus.INVALID_INPUT, StrictIndicatorMath.mfi(nanVolBars, 14).status)
+        assertEquals(IndicatorValidityStatus.INVALID_INPUT, StrictIndicatorMath.relativeVolume(nanVolBars, 20).status)
+        assertEquals(IndicatorValidityStatus.INVALID_INPUT, StrictIndicatorMath.rollingVwap(nanVolBars, 20).status)
+
+        assertEquals(IndicatorValidityStatus.ZERO_DENOMINATOR, StrictIndicatorMath.relativeVolume(zeroVolLast, 20).status)
+        assertTrue(StrictIndicatorMath.relativeVolume(zeroVolLast, 20).value == null)
+
+        // 4. IndicatorMath: OBV propagates NaN from first bad volume; VolumeProfile returns NaN profile
+        val obvNan = com.example.domain.engine.IndicatorMath.obv(nanVolBars)
+        assertTrue(obvNan.last().isNaN())
+        val vpNan = com.example.domain.engine.IndicatorMath.volumeProfile(nanVolBars)
+        assertTrue(vpNan.poc.isNaN() && vpNan.vah.isNaN() && vpNan.valPrice.isNaN())
+        val vpZero = com.example.domain.engine.IndicatorMath.volumeProfile(makeTrendBars(40, stepPct = 0.002, volume = 0.0))
+        assertTrue(vpZero.poc.isNaN() && vpZero.vah.isNaN() && vpZero.valPrice.isNaN())
+
+        // 5. Genesis64Engine: volume-dependent lessons fail closed when volume is NaN (never substitute defaults)
+        val techNan = TechnicalBrainEngine.analyze(nanVolBars)
+        val news = com.example.domain.model.NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "NONE", nowSec * 1000L)
+        val genNan = com.example.domain.engine.Genesis64Engine.evaluate(
+            closedBars = nanVolBars,
+            tech = techNan,
+            contract = yahooBatch.contract,
+            mtfAlignments = emptyList(),
+            news = news,
+            btcBars = null,
+            dailyClosedBars = null,
+            nowSecOverride = nowSec
+        )
+        for (id in listOf(21, 22, 23, 24, 32, 38, 39, 61)) {
+            val l = genNan.lessons.first { it.id == id }
+            assertFalse("Genesis lesson #$id must be unavailable on NaN volume", l.available)
+            assertTrue("Genesis lesson #$id score must be NaN on NaN volume", l.score0To10.isNaN())
+        }
+    }
 }
 

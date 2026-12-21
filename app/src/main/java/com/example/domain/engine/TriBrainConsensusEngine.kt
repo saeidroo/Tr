@@ -38,23 +38,45 @@ object TriBrainConsensusEngine {
         marketTrend: MarketTrendPulse? = null
     ): Pair<UnifiedConsensus, TradePlan> {
 
-        // Directional weighted score centered strictly at 50.0 (0..100)
-        val rawScore100 = (tech.score0To100 * W_TECH) +
-            (genesis.directionalScore0To100 * W_GENESIS) +
-            (historical.score0To100 * W_HIST)
+        val histActive = historical.isParticipatingInConsensus &&
+            historical.validationStatus == "VALIDATED_PURGED_OOS" &&
+            historical.score0To100.isFinite()
 
-        val bullBrains = listOf(tech.direction, genesis.direction, historical.direction).count { it == SignalDirection.LONG }
-        val bearBrains = listOf(tech.direction, genesis.direction, historical.direction).count { it == SignalDirection.SHORT }
+        val wTech = if (histActive) W_TECH else 0.50
+        val wGenesis = if (histActive) W_GENESIS else 0.50
+        val wHist = if (histActive) W_HIST else 0.00
+
+        // Directional weighted score centered strictly at 50.0 (0..100)
+        val rawScore100 = (tech.score0To100 * wTech) +
+            (genesis.directionalScore0To100 * wGenesis) +
+            (if (histActive) historical.score0To100 * wHist else 0.0)
+
+        val activeDirs = if (histActive) {
+            listOf(tech.direction, genesis.direction, historical.direction)
+        } else {
+            listOf(tech.direction, genesis.direction)
+        }
+        val bullBrains = activeDirs.count { it == SignalDirection.LONG }
+        val bearBrains = activeDirs.count { it == SignalDirection.SHORT }
 
         val hasBreakoutConfirmation = tech.priceAction.bosBodyConfirmed || tech.squeezeRelease
 
-        // Candidate direction requires unanimous 3-brain alignment (or 2-brain + strong institutional breakout)
-        val candidateDir = when {
-            rawScore100 >= 58.5 && bullBrains == 3 -> SignalDirection.LONG
-            rawScore100 <= 41.5 && bearBrains == 3 -> SignalDirection.SHORT
-            rawScore100 >= 64.0 && bullBrains == 2 && bearBrains == 0 && hasBreakoutConfirmation -> SignalDirection.LONG
-            rawScore100 <= 36.0 && bearBrains == 2 && bullBrains == 0 && hasBreakoutConfirmation -> SignalDirection.SHORT
-            else -> SignalDirection.NEUTRAL
+        // When Historical is validated (3 brains): unanimous 3/3 or 2/3 + breakout.
+        // When Historical is unvalidated (2 active brains, 50/50 normalized): strict 2/2 agreement.
+        val candidateDir = if (histActive) {
+            when {
+                rawScore100 >= 58.5 && bullBrains == 3 -> SignalDirection.LONG
+                rawScore100 <= 41.5 && bearBrains == 3 -> SignalDirection.SHORT
+                rawScore100 >= 64.0 && bullBrains == 2 && bearBrains == 0 && hasBreakoutConfirmation -> SignalDirection.LONG
+                rawScore100 <= 36.0 && bearBrains == 2 && bullBrains == 0 && hasBreakoutConfirmation -> SignalDirection.SHORT
+                else -> SignalDirection.NEUTRAL
+            }
+        } else {
+            when {
+                rawScore100 >= 58.5 && bullBrains == 2 -> SignalDirection.LONG
+                rawScore100 <= 41.5 && bearBrains == 2 -> SignalDirection.SHORT
+                else -> SignalDirection.NEUTRAL
+            }
         }
 
         // Real Multi-Timeframe agreement check (only evaluating non-null timeframes with valid direction)
@@ -256,13 +278,18 @@ object TriBrainConsensusEngine {
 
         if (candidateDir == SignalDirection.NEUTRAL) {
             if (bullBrains > 0 && bearBrains > 0) {
-                vetoes.add("تضاد جهت بین سه مغز (خرید=$bullBrains | فروش=$bearBrains)")
+                val activeLabel = if (histActive) "سه مغز" else "دو مغز فعال (تکنیکال و جنسیس)"
+                vetoes.add("تضاد جهت بین $activeLabel (خرید=$bullBrains | فروش=$bearBrains)")
                 rejCodes.add("BRAIN_DISAGREEMENT")
-            } else if (bullBrains == 2 || bearBrains == 2) {
+            } else if (histActive && (bullBrains == 2 || bearBrains == 2)) {
                 vetoes.add("عدم اجماع کامل هر سه مغز (برای ورود مطمئن هم‌سویی ۳ مغز لازم است)")
                 rejCodes.add("PARTIAL_BRAIN_CONSENSUS")
+            } else if (!histActive && (bullBrains == 1 || bearBrains == 1)) {
+                vetoes.add("عدم توافق ۲ از ۲ بین دو مغز فعال (تکنیکال ۵۰٪ و جنسیس ۵۰٪)")
+                rejCodes.add("PARTIAL_BRAIN_CONSENSUS")
             } else {
-                vetoes.add("امتیاز اجماع سه‌مغز در ناحیه خنثی است (${"%.1f".format(rawScore100)}/100)")
+                val modeTxt = if (histActive) "سه‌مغز" else "دومغز (۵۰/۵۰)"
+                vetoes.add("امتیاز اجماع $modeTxt در ناحیه خنثی است (${"%.1f".format(rawScore100)}/100)")
                 rejCodes.add("INSUFFICIENT_EDGE")
             }
         }
@@ -365,12 +392,14 @@ object TriBrainConsensusEngine {
             rejCodes.add("NEWS_EVENT_RISK")
         }
 
-        // Estimate realistic win probability from calibrated inputs (bounded 0.32..0.82)
-        val histProbForSide = when (candidateDir) {
-            SignalDirection.LONG -> historical.longProb
-            SignalDirection.SHORT -> historical.shortProb
-            SignalDirection.NEUTRAL -> 0.50
-        }
+        // Estimate realistic win probability without letting unvalidated Historical outputs leak in
+        val histProbForSide = if (histActive) {
+            when (candidateDir) {
+                SignalDirection.LONG -> historical.longProb.takeIf { it.isFinite() } ?: 0.50
+                SignalDirection.SHORT -> historical.shortProb.takeIf { it.isFinite() } ?: 0.50
+                SignalDirection.NEUTRAL -> 0.50
+            }
+        } else 0.50
         val edgeMag = abs(rawScore100 - 50.0) / 50.0
         val erBonus = if (tech.priceAction.efficiencyRatio >= 0.42 && tech.priceAction.choppinessIndex <= 44.0) 0.04 else 0.0
         val bosBonus = if (tech.priceAction.bosBodyConfirmed) 0.05 else 0.0
@@ -379,7 +408,7 @@ object TriBrainConsensusEngine {
         val volImpulseBonus = if (tech.rvol >= 1.25 && signedEma20DistAtr <= 2.60) 0.02 else 0.0
         val mtfProbAdj = if (mtfAvailable && mtfAgreementRatio.isFinite()) (mtfAgreementRatio - 0.5) * 0.08 else 0.0
         val winProbEst = IndicatorMath.clamp(
-            0.42 + edgeMag * 0.21 + (histProbForSide - 0.50) * 0.32 +
+            0.42 + edgeMag * 0.21 + (if (histActive) (histProbForSide - 0.50) * 0.32 else 0.0) +
                 mtfProbAdj + (if (htfFullConfluence) 0.03 else 0.0) +
                 erBonus + bosBonus + chikouBonus + frontierBonus + volImpulseBonus -
                 (if (opposingFakeout) 0.05 else 0.0),
@@ -390,10 +419,10 @@ object TriBrainConsensusEngine {
         // Consensus blend adds uncalibrated heuristics on top of HistoricalBrain; it is NOT calibrated
         // until Consensus itself has an independent out-of-sample calibration evaluation.
         val isProbCalibrated = false
-        val evBasisFa = if (historical.isProbabilityCalibrated) {
-            "تخمین ترکیبی غیرکالیبره (فقط احتمال خام Historical کالیبره است)"
-        } else {
-            "تخمین تحلیلی غیرکالیبره (فیلتر کمکی EV)"
+        val evBasisFa = when {
+            !histActive -> "حالت دو مغز (۵۰٪ تکنیکال / ۵۰٪ جنسیس) — مدل تاریخی ${historical.timeframe.ifBlank { "فعال" }} بدون رأی (${historical.validationStatus})"
+            historical.isProbabilityCalibrated -> "تخمین ترکیبی غیرکالیبره (فقط احتمال خام Historical کالیبره است)"
+            else -> "تخمین تحلیلی غیرکالیبره (فیلتر کمکی EV)"
         }
         val rawProvisionalPlan = TechnicalBrainEngine.buildStructuralTradePlan(candidateDir, tech, winProbEst)
         val provisionalPlan = rawProvisionalPlan.copy(
@@ -441,7 +470,8 @@ object TriBrainConsensusEngine {
                 evBasisFa = evBasisFa
             )
 
-        val avgBrainConf = (tech.confidence * W_TECH) + (genesis.confidence * W_GENESIS) + (historical.confidence * W_HIST)
+        val histConfSafe = if (histActive && historical.confidence.isFinite()) historical.confidence else 0.0
+        val avgBrainConf = (tech.confidence * wTech) + (genesis.confidence * wGenesis) + (histConfSafe * wHist)
         val mtfConfFactor = if (mtfAvailable && mtfAgreementRatio.isFinite()) (0.72 + 0.28 * mtfAgreementRatio) else 0.72
         val confidence = IndicatorMath.clamp(
             avgBrainConf * mtfConfFactor +
@@ -453,16 +483,17 @@ object TriBrainConsensusEngine {
             95.0
         )
 
+        val requiredUnanimous = if (histActive) 3 else 2
         val notLateChase = !adxExhaustedTrap && (signedEma20DistAtr <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60)
         val strongMtfOk = mtfAvailable && mtfAgreementRatio.isFinite() && mtfAgreementRatio >= 0.70
         val verdict = when (finalDirection) {
             SignalDirection.LONG -> when {
-                rawScore100 >= 70.0 && bullBrains == 3 && strongMtfOk && confidence >= 68.0 &&
+                rawScore100 >= 70.0 && bullBrains == requiredUnanimous && strongMtfOk && confidence >= 68.0 &&
                     notLateChase && tech.priceAction.efficiencyRatio >= 0.38 -> SignalVerdict.STRONG_BUY
                 else -> SignalVerdict.BUY
             }
             SignalDirection.SHORT -> when {
-                rawScore100 <= 30.0 && bearBrains == 3 && strongMtfOk && confidence >= 68.0 &&
+                rawScore100 <= 30.0 && bearBrains == requiredUnanimous && strongMtfOk && confidence >= 68.0 &&
                     notLateChase && tech.priceAction.efficiencyRatio >= 0.38 -> SignalVerdict.STRONG_SELL
                 else -> SignalVerdict.SELL
             }
@@ -476,11 +507,12 @@ object TriBrainConsensusEngine {
             else -> "WAIT"
         }
 
+        val brainDescFa = if (histActive) "هر سه مغز" else "دو مغز فعال (تکنیکال ۵۰٪ + جنسیس ۵۰٪)"
         val summaryFa = when (verdict) {
-            SignalVerdict.STRONG_BUY -> "اجماع قدرتمند هر سه مغز به همراه تایید تایم‌فریم‌های بالاتر و ارزش انتظاری مثبت برای خرید."
-            SignalVerdict.BUY -> "برتری ساختار صعودی با تایید حداقل دو مغز، گیت کیفیت سالم و نسبت ریسک به ریوارد مطلوب."
-            SignalVerdict.STRONG_SELL -> "اجماع قدرتمند نزولی هر سه مغز همراه با هم‌سویی تایم‌فریم‌های بالاتر و ارزش انتظاری مثبت."
-            SignalVerdict.SELL -> "برتری فشار فروش و ساختار نزولی با تایید حداقل دو مغز و گیت کیفیت سالم."
+            SignalVerdict.STRONG_BUY -> "اجماع قدرتمند $brainDescFa به همراه تایید تایم‌فریم‌های بالاتر و ارزش انتظاری مثبت برای خرید."
+            SignalVerdict.BUY -> "برتری ساختار صعودی با تایید $brainDescFa، گیت کیفیت سالم و نسبت ریسک به ریوارد مطلوب."
+            SignalVerdict.STRONG_SELL -> "اجماع قدرتمند نزولی $brainDescFa همراه با هم‌سویی تایم‌فریم‌های بالاتر و ارزش انتظاری مثبت."
+            SignalVerdict.SELL -> "برتری فشار فروش و ساختار نزولی با تایید $brainDescFa و گیت کیفیت سالم."
             SignalVerdict.WAIT -> vetoes.firstOrNull() ?: "شرایط ورود پرریسک یا خنثی است؛ بهترین اقدام در حال حاضر صبر است."
         }
 
@@ -492,9 +524,9 @@ object TriBrainConsensusEngine {
             unifiedScore0To100 = rawScore100,
             confidence0To100 = confidence,
             signalGrade = grade,
-            technicalWeight = W_TECH,
-            genesisWeight = W_GENESIS,
-            historicalWeight = W_HIST,
+            technicalWeight = wTech,
+            genesisWeight = wGenesis,
+            historicalWeight = wHist,
             mtfAgreementRatio = mtfAgreementRatio,
             vetoReasonsFa = vetoes,
             summaryFa = summaryFa,

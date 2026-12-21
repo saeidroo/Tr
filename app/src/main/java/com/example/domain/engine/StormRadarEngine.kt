@@ -178,7 +178,7 @@ class StormRadarEngine(
             if (closed.size < 45) return null
             val normInterval = normalizeInterval(interval)
             val tech = precomputedTech ?: TechnicalBrainEngine.analyze(closed)
-            val hist = precomputedHist ?: HistoricalBrainEngine.evaluate(closed, histModel, btcClosed)
+            val hist = precomputedHist ?: HistoricalBrainEngine.evaluate(closed, histModel, btcClosed, interval = normInterval)
             val rScore = RadarLearningEngine.scoreLatest(closed, radarModel, btcTrend)
 
             val price = closed.last().close.coerceAtLeast(1e-9)

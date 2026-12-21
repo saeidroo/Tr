@@ -72,8 +72,8 @@ object SameEngineBacktestEngine {
             if (mtfClosedBars.isEmpty()) {
                 missingNotes.add("تایم‌فریم‌های چندگانه خارجی در بازپخش ارسال نشده است")
             }
-            if (!historicalModel.metrics.purgedSplitVerified || historicalModel.metrics.validationStatus != "VALIDATED_PURGED_OOS") {
-                missingNotes.add("مدل تاریخی استفاده‌شده در بازپخش هنوز اعتبارسنجی Purged ندارد")
+            if (!HistoricalBrainEngine.isValidatedForTimeframe(historicalModel, timeframe)) {
+                missingNotes.add("مدل تاریخی تایم‌فریم $timeframe اعتبارسنجی Purged ندارد؛ در بازپخش رأی نمی‌دهد (اجماع ۵۰/۵۰)")
             }
         }
         val missingContextFa = missingNotes.joinToString(" · ")
@@ -460,12 +460,14 @@ object SameEngineBacktestEngine {
             mtfAlignments = mtfAlignments,
             news = replayNews,
             btcBars = btcSlice,
-            dailyClosedBars = dailySlice
+            dailyClosedBars = dailySlice,
+            nowSecOverride = barTimeSec
         )
         val historical = HistoricalBrainEngine.evaluate(
             closedBars = prefix,
             model = historicalModel,
-            btcBars = btcSlice
+            btcBars = btcSlice,
+            interval = timeframe
         )
         val (consensus, plan) = TriBrainConsensusEngine.buildConsensusAndPlan(
             tech = tech,

@@ -79,7 +79,7 @@ object GenesisLessonRegistry {
         spec(26, "volatility", "فشردگی و انفجار TTM Squeeze", GenesisEvidenceRole.DIRECTIONAL, listOf("bb", "keltner", "momentum"), "Engine[volatility_keltner_squeeze]", "رهاسازی فشردگی در جهت مومنتوم"),
         spec(27, "volatility", "خوشه‌بندی نوسان (Volatility Clustering)", GenesisEvidenceRole.RISK, listOf("bbWidthPct"), "clamp(7.8 - max(0, bbWidthPct - 14) * 0.35)", "گیت پایداری رژیم باندهای نوسان"),
         spec(28, "volatility", "ریسک سقوط ناگهانی (Downside Tail)", GenesisEvidenceRole.RISK, listOf("returns60"), "clamp(8.5 - max(0, |worstDropPct| - 3) * 0.85)", "گیت خطر دم چپ و اسپایک لیکوییدیشن"),
-        spec(29, "volatility", "نسبت شارپ و سورتینو تعدیل‌شده", GenesisEvidenceRole.DIRECTIONAL, listOf("meanRet60", "stdRet60", "downStd60"), "5 + tanh((sharpe + sortino) * 0.35) * 4.0", "بازدهی تعدیل‌شده با ریسک منفی"),
+        spec(29, "volatility", "نسبت شارپ و سورتینو سالانه‌شده", GenesisEvidenceRole.DIRECTIONAL, listOf("returns60", "contract.interval"), "5 + tanh((sharpeAnn + sortinoAnn) * 0.25) * 4.0 (سالانه‌سازی ۲۴/۷ بر اساس تایم‌فریم)", "بازدهی سالانه‌شده تعدیل‌شده با نوسان کل و منفی", reqs = "حداقل ۱۰ بازده معتبر و تایم‌فریم پشتیبانی‌شده"),
         spec(30, "volatility", "شوک قیمتی و پرش حداکثری", GenesisEvidenceRole.RISK, listOf("maxAbsJumpPct"), "clamp(8.4 - max(0, maxAbsJump - 4.5) * 0.7)", "گیت کنترل اسپایک‌های دستکاری‌شده"),
         spec(31, "volatility", "عمق افت از سقف (Max Drawdown)", GenesisEvidenceRole.RISK, listOf("closedBars[-120..-1]"), "clamp(8.6 - max(0, maxDdPct - 12) * 0.22)", "گیت افت حداکثری اخیر بدون جهت‌گیری"),
         spec(32, "volatility", "تاب‌آوری حجمی (RVOL)", GenesisEvidenceRole.QUALITY, listOf("rvol"), "clamp(5.5 + clamp(rvol - 0.8, -0.8, 2.5) * 1.4)", "گیت مشارکت واقعی حجمی بازار"),
@@ -118,14 +118,27 @@ object GenesisLessonRegistry {
         spec(57, "governance", "فیلتر فرسودگی و کشیدگی (Exhaustion)", GenesisEvidenceRole.RISK, listOf("close", "ema20", "atr14", "rsi14"), "clamp(8.8 - overext*1.8 - rsiExt*0.13)", "گیت جلوگیری از ورود دیرهنگام"),
         spec(58, "governance", "فیلتر هم‌راستایی روند کوتاه و بلند", GenesisEvidenceRole.DIRECTIONAL, listOf("close", "ema20", "ema50", "ema200"), "5 + stackAlign * 3.6", "هم‌سویی ساختار کوتاه و بلندمدت"),
         spec(59, "governance", "نسبت ساختار به نوسان (Signal/Noise)", GenesisEvidenceRole.DIRECTIONAL, listOf("close", "ema50", "atr14"), "5 + tanh((close - ema50) / (atr * 2.5)) * 3.6", "قدرت سیگنال خالص در برابر نویز ATR"),
-        spec(60, "governance", "یادگیری کندل تکمیل‌شده روز قبل (Prev-Day)", GenesisEvidenceRole.DIRECTIONAL, listOf("dailyClosedBars", "closedBars"), "PreviousDayCandleAnalyzer(بدنه، شدوها، حجم و شباهت بدون لوک‌اهد)", "تحلیل جامع کندل روزانه بسته‌شده قبل و تضاد با درون‌روزی", deps = listOf(1, 2, 3, 4), conflict = "daily_vs_intraday"),
+        spec(60, "governance", "یادگیری کندل تکمیل‌شده روز قبل (Prev-Day)", GenesisEvidenceRole.DIRECTIONAL, listOf("dailyClosedBars"), "PreviousDayCandleAnalyzer(کندل کامل و غیرتکراری تراز با 00:00 UTC؛ بدون جایگزین درون‌روزی)", "تحلیل جامع کندل روزانه بسته‌شده قبل و تضاد با درون‌روزی", reqs = "حداقل ۳ کندل روزانه بسته، غیرتکراری و تراز با 00:00 UTC", deps = listOf(1, 2, 3, 4), conflict = "daily_vs_intraday"),
         spec(61, "governance", "تایید فشار حجمی در جهت روند", GenesisEvidenceRole.DIRECTIONAL, listOf("last.close", "last.open", "rvol"), "5 + candleDir * (0.8 + rvolStrength * 2.4)", "تایید حرکت کندل با حجم نسبی"),
-        spec(62, "governance", "اجماع واقعی ۶ دامنه تحلیلی", GenesisEvidenceRole.DIRECTIONAL, listOf("domains[1..6]"), "avg(directionalAvg of domains 1..6)", "اجماع مستقل ۶ دامنه تحلیلی قبل از حاکمیت", deps = listOf(9, 13, 22, 26, 33, 41)),
+        spec(62, "governance", "اجماع واقعی ۶ دامنه تحلیلی", GenesisEvidenceRole.DIRECTIONAL, listOf("domains[1..6]"), "avg(directionalAvg of available domains 1..6)", "اجماع مستقل دامنه‌های دارای داده از میان ۶ دامنه تخصصی قبل از حاکمیت", deps = listOf(9, 13, 22, 26, 33, 41)),
         spec(63, "governance", "تخمین هزینه اجرا و اسلیپیج", GenesisEvidenceRole.RISK, listOf("atrPct"), "clamp(8.4 - max(0, atrPct - 4.0) * 0.6)", "گیت صرفه اقتصادی کارمزد و اسلیپیج"),
         spec(64, "governance", "ممیزی نهایی هماهنگی جنسیس", GenesisEvidenceRole.QUALITY, listOf("contract.integrityScore", "exhaustionQuality"), "clamp(integrity*5.0 + exhaustion*0.5)", "گیت نهایی کیفیت و انسجام جنسیس")
     )
 
     fun specById(id: Int): GenesisLessonSpec? = ALL_SPECS.firstOrNull { it.id == id }
+
+    /**
+     * Exact 24/7 crypto annualization factor (periods per 365-day year) for Sharpe/Sortino scaling.
+     * Returns null for unknown/unsupported intervals so callers fail closed instead of guessing sqrt(24).
+     */
+    fun periodsPerYearForTimeframe(interval: String): Double? = when (interval.trim().lowercase()) {
+        "15m" -> 365.0 * 96.0
+        "1h" -> 365.0 * 24.0
+        "4h" -> 365.0 * 6.0
+        "1d" -> 365.0
+        "1w" -> 365.0 / 7.0
+        else -> null
+    }
 }
 
 /**
@@ -140,16 +153,47 @@ object PreviousDayCandleAnalyzer {
         nowSecOverride: Long? = null
     ): PreviousDayCandleSummary {
         if (dailyClosedBars == null || dailyClosedBars.size < 3) {
-            return PreviousDayCandleSummary(available = false)
+            return PreviousDayCandleSummary(
+                available = false,
+                score0To10 = Double.NaN,
+                summaryFa = "داده کندل روزانه کامل برای روز قبل موجود نیست."
+            )
         }
         val nowSec = nowSecOverride ?: (System.currentTimeMillis() / 1000L)
-        // Double-guard: drop any daily bar whose 86400s window is not yet closed
-        val strictlyClosedDaily = dailyClosedBars
-            .filter { it.open > 0 && it.close > 0 && it.high >= it.low && (it.timeSec + 86400L) <= nowSec }
+        // Strict UTC gate: finite valid OHLCV, exact 00:00 UTC alignment, strictly closed 86400s window,
+        // and reject any duplicate UTC day timestamps completely (no ambiguous day bars allowed).
+        val validCandidates = dailyClosedBars.filter { c ->
+            c.timeSec > 0L &&
+                c.timeSec % 86_400L == 0L &&
+                (c.timeSec + 86_400L) <= nowSec &&
+                c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite() &&
+                c.volume.isFinite() && c.volume >= 0.0 &&
+                c.open > 0.0 && c.close > 0.0 &&
+                c.high >= max(c.open, c.close) &&
+                c.low <= min(c.open, c.close) &&
+                c.high >= c.low
+        }
+        val groupedByDay = validCandidates.groupBy { it.timeSec }
+        val duplicateDaysDropped = groupedByDay.values.count { it.size > 1 }
+        val strictlyClosedDaily = groupedByDay.values
+            .filter { it.size == 1 }
+            .map { it.first() }
             .sortedBy { it.timeSec }
 
         if (strictlyClosedDaily.size < 3) {
-            return PreviousDayCandleSummary(available = false)
+            val reason = when {
+                duplicateDaysDropped > 0 ->
+                    "کندل روزانه تکراری در تایم‌فریم UTC شناسایی شد؛ درس ۶۰ غیرفعال است."
+                validCandidates.isEmpty() ->
+                    "کندل روزانه کامل و تراز با 00:00 UTC موجود نیست؛ درس ۶۰ غیرفعال است."
+                else ->
+                    "تعداد کندل روزانه معتبر، غیرتکراری و بسته‌شده UTC کافی نیست (${strictlyClosedDaily.size}/3)."
+            }
+            return PreviousDayCandleSummary(
+                available = false,
+                score0To10 = Double.NaN,
+                summaryFa = reason
+            )
         }
 
         val lastIdx = strictlyClosedDaily.lastIndex
@@ -157,7 +201,7 @@ object PreviousDayCandleAnalyzer {
         val dayBefore = strictlyClosedDaily[lastIdx - 1]
         val twoDaysBefore = strictlyClosedDaily[lastIdx - 2]
 
-        val rng = prevDay.range
+        val rng = prevDay.range.coerceAtLeast(1e-9)
         val bodyRatio = (prevDay.body / rng).coerceIn(0.0, 1.0)
         val upperWickRatio = (prevDay.upperWick / rng).coerceIn(0.0, 1.0)
         val lowerWickRatio = (prevDay.lowerWick / rng).coerceIn(0.0, 1.0)

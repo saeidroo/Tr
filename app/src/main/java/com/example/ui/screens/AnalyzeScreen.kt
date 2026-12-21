@@ -592,25 +592,44 @@ fun AnalyzeScreen(
 
                     HorizontalDivider(color = StormBorder)
 
-                    // 3 Brains Progress Bars
+                    // Active Brains Progress Bars with exact normalized weights
+                    val wTechPct = (c.technicalWeight * 100).toInt()
+                    val wGenPct = (c.genesisWeight * 100).toInt()
+                    val wHistPct = (c.historicalWeight * 100).toInt()
+                    val histActive = analysis.historical.isParticipatingInConsensus
                     ScoreProgressBar(
-                        label = "مغز ۱: تکنیکال ۱۶ موتوره (${analysis.technical.direction.labelFa})",
+                        label = "مغز ۱: تکنیکال ۱۶ موتوره ($wTechPct% · ${analysis.technical.direction.labelFa})",
                         score0To100 = analysis.technical.score0To100,
                         color = directionColor(analysis.technical.direction),
                         trailingText = "${"%.1f".format(analysis.technical.score0To10)}/10"
                     )
                     ScoreProgressBar(
-                        label = "مغز ۲: جنسیس ۶۴ درس جهت‌دار (${analysis.genesis.direction.labelFa})",
+                        label = "مغز ۲: جنسیس ۶۴ درس جهت‌دار ($wGenPct% · ${analysis.genesis.direction.labelFa})",
                         score0To100 = analysis.genesis.directionalScore0To100,
                         color = directionColor(analysis.genesis.direction),
                         trailingText = "${"%.1f".format(analysis.genesis.directionalScore0To10)}/10 | کیفیت ${"%.1f".format(analysis.genesis.qualityGateScore0To10)}"
                     )
                     ScoreProgressBar(
-                        label = "مغز ۳: حافظه تاریخی (${analysis.historical.direction.labelFa})",
-                        score0To100 = analysis.historical.score0To100,
-                        color = directionColor(analysis.historical.direction),
-                        trailingText = "L ${(analysis.historical.longProb * 100).toInt()}% / S ${(analysis.historical.shortProb * 100).toInt()}%"
+                        label = if (histActive) {
+                            "مغز ۳: حافظه تاریخی ($wHistPct% · ${analysis.historical.direction.labelFa})"
+                        } else {
+                            "مغز ۳: حافظه تاریخی (۰٪ · ${analysis.historical.validationStatus})"
+                        },
+                        score0To100 = if (histActive) analysis.historical.score0To100 else 50.0,
+                        color = if (histActive) directionColor(analysis.historical.direction) else StormTextMuted,
+                        trailingText = if (histActive && analysis.historical.longProb.isFinite() && analysis.historical.shortProb.isFinite()) {
+                            "L ${(analysis.historical.longProb * 100).toInt()}% / S ${(analysis.historical.shortProb * 100).toInt()}%"
+                        } else {
+                            "بدون رأی (—)"
+                        }
                     )
+                    if (!histActive) {
+                        Text(
+                            text = c.calibrationStatusFa,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = WarnAmberGlow
+                        )
+                    }
 
                     if (c.vetoReasonsFa.isNotEmpty()) {
                         Surface(

@@ -81,7 +81,12 @@ data class StormUiState(
     val excludeMajorCoins: Boolean = true,
     val isTrackingRefreshing: Boolean = false,
     val lastTrackingCheckMs: Long = 0L,
-    val historicalModel: HistoricalModelState = HistoricalBrainEngine.defaultModelState(),
+    val historicalModel: HistoricalModelState = HistoricalBrainEngine.defaultModelState("4h"),
+    val historicalModelsByTf: Map<String, HistoricalModelState> = HistoricalBrainEngine.SUPPORTED_TIMEFRAMES.associateWith {
+        HistoricalBrainEngine.defaultModelState(it)
+    },
+    val selectedHistoricalTrainTimeframe: String = "4h",
+    val canRollbackHistoricalByTf: Map<String, Boolean> = emptyMap(),
     val radarModel: RadarModelState = RadarLearningEngine.defaultModelState(),
     val trainingProgress: TrainingProgress = TrainingProgress(),
     val deepAuditState: DeepAuditUiState = DeepAuditUiState.Idle,
@@ -95,7 +100,12 @@ data class StormUiState(
     val fullBacktestReport: com.example.domain.model.FullBacktestReport? = null,
     val radarCoverage: com.example.domain.model.RadarCoverageStats = com.example.domain.model.RadarCoverageStats(),
     val radarScanProgress: com.example.domain.model.RadarScanProgress = com.example.domain.model.RadarScanProgress()
-)
+) {
+    fun historicalModelFor(interval: String): HistoricalModelState {
+        val normTf = HistoricalBrainEngine.normalizeTimeframe(interval)
+        return historicalModelsByTf[normTf] ?: HistoricalBrainEngine.defaultModelState(normTf)
+    }
+}
 
 class StormViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -229,24 +239,30 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         genesisQualityScore = r.genesisQualityScore
     )
 
-    private suspend fun persistPromotedHistorical(model: HistoricalModelState, nowMs: Long) {
-        val json = ModelJsonSerializer.encodeHistorical(model)
+    private fun histModelKeyFor(tf: String): String =
+        "${KEY_HIST_MODEL}_${HistoricalBrainEngine.normalizeTimeframe(tf)}"
+
+    private suspend fun persistPromotedHistorical(tf: String, model: HistoricalModelState, nowMs: Long) {
+        val normTf = HistoricalBrainEngine.normalizeTimeframe(tf)
+        val tagged = model.copy(timeframe = normTf)
+        val key = histModelKeyFor(normTf)
+        val json = ModelJsonSerializer.encodeHistorical(tagged)
         val sha = ModelJsonSerializer.sha256Hex(json)
         val blob = ModelBlobEntity(
-            modelKey = KEY_HIST_MODEL,
+            modelKey = key,
             jsonPayload = json,
             updatedAtMs = nowMs,
             schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
             checksumSha256 = sha
         )
         val backup = ModelBackupEntity(
-            backupKey = "${KEY_HIST_MODEL}_$nowMs",
-            modelKey = KEY_HIST_MODEL,
+            backupKey = "${key}_$nowMs",
+            modelKey = key,
             jsonPayload = json,
             checksumSha256 = sha,
             schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
             createdAtMs = nowMs,
-            isChampion = true
+            isChampion = tagged.isChampion
         )
         dao.promoteModelAtomically(blob, backup)
     }
@@ -275,27 +291,39 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun loadPersistedModels() = withContext(Dispatchers.IO) {
         var recoveryNotice: String? = null
-        val histBlob = dao.getModelBlob(KEY_HIST_MODEL)
-        val hist = if (histBlob != null) {
-            val res = ModelJsonSerializer.decodeHistoricalChecked(histBlob.jsonPayload, histBlob.checksumSha256)
-            if (res.isValid) {
-                res.value
-            } else {
-                val backup = dao.getBackupsForModel(KEY_HIST_MODEL).firstNotNullOfOrNull { b ->
-                    ModelJsonSerializer.decodeHistoricalChecked(b.jsonPayload, b.checksumSha256)
-                        .takeIf { it.isValid }?.value
-                }
-                if (backup != null) {
-                    recoveryNotice = "مدل تاریخی معیوب از بکاپ قهرمان بازیابی شد."
-                    persistPromotedHistorical(backup, System.currentTimeMillis())
-                    backup
+        val histMap = LinkedHashMap<String, HistoricalModelState>()
+        val histRollbackMap = LinkedHashMap<String, Boolean>()
+
+        for (tf in HistoricalBrainEngine.SUPPORTED_TIMEFRAMES) {
+            val key = histModelKeyFor(tf)
+            val blob = dao.getModelBlob(key)
+            val loaded = if (blob != null) {
+                val res = ModelJsonSerializer.decodeHistoricalChecked(blob.jsonPayload, blob.checksumSha256)
+                if (res.isValid && HistoricalBrainEngine.normalizeTimeframe(res.value.timeframe) == tf && res.value.timeframe.isNotBlank()) {
+                    res.value
                 } else {
-                    recoveryNotice = "مدل تاریخی معیوب به نسخه پایه کالیبره‌شده بازگردانده شد."
-                    HistoricalBrainEngine.defaultModelState()
+                    val backup = dao.getBackupsForModel(key).firstNotNullOfOrNull { b ->
+                        ModelJsonSerializer.decodeHistoricalChecked(b.jsonPayload, b.checksumSha256)
+                            .takeIf { it.isValid && it.value.timeframe.isNotBlank() && HistoricalBrainEngine.normalizeTimeframe(it.value.timeframe) == tf }
+                            ?.value
+                    }
+                    if (backup != null) {
+                        recoveryNotice = recoveryNotice ?: "مدل تاریخی تایم‌فریم $tf از بکاپ قهرمان بازیابی شد."
+                        persistPromotedHistorical(tf, backup, System.currentTimeMillis())
+                        backup
+                    } else {
+                        if (!res.isValid) {
+                            recoveryNotice = recoveryNotice ?: "مدل تاریخی تایم‌فریم $tf معیوب بود و به پایه تأییدنشده بازنشانی شد."
+                        }
+                        HistoricalBrainEngine.defaultModelState(tf)
+                    }
                 }
+            } else {
+                HistoricalBrainEngine.defaultModelState(tf)
             }
-        } else {
-            HistoricalBrainEngine.defaultModelState()
+            histMap[tf] = loaded
+            val backups = dao.getBackupsForModel(key)
+            histRollbackMap[tf] = backups.any { it.createdAtMs != loaded.metrics.trainedAtMs }
         }
 
         val radarBlob = dao.getModelBlob(KEY_RADAR_MODEL)
@@ -320,28 +348,45 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             RadarLearningEngine.defaultModelState()
         }
 
-        val histBackups = dao.getBackupsForModel(KEY_HIST_MODEL)
-        val hasHistRollback = histBackups.any { it.createdAtMs != hist.metrics.trainedAtMs }
+        val selectedTf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
+        val activeHist = histMap[selectedTf] ?: HistoricalBrainEngine.defaultModelState(selectedTf)
+        val activeHistRollback = histRollbackMap[selectedTf] ?: false
         val radarBackups = dao.getBackupsForModel(KEY_RADAR_MODEL)
         val hasRadarRollback = radarBackups.any { it.createdAtMs != radar.metrics.trainedAtMs }
         _uiState.update {
             it.copy(
-                historicalModel = hist,
+                historicalModel = activeHist,
+                historicalModelsByTf = histMap,
+                canRollbackHistoricalByTf = histRollbackMap,
                 radarModel = radar,
-                canRollbackHistorical = hasHistRollback,
+                canRollbackHistorical = activeHistRollback,
                 canRollbackRadar = hasRadarRollback,
                 statusBannerFa = recoveryNotice ?: it.statusBannerFa
             )
         }
     }
 
+    fun selectHistoricalTrainTimeframe(tf: String) {
+        val normTf = HistoricalBrainEngine.normalizeTimeframe(tf)
+        _uiState.update { st ->
+            val model = st.historicalModelsByTf[normTf] ?: HistoricalBrainEngine.defaultModelState(normTf)
+            st.copy(
+                selectedHistoricalTrainTimeframe = normTf,
+                historicalModel = model,
+                canRollbackHistorical = st.canRollbackHistoricalByTf[normTf] ?: false
+            )
+        }
+    }
+
     fun rollbackHistoricalToPreviousChampion() {
         viewModelScope.launch(Dispatchers.IO) {
-            val current = _uiState.value.historicalModel
-            val candidateBackup = dao.getBackupsForModel(KEY_HIST_MODEL)
+            val tf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
+            val key = histModelKeyFor(tf)
+            val current = _uiState.value.historicalModelFor(tf)
+            val candidateBackup = dao.getBackupsForModel(key)
                 .firstOrNull { it.createdAtMs != current.metrics.trainedAtMs }
             if (candidateBackup == null) {
-                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی برای بازگشت (Rollback) یافت نشد.") }
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی برای تایم‌فریم $tf یافت نشد.") }
                 return@launch
             }
             val decoded = ModelJsonSerializer.decodeHistoricalChecked(
@@ -349,19 +394,27 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 candidateBackup.checksumSha256
             )
             if (!decoded.isValid) {
-                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی دارای خطای سلامت داده (SHA-256) است.") }
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی تایم‌فریم $tf دارای خطای سلامت داده (SHA-256) است.") }
                 return@launch
             }
-            val restored = decoded.value.copy(isChampion = true)
-            persistPromotedHistorical(restored, restored.metrics.trainedAtMs)
-            _uiState.update {
-                it.copy(
-                    historicalModel = restored,
-                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).any { b -> b.createdAtMs != restored.metrics.trainedAtMs },
-                    statusBannerFa = "مدل تاریخی به نسخه قهرمان قبلی (${restored.version}) بازگردانده شد."
+            val restored = decoded.value.copy(
+                timeframe = tf,
+                isChampion = HistoricalBrainEngine.isValidatedForTimeframe(decoded.value.copy(timeframe = tf), tf)
+            )
+            persistPromotedHistorical(tf, restored, restored.metrics.trainedAtMs)
+            val canRb = dao.getBackupsForModel(key).any { b -> b.createdAtMs != restored.metrics.trainedAtMs }
+            _uiState.update { st ->
+                st.copy(
+                    historicalModelsByTf = st.historicalModelsByTf + (tf to restored),
+                    canRollbackHistoricalByTf = st.canRollbackHistoricalByTf + (tf to canRb),
+                    historicalModel = if (st.selectedHistoricalTrainTimeframe == tf) restored else st.historicalModel,
+                    canRollbackHistorical = if (st.selectedHistoricalTrainTimeframe == tf) canRb else st.canRollbackHistorical,
+                    statusBannerFa = "مدل تاریخی تایم‌فریم $tf به نسخه قبلی (${restored.version}) بازگردانده شد."
                 )
             }
-            analyzeSymbol(forceRefresh = false)
+            if (_uiState.value.selectedInterval == tf) {
+                analyzeSymbol(forceRefresh = false)
+            }
         }
     }
 
@@ -581,10 +634,12 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             dailyClosedBars = dailyClosed
                         )
 
+                        val histModelForTf = _uiState.value.historicalModelFor(interval)
                         val historical = HistoricalBrainEngine.evaluate(
                             closedBars = closed,
-                            model = _uiState.value.historicalModel,
-                            btcBars = btcBars
+                            model = histModelForTf,
+                            btcBars = btcBars,
+                            interval = interval
                         )
 
                         val currentMarketTrend = _uiState.value.marketTrend
@@ -625,7 +680,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             symbol = batch.canonicalSymbol,
                             timeframe = interval,
                             closedBars = closed,
-                            historicalModel = _uiState.value.historicalModel,
+                            historicalModel = histModelForTf,
                             btcClosedBars = btcBars,
                             dailyClosedBars = dailyClosed,
                             mtfClosedBars = mtfClosedMap
@@ -846,7 +901,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 val output = withContext(Dispatchers.IO) {
                     radarEngine.runLiveScan(
                         radarModel = _uiState.value.radarModel,
-                        histModel = _uiState.value.historicalModel,
+                        histModel = _uiState.value.historicalModelFor(scanTf),
                         interval = scanTf,
                         excludeMajors = excludeMajors,
                         stormDao = dao,
@@ -1044,15 +1099,23 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
      * Live Multi-Year Walk-Forward Historical Brain Training on-device across 24 diverse multi-sector coins (parallel fetch!).
      * Uses Mutex guard, training checkpoints, and Champion vs Challenger promotion verification.
      */
-    fun trainHistoricalBrainLive() {
+    fun trainHistoricalBrainLive(
+        targetTimeframe: String = _uiState.value.selectedHistoricalTrainTimeframe
+    ) {
         if (!trainingMutex.tryLock()) {
             _uiState.update { it.copy(statusBannerFa = "یک فرآیند آموزش مدل هم‌اکنون در حال اجراست.") }
             return
         }
+        val normTf = HistoricalBrainEngine.normalizeTimeframe(targetTimeframe)
+        val maxBarsForTf = when (normTf) {
+            "1w" -> 500
+            "1d" -> 1800
+            else -> 1500
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
-                    trainingProgress = TrainingProgress(true, "Historical Brain V4.1", 0.02f, "در حال دریافت تاریخچه چندساله ۲۴ ارز از بخش‌های مختلف بازار...")
+                    trainingProgress = TrainingProgress(true, "Historical Brain ($normTf)", 0.02f, "در حال دریافت تاریخچه واقعی تایم‌فریم $normTf برای ۲۴ ارز...")
                 )
             }
             try {
@@ -1071,7 +1134,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             async {
                                 sem.withPermit {
                                     runCatching {
-                                        val bars = marketRepo.fetchHistoricalDaily(sym, maxBars = 1800)
+                                        val bars = marketRepo.fetchHistoricalForTimeframe(sym, normTf, maxBars = maxBarsForTf)
                                         if (bars.size >= 140) map[sym] = bars
                                     }
                                     val done = doneCount.incrementAndGet()
@@ -1080,9 +1143,9 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                                         it.copy(
                                             trainingProgress = TrainingProgress(
                                                 true,
-                                                "Historical Brain V4.1",
+                                                "Historical Brain ($normTf)",
                                                 p,
-                                                "دریافت تاریخچه چندساله $sym ($done/${leaders.size})..."
+                                                "دریافت تاریخچه $normTf نماد $sym ($done/${leaders.size})..."
                                             )
                                         )
                                     }
@@ -1092,8 +1155,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     dao.upsertCheckpoint(
                         TrainingCheckpointEntity(
-                            checkpointKey = "hist_fetch",
-                            payloadJson = "{\"fetchedSymbols\":${map.size}}",
+                            checkpointKey = "hist_fetch_$normTf",
+                            payloadJson = "{\"timeframe\":\"$normTf\",\"fetchedSymbols\":${map.size}}",
                             progress = 0.40f,
                             updatedAtMs = System.currentTimeMillis()
                         )
@@ -1101,31 +1164,32 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     LinkedHashMap(map)
                 }
 
-                val currentChampion = _uiState.value.historicalModel
+                val currentChampion = _uiState.value.historicalModelFor(normTf)
                 val trained = withContext(Dispatchers.Default) {
                     HistoricalBrainEngine.trainWalkForward(
                         symbolSeriesMap = seriesMap,
                         btcDaily = seriesMap["BTCUSDT"],
-                        dataSourceLabel = "دیتای زنده چندساله (${seriesMap.size} نماد چندبخشی - Walk-Forward V4.1)"
+                        dataSourceLabel = "دیتای زنده تایم‌فریم $normTf (${seriesMap.size} نماد - Purged Walk-Forward V4.1)",
+                        timeframe = normTf
                     ) { p, msg ->
                         _uiState.update {
-                            it.copy(trainingProgress = TrainingProgress(true, "Historical Brain V4.1", 0.40f + p * 0.58f, msg))
+                            it.copy(trainingProgress = TrainingProgress(true, "Historical Brain ($normTf)", 0.40f + p * 0.58f, msg))
                         }
                     }
                 }
 
                 val (promoted, promoReasonFa) = HistoricalBrainEngine.compareChallengerVsChampion(currentChampion, trained)
                 val nowMs = System.currentTimeMillis()
+                val key = histModelKeyFor(normTf)
                 withContext(Dispatchers.IO) {
                     if (promoted) {
-                        persistPromotedHistorical(trained, nowMs)
+                        persistPromotedHistorical(normTf, trained, nowMs)
                     } else {
-                        // Store challenger backup without overriding Champion blob
-                        val json = ModelJsonSerializer.encodeHistorical(trained.copy(isChampion = false))
+                        val json = ModelJsonSerializer.encodeHistorical(trained.copy(isChampion = false, timeframe = normTf))
                         dao.upsertModelBackup(
                             ModelBackupEntity(
-                                backupKey = "${KEY_HIST_MODEL}_challenger_$nowMs",
-                                modelKey = KEY_HIST_MODEL,
+                                backupKey = "${key}_challenger_$nowMs",
+                                modelKey = key,
                                 jsonPayload = json,
                                 checksumSha256 = ModelJsonSerializer.sha256Hex(json),
                                 schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
@@ -1134,29 +1198,33 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
-                    dao.deleteCheckpoint("hist_fetch")
+                    dao.deleteCheckpoint("hist_fetch_$normTf")
                 }
 
                 if (promoted) {
-                    _uiState.update {
-                        it.copy(
-                            historicalModel = trained,
-                            canRollbackHistorical = true,
-                            statusBannerFa = promoReasonFa
+                    _uiState.update { st ->
+                        st.copy(
+                            historicalModelsByTf = st.historicalModelsByTf + (normTf to trained),
+                            canRollbackHistoricalByTf = st.canRollbackHistoricalByTf + (normTf to true),
+                            historicalModel = if (st.selectedHistoricalTrainTimeframe == normTf) trained else st.historicalModel,
+                            canRollbackHistorical = if (st.selectedHistoricalTrainTimeframe == normTf) true else st.canRollbackHistorical,
+                            statusBannerFa = "[$normTf] $promoReasonFa"
                         )
                     }
-                    analyzeSymbol(forceRefresh = false)
+                    if (_uiState.value.selectedInterval == normTf) {
+                        analyzeSymbol(forceRefresh = false)
+                    }
                 } else {
                     _uiState.update {
-                        it.copy(statusBannerFa = promoReasonFa)
+                        it.copy(statusBannerFa = "[$normTf] $promoReasonFa")
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Historical training failed", e)
+                Log.e(TAG, "Historical training failed for $normTf", e)
                 _uiState.update {
-                    it.copy(statusBannerFa = "خطا در آموزش مدل تاریخی: ${e.localizedMessage}")
+                    it.copy(statusBannerFa = "خطا در آموزش مدل تاریخی ($normTf): ${e.localizedMessage}")
                 }
             } finally {
                 _uiState.update { it.copy(trainingProgress = TrainingProgress()) }
@@ -1331,24 +1399,32 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     return@launch
                 }
+                val targetTf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
                 val map = mapOf(fileName.substringBeforeLast(".").uppercase() to candles)
                 val (hist, radar) = withContext(Dispatchers.Default) {
-                    val h = HistoricalBrainEngine.trainWalkForward(map, null, "دیتای ورودی کاربر ($fileName)")
+                    val h = HistoricalBrainEngine.trainWalkForward(
+                        symbolSeriesMap = map,
+                        btcDaily = null,
+                        dataSourceLabel = "دیتای ورودی کاربر ($fileName - $targetTf)",
+                        timeframe = targetTf
+                    )
                     val r = RadarLearningEngine.trainWalkForward(map, null)
                     h to r
                 }
                 val nowMs = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {
-                    persistPromotedHistorical(hist, nowMs)
+                    persistPromotedHistorical(targetTf, hist, nowMs)
                     persistPromotedRadar(radar, nowMs + 1L)
                 }
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    st.copy(
+                        historicalModelsByTf = st.historicalModelsByTf + (targetTf to hist),
+                        canRollbackHistoricalByTf = st.canRollbackHistoricalByTf + (targetTf to true),
                         historicalModel = hist,
                         radarModel = radar,
                         canRollbackHistorical = true,
                         canRollbackRadar = true,
-                        statusBannerFa = "هر دو مدل روی ${candles.size} کندل از فایل $fileName آموزش و کالیبره شدند."
+                        statusBannerFa = "مدل تاریخی تایم‌فریم $targetTf و مدل رادار روی ${candles.size} کندل از $fileName ارزیابی شدند (${hist.metrics.validationStatus})."
                     )
                 }
             } catch (e: CancellationException) {
@@ -1367,17 +1443,28 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     fun resetModelsToCalibratedDefault() {
         viewModelScope.launch(Dispatchers.IO) {
             val nowMs = System.currentTimeMillis()
-            val h = HistoricalBrainEngine.defaultModelState()
+            val histMap = LinkedHashMap<String, HistoricalModelState>()
+            val rbMap = LinkedHashMap<String, Boolean>()
+            HistoricalBrainEngine.SUPPORTED_TIMEFRAMES.forEachIndexed { idx, tf ->
+                val def = HistoricalBrainEngine.defaultModelState(tf)
+                val ts = nowMs + idx
+                persistPromotedHistorical(tf, def, ts)
+                histMap[tf] = def
+                rbMap[tf] = dao.getBackupsForModel(histModelKeyFor(tf)).any { b -> b.createdAtMs != ts }
+            }
             val r = RadarLearningEngine.defaultModelState()
-            persistPromotedHistorical(h, nowMs)
-            persistPromotedRadar(r, nowMs + 1L)
+            val radarTs = nowMs + 10L
+            persistPromotedRadar(r, radarTs)
+            val selTf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
             _uiState.update {
                 it.copy(
-                    historicalModel = h,
+                    historicalModelsByTf = histMap,
+                    canRollbackHistoricalByTf = rbMap,
+                    historicalModel = histMap[selTf] ?: HistoricalBrainEngine.defaultModelState(selTf),
                     radarModel = r,
-                    canRollbackHistorical = dao.getBackupsForModel(KEY_HIST_MODEL).any { b -> b.createdAtMs != nowMs },
-                    canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != nowMs + 1L },
-                    statusBannerFa = "مدل‌ها به وزن‌های اولیه تأییدنشده (UNVALIDATED_BASELINE) بازنشانی شدند؛ تا آموزش Purged Walk-Forward کالیبره محسوب نمی‌شوند."
+                    canRollbackHistorical = rbMap[selTf] ?: false,
+                    canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != radarTs },
+                    statusBannerFa = "هر ۵ مدل تاریخی و مدل رادار به وزن‌های اولیه تأییدنشده (بدون آمار ساختگی) بازنشانی شدند."
                 )
             }
         }
@@ -1394,7 +1481,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     fun buildAuditBundleJson(): String =
         ModelJsonSerializer.buildAuditBundleJson(
             _uiState.value.analysis,
-            _uiState.value.historicalModel,
+            _uiState.value.historicalModelFor(_uiState.value.selectedInterval),
             _uiState.value.radarModel
         )
 }

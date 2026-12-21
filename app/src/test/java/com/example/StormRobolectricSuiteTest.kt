@@ -2,8 +2,11 @@ package com.example
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -239,8 +242,25 @@ class StormRobolectricSuiteTest {
         assertTrue(decodedOk.value.metrics.oosLongPrecision.isNaN())
         assertTrue(decodedOk.value.metrics.brierScore.isNaN())
         // Tamper JSON byte -> checksum mismatch must flag isValid = false
-        val tampered = ModelJsonSerializer.decodeHistoricalChecked(json.replace("UNVALIDATED-PRIOR-V4", "TAMPERED-V9"), sha)
+        val tampered = ModelJsonSerializer.decodeHistoricalChecked(json.replace("UNVALIDATED-PRIOR-1D-V4", "TAMPERED-V9"), sha)
         assertFalse("Tampered payload MUST fail SHA-256 verification", tampered.isValid)
+        assertEquals("1d", decodedOk.value.timeframe)
+        assertTrue(decodedOk.value.regimes.isEmpty())
+
+        // Zero-sample regimes must be omitted on encode and skipped on decode
+        val withZeroRegime = hist.copy(
+            timeframe = "4h",
+            regimes = mapOf(
+                "EMPTY|R" to com.example.domain.model.HistoricalRegimeStat("EMPTY|R", 0, Double.NaN, Double.NaN, Double.NaN),
+                "REAL|R" to com.example.domain.model.HistoricalRegimeStat("REAL|R", 18, 0.61, 0.39, 1.2)
+            )
+        )
+        val zJson = ModelJsonSerializer.encodeHistorical(withZeroRegime)
+        val zDecoded = ModelJsonSerializer.decodeHistoricalChecked(zJson, ModelJsonSerializer.sha256Hex(zJson))
+        assertTrue(zDecoded.isValid)
+        assertEquals("4h", zDecoded.value.timeframe)
+        assertFalse(zDecoded.value.regimes.containsKey("EMPTY|R"))
+        assertEquals(18, zDecoded.value.regimes["REAL|R"]?.sampleCount)
 
         // Malformed JSON must fail cleanly and fall back without crashing
         val malformed = ModelJsonSerializer.decodeRadarChecked("{broken_json")
@@ -304,6 +324,116 @@ class StormRobolectricSuiteTest {
         assertEquals(1, kucoin.size); assertEquals(107.0, kucoin[0].close, 1e-6)
         assertEquals(1, gate.size); assertEquals(108.0, gate[0].close, 1e-6)
         assertEquals(1, kraken.size); assertEquals(110.0, kraken[0].close, 1e-6)
+    }
+
+    @Test
+    fun yahooAndSilverFuturesParsers_preserveMissingAndZeroVolume() {
+        val repo = MarketDataRepository()
+
+        // 1. Yahoo chart: null/missing volume -> NaN, 0 -> 0.0, negative preserved, positive kept (never fabricated 1.0)
+        val yahooBody = """
+            {
+              "chart": {
+                "result": [{
+                  "timestamp": [1700006400, 1700010000, 1700013600, 1700017200],
+                  "indicators": {
+                    "quote": [{
+                      "open":   [30.0, 30.2, 30.4, 30.5],
+                      "high":   [30.5, 30.6, 30.7, 30.8],
+                      "low":    [29.8, 30.0, 30.1, 30.2],
+                      "close":  [30.2, 30.4, 30.5, 30.6],
+                      "volume": [null, 0, -5, 1250]
+                    }]
+                  }
+                }]
+              }
+            }
+        """.trimIndent()
+        val y1h = repo.parseYahooChartJson(yahooBody, "1h")
+        assertEquals(4, y1h.size)
+        assertTrue("null Yahoo volume must stay NaN (never 1.0)", y1h[0].volume.isNaN())
+        assertEquals("zero Yahoo volume must stay 0.0 (never coerced to 1.0)", 0.0, y1h[1].volume, 1e-12)
+        assertEquals("negative Yahoo volume must stay verbatim for auditor rejection", -5.0, y1h[2].volume, 1e-12)
+        assertEquals(1250.0, y1h[3].volume, 1e-12)
+
+        // Entire volume array missing from Yahoo quote -> every bar has NaN volume
+        val yahooNoVolBody = """
+            {
+              "chart": {
+                "result": [{
+                  "timestamp": [1700006400, 1700010000],
+                  "indicators": {
+                    "quote": [{
+                      "open":  [30.0, 30.2],
+                      "high":  [30.5, 30.6],
+                      "low":   [29.8, 30.0],
+                      "close": [30.2, 30.4]
+                    }]
+                  }
+                }]
+              }
+            }
+        """.trimIndent()
+        val yNoVol = repo.parseYahooChartJson(yahooNoVolBody, "1h")
+        assertEquals(2, yNoVol.size)
+        assertTrue(yNoVol.all { it.volume.isNaN() })
+
+        // 2. Resampling 1h -> 4h: if even one bar in a 4h bucket has NaN or negative volume, bucket volume is NaN
+        val bucket0 = 1_700_006_400L // aligned to 4h (14400)
+        val bucket1 = bucket0 + 14_400L
+        val y4h = repo.parseYahooChartJson(
+            """
+            {
+              "chart": {
+                "result": [{
+                  "timestamp": [$bucket0, ${bucket0 + 3600}, ${bucket0 + 7200}, $bucket1, ${bucket1 + 3600}],
+                  "indicators": {
+                    "quote": [{
+                      "open":   [30.0, 30.1, 30.2, 31.0, 31.1],
+                      "high":   [30.3, 30.4, 30.5, 31.3, 31.4],
+                      "low":    [29.9, 30.0, 30.1, 30.9, 31.0],
+                      "close":  [30.1, 30.2, 30.3, 31.1, 31.2],
+                      "volume": [100, null, 200, 50, 0]
+                    }]
+                  }
+                }]
+              }
+            }
+            """.trimIndent(),
+            "4h"
+        )
+        assertEquals(2, y4h.size)
+        assertTrue("4h bucket with one NaN volume bar must have NaN volume", y4h[0].volume.isNaN())
+        assertEquals("4h bucket with only valid volumes (including real 0) sums them", 50.0, y4h[1].volume, 1e-12)
+
+        // 3. Gate.io futures & MEXC futures Silver perpetual parsers drop invalid/negative volume
+        val gateFut = repo.parseGateFuturesBody(
+            """[
+                {"t":1700006400,"o":"31.0","h":"31.5","l":"30.8","c":"31.2","v":4200},
+                {"t":1700010000,"o":"31.2","h":"31.6","l":"31.0","c":"31.4","v":-10},
+                {"t":1700013600,"o":"31.4","h":"31.8","l":"31.1","c":"31.5","v":null}
+            ]"""
+        )
+        assertEquals(1, gateFut.size)
+        assertEquals(31.2, gateFut[0].close, 1e-6)
+        assertEquals(4200.0, gateFut[0].volume, 1e-6)
+
+        val mexcFut = repo.parseMexcFuturesBody(
+            """{
+                "success": true,
+                "data": {
+                    "time":  [1700006400, 1700010000, 1700013600],
+                    "open":  [31.0, 31.2, 31.4],
+                    "high":  [31.5, 31.6, 31.8],
+                    "low":   [30.8, 31.0, 31.1],
+                    "close": [31.2, 31.4, 31.5],
+                    "vol":   [3100.0, null, -2.0]
+                }
+            }"""
+        )
+        assertEquals(1, mexcFut.size)
+        assertEquals(31.2, mexcFut[0].close, 1e-6)
+        assertEquals(3100.0, mexcFut[0].volume, 1e-6)
     }
 
     // ---------------- PHASE 12 & 14: COMPOSE UI SMOKE VERIFICATION ----------------
@@ -520,5 +650,83 @@ class StormRobolectricSuiteTest {
         composeRule.onNodeWithTag("radar_lazy_column")
             .performScrollToNode(hasTestTag("radar_waiting_full_scan_card"))
         composeRule.onNodeWithTag("radar_waiting_full_scan_card").assertIsDisplayed()
+    }
+
+    @Test
+    fun labToolsScreen_displaysFiveHistoricalTimeframeChipsAndSelectsIndependently() {
+        var selectedTf = ""
+        val state = StormUiState(
+            analysis = sampleAnalysis(),
+            selectedHistoricalTrainTimeframe = "4h"
+        )
+
+        composeRule.setContent {
+            StormSignalTheme {
+                LabToolsScreen(
+                    state = state,
+                    episodes = emptyList(),
+                    signalHistory = emptyList(),
+                    onTrainHistoricalLive = {},
+                    onTrainRadarLive = {},
+                    onDailySelfLearn = {},
+                    onImportHistoryText = { _, _ -> },
+                    onResetModels = {},
+                    onRollbackHistorical = {},
+                    onRollbackRadar = {},
+                    onClearHistory = {},
+                    onBuildAuditJson = { "{}" },
+                    onOpenSymbol = {},
+                    onSelectHistoricalTimeframe = { selectedTf = it }
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        listOf("15m", "1h", "4h", "1d", "1w").forEach { tf ->
+            composeRule.onNodeWithTag("hist_tf_chip_$tf").performScrollTo().assertIsDisplayed()
+        }
+        composeRule.onNodeWithTag("hist_tf_chip_15m").performClick()
+        assertEquals("15m", selectedTf)
+        composeRule.onNodeWithTag("hist_tf_chip_1w").performScrollTo().performClick()
+        assertEquals("1w", selectedTf)
+    }
+
+    @Test
+    fun genesisScreen_filtersAndDisplaysUnavailableLessonsCleanly() {
+        val base = sampleAnalysis()
+        val updatedLessons = base.genesis.lessons.map { l ->
+            if (l.id == 60) {
+                l.copy(
+                    available = false,
+                    score0To10 = Double.NaN,
+                    stance = SignalDirection.NEUTRAL,
+                    metricText = "PrevDay=N/A",
+                    unavailableReasonFa = "کندل روزانه کامل UTC موجود نیست"
+                )
+            } else l
+        }
+        val state = StormUiState(
+            analysis = base.copy(
+                genesis = base.genesis.copy(
+                    lessons = updatedLessons,
+                    availableLessonCount = updatedLessons.count { it.available },
+                    unavailableLessonCount = updatedLessons.count { !it.available }
+                )
+            )
+        )
+
+        composeRule.setContent {
+            StormSignalTheme {
+                com.example.ui.screens.GenesisScreen(state = state)
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("genesis_lazy_column").performScrollToNode(hasTestTag("genesis_filter_row"))
+        composeRule.onNodeWithTag("genesis_filter_row").performScrollToNode(hasTestTag("genesis_filter_UNAVAIL"))
+        composeRule.onNodeWithTag("genesis_filter_UNAVAIL").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("genesis_lazy_column").performScrollToNode(hasTestTag("genesis_lesson_60"))
+        composeRule.onNodeWithTag("genesis_lesson_60")
+            .assertIsDisplayed()
+            .assert(hasAnyDescendant(hasText("ناموجود")))
     }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -79,10 +80,11 @@ fun GenesisScreen(
         g.lessons.filter { lesson ->
             val matchDomain = selectedDomain == null || lesson.domainId == selectedDomain
             val matchMode = when (filterMode) {
-                "DIR" -> lesson.isDirectional
-                "GATE" -> !lesson.isDirectional
-                "BULL" -> lesson.isDirectional && lesson.stance == SignalDirection.LONG
-                "BEAR" -> lesson.isDirectional && lesson.stance == SignalDirection.SHORT
+                "DIR" -> lesson.isDirectional && lesson.available
+                "GATE" -> !lesson.isDirectional && lesson.available
+                "BULL" -> lesson.available && lesson.isDirectional && lesson.stance == SignalDirection.LONG
+                "BEAR" -> lesson.available && lesson.isDirectional && lesson.stance == SignalDirection.SHORT
+                "UNAVAIL" -> !lesson.available
                 else -> true
             }
             matchDomain && matchMode
@@ -90,7 +92,7 @@ fun GenesisScreen(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("genesis_lazy_column"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -123,13 +125,15 @@ fun GenesisScreen(
                         }
                         DirectionPill(g.direction)
                     }
+                    val riskTxt = if (g.riskScore0To10.isFinite()) "%.1f".format(g.riskScore0To10) else "—"
+                    val ctxTxt = if (g.contextualScore0To10.isFinite()) "%.1f".format(g.contextualScore0To10) else "—"
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         MetricBadge("جهت‌دار", "${"%.1f".format(g.directionalScore0To10)}/10", directionColor(g.direction), Modifier.weight(1f))
                         MetricBadge("گیت کیفیت", "${"%.1f".format(g.qualityGateScore0To10)}/10", AccentCyan, Modifier.weight(1f))
-                        MetricBadge("ریسک/زمینه", "${"%.1f".format(g.riskScore0To10)} / ${"%.1f".format(g.contextualScore0To10)}", StormTextPrimary, Modifier.weight(1f))
+                        MetricBadge("ریسک/زمینه", "$riskTxt / $ctxTxt", StormTextPrimary, Modifier.weight(1f))
                     }
                     Text(
-                        text = "رجیستری ممیزی: ${g.registryCount}/۶۴ درس فعال · دامنه‌ها: ${g.bullDomains} صعودی / ${g.bearDomains} نزولی",
+                        text = "فعال: ${g.availableLessonCount}/${g.registryCount} · ناموجود: ${g.unavailableLessonCount} · دامنه‌ها: ${g.bullDomains} صعودی / ${g.bearDomains} نزولی",
                         style = MaterialTheme.typography.labelSmall,
                         color = StormTextSecondary
                     )
@@ -214,8 +218,17 @@ fun GenesisScreen(
                     g.domains.forEach { d ->
                         val isSel = selectedDomain == d.id
                         val scoreShow = if (d.isQualityDomain) d.qualityAvg else d.directionalAvg
-                        val col = if (d.isQualityDomain) AccentIndigo else directionColor(d.stance)
-                        val tag = if (d.isQualityDomain) "گیت کیفیت" else d.stance.name
+                        val scoreValid = scoreShow.isFinite()
+                        val col = when {
+                            !scoreValid -> WarnAmber
+                            d.isQualityDomain -> AccentIndigo
+                            else -> directionColor(d.stance)
+                        }
+                        val tag = when {
+                            !scoreValid -> "ناموجود"
+                            d.isQualityDomain -> "گیت کیفیت"
+                            else -> d.stance.name
+                        }
                         Surface(
                             onClick = { selectedDomain = if (isSel) null else d.id },
                             shape = RoundedCornerShape(10.dp),
@@ -225,10 +238,10 @@ fun GenesisScreen(
                         ) {
                             Column(modifier = Modifier.padding(10.dp)) {
                                 ScoreProgressBar(
-                                    label = "${d.nameFa} ($tag)",
-                                    score0To100 = scoreShow * 10.0,
+                                    label = "${d.nameFa} ($tag · ${d.availableLessonCount}/${d.lessonCount} فعال)",
+                                    score0To100 = if (scoreValid) scoreShow * 10.0 else 0.0,
                                     color = col,
-                                    trailingText = "${"%.1f".format(scoreShow)}/10"
+                                    trailingText = if (scoreValid) "${"%.1f".format(scoreShow)}/10" else "—"
                                 )
                             }
                         }
@@ -239,20 +252,24 @@ fun GenesisScreen(
 
         // Lesson Type Filter Chips
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LazyRow(
+                modifier = Modifier.testTag("genesis_filter_row"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 val modes = listOf(
-                    "ALL" to "همه (۶۴)",
-                    "DIR" to "جهت‌دار (${g.lessons.count { it.isDirectional }})",
-                    "GATE" to "گیت کیفیت/ریسک (${g.lessons.count { !it.isDirectional }})",
+                    "ALL" to "همه (${g.lessons.size})",
+                    "DIR" to "جهت‌دار (${g.lessons.count { it.isDirectional && it.available }})",
+                    "GATE" to "گیت کیفیت/ریسک (${g.lessons.count { !it.isDirectional && it.available }})",
                     "BULL" to "صعودی",
-                    "BEAR" to "نزولی"
+                    "BEAR" to "نزولی",
+                    "UNAVAIL" to "ناموجود (${g.unavailableLessonCount})"
                 )
                 items(modes) { (k, lbl) ->
                     FilterChip(
                         selected = filterMode == k,
                         onClick = { filterMode = k },
                         label = { Text(lbl, style = MaterialTheme.typography.labelMedium) },
-                        modifier = Modifier.testTag("genesis_filter_$k"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("genesis_filter_$k"),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentCyanSoft,
                             selectedLabelColor = AccentCyan
@@ -272,17 +289,21 @@ fun GenesisScreen(
 
 @Composable
 private fun GenesisLessonCard(lesson: GenesisLesson) {
-    val col = if (!lesson.isDirectional) {
-        if (lesson.score0To10 >= 6.5) NeonCyan else NeonGold
-    } else {
-        when (lesson.stance) {
+    val isAvailable = lesson.available && lesson.score0To10.isFinite()
+    val col = when {
+        !isAvailable -> WarnAmber
+        !lesson.isDirectional -> if (lesson.score0To10 >= 6.5) NeonCyan else NeonGold
+        else -> when (lesson.stance) {
             SignalDirection.LONG -> NeonEmerald
             SignalDirection.SHORT -> NeonMagenta
             SignalDirection.NEUTRAL -> NeonGold
         }
     }
 
-    StormCard(borderColor = col.copy(alpha = 0.35f)) {
+    StormCard(
+        borderColor = col.copy(alpha = if (isAvailable) 0.35f else 0.45f),
+        modifier = Modifier.testTag("genesis_lesson_${lesson.id}")
+    ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -290,10 +311,13 @@ private fun GenesisLessonCard(lesson: GenesisLesson) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    NeonColorPill(text = "#${lesson.id}", color = NeonCyan)
+                    NeonColorPill(text = "#${lesson.id}", color = if (isAvailable) NeonCyan else WarnAmber)
                     Text(lesson.titleFa, style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
                 }
-                NeonColorPill(text = "${"%.1f".format(lesson.score0To10)}/10", color = col)
+                NeonColorPill(
+                    text = if (isAvailable) "${"%.1f".format(lesson.score0To10)}/10" else "ناموجود",
+                    color = col
+                )
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -302,12 +326,16 @@ private fun GenesisLessonCard(lesson: GenesisLesson) {
                 Text(
                     text = "${lesson.role.labelFa} · ${lesson.domainNameFa}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (lesson.isDirectional) StormTextSecondary else NeonPurple
+                    color = if (!isAvailable) WarnAmberGlow else if (lesson.isDirectional) StormTextSecondary else NeonPurple
                 )
                 Text(lesson.metricText, style = MonoNumberStyle.copy(fontSize = 11.sp), color = StormTextPrimary)
             }
-            Text(lesson.explanationFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary)
-            if (lesson.conflictsWithFa.isNotBlank()) {
+            Text(
+                text = if (isAvailable) lesson.explanationFa else lesson.unavailableReasonFa.ifBlank { lesson.explanationFa },
+                style = MaterialTheme.typography.bodySmall,
+                color = StormTextSecondary
+            )
+            if (isAvailable && lesson.conflictsWithFa.isNotBlank()) {
                 Text(
                     text = "تعارض: ${lesson.conflictsWithFa}",
                     style = MaterialTheme.typography.labelSmall,

@@ -53,6 +53,7 @@ object ModelJsonSerializer {
         val root = JSONObject()
         root.put("schemaVersion", SCHEMA_VERSION)
         root.put("version", m.version)
+        root.put("timeframe", m.timeframe)
         root.put("longWeights", encodeLogistic(m.longWeights))
         root.put("shortWeights", encodeLogistic(m.shortWeights))
         root.put("featureMeans", encodeDoubleList(m.featureMeans))
@@ -66,15 +67,14 @@ object ModelJsonSerializer {
         calObj.put("calibrationSamples", m.calibration.calibrationSamples)
         root.put("calibration", calObj)
         val regArr = JSONArray()
-        m.regimes.values.forEach { r ->
-            regArr.put(
-                JSONObject()
-                    .put("k", r.regimeKey)
-                    .put("n", r.sampleCount)
-                    .put("l", r.longHitRate)
-                    .put("s", r.shortHitRate)
-                    .put("a", r.avgForwardReturnPct)
-            )
+        m.regimes.values.filter { it.sampleCount > 0 }.forEach { r ->
+            val obj = JSONObject()
+                .put("k", r.regimeKey)
+                .put("n", r.sampleCount)
+            putNullableDouble(obj, "l", r.longHitRate)
+            putNullableDouble(obj, "s", r.shortHitRate)
+            putNullableDouble(obj, "a", r.avgForwardReturnPct)
+            regArr.put(obj)
         }
         root.put("regimes", regArr)
         val metObj = JSONObject()
@@ -138,8 +138,17 @@ object ModelJsonSerializer {
             val regArr = root.getJSONArray("regimes")
             for (i in 0 until regArr.length()) {
                 val o = regArr.getJSONObject(i)
-                val k = o.getString("k")
-                regMap[k] = HistoricalRegimeStat(k, o.getInt("n"), o.getDouble("l"), o.getDouble("s"), o.getDouble("a"))
+                val cnt = o.optInt("n", 0)
+                if (cnt > 0) {
+                    val k = o.getString("k")
+                    regMap[k] = HistoricalRegimeStat(
+                        regimeKey = k,
+                        sampleCount = cnt,
+                        longHitRate = optNullableDouble(o, "l"),
+                        shortHitRate = optNullableDouble(o, "s"),
+                        avgForwardReturnPct = optNullableDouble(o, "a")
+                    )
+                }
             }
             val met = root.getJSONObject("metrics")
             val calObj = root.optJSONObject("calibration")
@@ -194,7 +203,8 @@ object ModelJsonSerializer {
                 featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
                 featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
                 calibration = calCfg,
-                isChampion = root.optBoolean("isChampion", false)
+                isChampion = root.optBoolean("isChampion", false),
+                timeframe = root.optString("timeframe", "")
             )
             DecodeOutcome(state, isValid = true)
         }.getOrElse { err ->

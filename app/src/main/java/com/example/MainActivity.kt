@@ -278,6 +278,7 @@ private fun StormSignalApp(
                             episodes = episodes,
                             signalHistory = history,
                             onTrainHistoricalLive = { viewModel.trainHistoricalBrainLive() },
+                            onSelectHistoricalTimeframe = { tf -> viewModel.selectHistoricalTrainTimeframe(tf) },
                             onTrainRadarLive = { viewModel.trainRadarModelLive() },
                             onDailySelfLearn = { viewModel.runDailySelfLearning() },
                             onImportHistoryText = { text, name -> viewModel.importAndTrainCustomHistory(text, name) },

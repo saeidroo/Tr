@@ -384,10 +384,18 @@ object IndicatorMath {
     fun obv(bars: List<Candle>): List<Double> {
         if (bars.isEmpty()) return emptyList()
         val out = DoubleArray(bars.size)
+        var broken = !bars[0].volume.isFinite() || bars[0].volume < 0.0
+        if (broken) out[0] = Double.NaN
         for (i in 1 until bars.size) {
+            val vol = bars[i].volume
+            if (broken || !vol.isFinite() || vol < 0.0) {
+                broken = true
+                out[i] = Double.NaN
+                continue
+            }
             out[i] = when {
-                bars[i].close > bars[i - 1].close -> out[i - 1] + bars[i].volume
-                bars[i].close < bars[i - 1].close -> out[i - 1] - bars[i].volume
+                bars[i].close > bars[i - 1].close -> out[i - 1] + vol
+                bars[i].close < bars[i - 1].close -> out[i - 1] - vol
                 else -> out[i - 1]
             }
         }
@@ -399,6 +407,9 @@ object IndicatorMath {
     fun volumeProfile(bars: List<Candle>, lookback: Int = 96, bins: Int = 24): VolumeProfile {
         val slice = bars.takeLast(min(bars.size, lookback))
         if (slice.isEmpty()) return VolumeProfile(0.0, 0.0, 0.0)
+        if (slice.any { !it.volume.isFinite() || it.volume < 0.0 }) {
+            return VolumeProfile(Double.NaN, Double.NaN, Double.NaN)
+        }
         val minP = slice.minOf { it.low }
         val maxP = slice.maxOf { it.high }
         if (maxP - minP <= 1e-12) return VolumeProfile(minP, maxP, minP)
@@ -406,11 +417,14 @@ object IndicatorMath {
         val hist = DoubleArray(bins)
         var totalVol = 0.0
         for (b in slice) {
+            if (b.volume <= 0.0) continue
             val tp = (b.high + b.low + b.close) / 3.0
             val idx = ((tp - minP) / step).toInt().coerceIn(0, bins - 1)
-            val w = b.volume.coerceAtLeast(1e-9)
-            hist[idx] += w
-            totalVol += w
+            hist[idx] += b.volume
+            totalVol += b.volume
+        }
+        if (totalVol <= 1e-12) {
+            return VolumeProfile(Double.NaN, Double.NaN, Double.NaN)
         }
         var pocIdx = 0
         for (i in 1 until bins) {

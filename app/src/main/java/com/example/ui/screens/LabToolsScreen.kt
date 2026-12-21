@@ -4,7 +4,9 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,12 +14,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileUpload
@@ -97,6 +103,7 @@ fun LabToolsScreen(
     episodes: List<RadarEpisode>,
     signalHistory: List<SignalHistoryEntity>,
     onTrainHistoricalLive: () -> Unit,
+    onSelectHistoricalTimeframe: (String) -> Unit = {},
     onTrainRadarLive: () -> Unit,
     onDailySelfLearn: () -> Unit,
     onImportHistoryText: (rawText: String, fileName: String) -> Unit,
@@ -167,24 +174,63 @@ fun LabToolsScreen(
 
         when (subTab) {
             0 -> {
-                // Historical Brain Lab
-                val h = state.historicalModel
+                // Historical Brain Lab (independent model & validation per timeframe)
+                val selectedTf = state.selectedHistoricalTrainTimeframe
+                val h = state.historicalModelFor(selectedTf)
                 item {
                     SectionHeader(
-                        title = "آزمایشگاه آموزش حافظه تاریخی (Walk-Forward)",
-                        subtitle = "متوازن‌سازی کلاس‌ها (حذف بایاس دائمی شورت و PF=0.63 نسخه قبلی)"
+                        title = "آزمایشگاه آموزش حافظه تاریخی (مستقل هر تایم‌فریم)",
+                        subtitle = "تا پیش از اعتبارسنجی مستقل هر تایم‌فریم، خروجی آن INSUFFICIENT_VALIDATION است و رأی نمی‌دهد"
                     )
                     Spacer(Modifier.height(4.dp))
-                    StormCard {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val valPillText = when (h.metrics.validationStatus) {
-                                "VALIDATED_PURGED_OOS" -> "اعتبارسنجی Purged OOS معتبر"
-                                "INSUFFICIENT_VALIDATION" -> "اعتبارسنجی ناکافی (رد ارتقا)"
-                                else -> "مدل پایه تأییدنشده"
-                            }
-                            val valPillColor = when (h.metrics.validationStatus) {
+                    LazyRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("hist_tf_selector_row"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(com.example.domain.engine.HistoricalBrainEngine.SUPPORTED_TIMEFRAMES) { tf ->
+                            val tfModel = state.historicalModelFor(tf)
+                            val dotColor = when (tfModel.metrics.validationStatus) {
                                 "VALIDATED_PURGED_OOS" -> BullEmeraldGlow
                                 "INSUFFICIENT_VALIDATION" -> BearCrimsonGlow
+                                else -> WarnAmberGlow
+                            }
+                            FilterChip(
+                                selected = selectedTf == tf,
+                                onClick = { onSelectHistoricalTimeframe(tf) },
+                                leadingIcon = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(dotColor)
+                                    )
+                                },
+                                label = { Text(tf, style = MonoNumberStyle.copy(fontSize = 12.sp)) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("hist_tf_chip_$tf"),
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AccentCyanSoft,
+                                    selectedLabelColor = AccentCyan
+                                )
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    StormCard {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            val tfValidated = com.example.domain.engine.HistoricalBrainEngine.isValidatedForTimeframe(h, selectedTf)
+                            val valPillText = when {
+                                tfValidated -> "[$selectedTf] اعتبارسنجی Purged OOS معتبر"
+                                h.metrics.validationStatus == "INSUFFICIENT_VALIDATION" -> "[$selectedTf] INSUFFICIENT_VALIDATION (بدون رأی)"
+                                else -> "[$selectedTf] مدل پایه تأییدنشده (بدون رأی)"
+                            }
+                            val valPillColor = when {
+                                tfValidated -> BullEmeraldGlow
+                                h.metrics.validationStatus == "INSUFFICIENT_VALIDATION" -> BearCrimsonGlow
                                 else -> WarnAmberGlow
                             }
                             NeonColorPill(text = valPillText, color = valPillColor)
@@ -262,7 +308,7 @@ fun LabToolsScreen(
                                 )
                             }
                             Text(
-                                text = "تفکیک زمانی: Train=${h.metrics.trainSamples} · Val=${h.metrics.validationSamples} · Test=${h.metrics.testSamples} · ${if (h.isChampion && h.metrics.championPromoted) "Champion معتبر" else "تأییدنشده / غیرقهرمان"}",
+                                text = "تفکیک زمانی: Train=${h.metrics.trainSamples} · Val=${h.metrics.validationSamples} · Test=${h.metrics.testSamples} · ${h.regimes.size} رژیم واقعی · ${if (tfValidated) "مشارکت ۳۰٪ در اجماع" else "بدون رأی (اجماع ۵۰/۵۰)"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = StormTextSecondary
                             )
@@ -272,12 +318,13 @@ fun LabToolsScreen(
                                 enabled = !state.trainingProgress.isRunning,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("train_historical_live_button"),
                                 colors = ButtonDefaults.buttonColors(containerColor = AccentCyan, contentColor = Color(0xFF070B14))
                             ) {
                                 Icon(Icons.Rounded.ModelTraining, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(stringResource(R.string.action_train_historical))
+                                Text("آموزش مستقل تایم‌فریم $selectedTf (Walk-Forward)")
                             }
 
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

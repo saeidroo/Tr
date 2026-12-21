@@ -29,9 +29,13 @@ object StrictIndicatorMath {
 
     private fun hasInvalidCandle(bars: List<Candle>): Boolean = bars.any {
         !it.open.isFinite() || !it.high.isFinite() || !it.low.isFinite() ||
-            !it.close.isFinite() || !it.volume.isFinite() || it.volume < 0.0 ||
+            !it.close.isFinite() ||
             it.open <= 0.0 || it.high <= 0.0 || it.low <= 0.0 || it.close <= 0.0 ||
             it.high < it.low
+    }
+
+    private fun hasMissingOrNegativeVolume(bars: List<Candle>): Boolean = bars.any {
+        !it.volume.isFinite() || it.volume < 0.0
     }
 
     fun smaSeries(values: List<Double>, period: Int): List<Double?> {
@@ -365,8 +369,8 @@ object StrictIndicatorMath {
             return IndicatorReading(null, IndicatorValidityStatus.INSUFFICIENT_BARS, period, bars.size)
         }
         val slice = bars.takeLast(period)
-        if (hasInvalidCandle(slice)) {
-            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, period, bars.size)
+        if (hasInvalidCandle(slice) || hasMissingOrNegativeVolume(slice)) {
+            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, period, bars.size, "حجم ناموجود یا نامعتبر است")
         }
         var mfvSum = 0.0
         var volSum = 0.0
@@ -389,8 +393,9 @@ object StrictIndicatorMath {
         if (bars.size < minBars) {
             return IndicatorReading(null, IndicatorValidityStatus.INSUFFICIENT_BARS, minBars, bars.size)
         }
-        if (hasInvalidCandle(bars.takeLast(minBars))) {
-            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, minBars, bars.size)
+        val mfiSlice = bars.takeLast(minBars)
+        if (hasInvalidCandle(mfiSlice) || hasMissingOrNegativeVolume(mfiSlice)) {
+            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, minBars, bars.size, "حجم ناموجود یا نامعتبر است")
         }
         var posFlow = 0.0
         var negFlow = 0.0
@@ -413,14 +418,18 @@ object StrictIndicatorMath {
         if (bars.size < minBars) {
             return IndicatorReading(null, IndicatorValidityStatus.INSUFFICIENT_BARS, minBars, bars.size)
         }
-        if (hasInvalidCandle(bars.takeLast(minBars))) {
-            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, minBars, bars.size)
+        val rvolSlice = bars.takeLast(minBars)
+        if (hasInvalidCandle(rvolSlice) || hasMissingOrNegativeVolume(rvolSlice)) {
+            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, minBars, bars.size, "حجم ناموجود یا نامعتبر است")
         }
         val lastVol = bars.last().volume
         val prev = bars.subList(bars.size - 1 - window, bars.size - 1)
         val avg = prev.map { it.volume }.average()
         if (!avg.isFinite() || avg <= 1e-12) {
             return IndicatorReading(null, IndicatorValidityStatus.ZERO_DENOMINATOR, minBars, bars.size, "میانگین حجم صفر است")
+        }
+        if (lastVol <= 1e-12) {
+            return IndicatorReading(null, IndicatorValidityStatus.ZERO_DENOMINATOR, minBars, bars.size, "حجم کندل فعلی صفر است")
         }
         val v = clampOrNull(lastVol / avg, 0.0, 25.0)
         return if (v != null) IndicatorReading(v, IndicatorValidityStatus.VALID, minBars, bars.size)
@@ -432,8 +441,8 @@ object StrictIndicatorMath {
             return IndicatorReading(null, IndicatorValidityStatus.INSUFFICIENT_BARS, 2, bars.size)
         }
         val slice = bars.takeLast(min(bars.size, window))
-        if (hasInvalidCandle(slice)) {
-            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, window, bars.size)
+        if (hasInvalidCandle(slice) || hasMissingOrNegativeVolume(slice)) {
+            return IndicatorReading(null, IndicatorValidityStatus.INVALID_INPUT, window, bars.size, "حجم ناموجود یا نامعتبر است")
         }
         var pvSum = 0.0
         var vSum = 0.0

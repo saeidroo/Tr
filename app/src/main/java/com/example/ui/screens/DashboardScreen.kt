@@ -546,8 +546,11 @@ fun DashboardScreen(
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Text("کالیبراسیون مدل‌های تاریخی و رادار", style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
+                        val validHistCount = com.example.domain.engine.HistoricalBrainEngine.SUPPORTED_TIMEFRAMES.count { tf ->
+                            com.example.domain.engine.HistoricalBrainEngine.isValidatedForTimeframe(state.historicalModelFor(tf), tf)
+                        }
                         Text(
-                            "تاریخی: ${state.historicalModel.version} (${state.historicalModel.metrics.validationStatus}) · رادار: ${state.radarModel.version} (${state.radarModel.metrics.validationStatus})",
+                            "تاریخی: $validHistCount/5 تایم‌فریم معتبر · رادار: ${state.radarModel.version} (${state.radarModel.metrics.validationStatus})",
                             style = MaterialTheme.typography.bodySmall,
                             color = StormTextSecondary,
                             maxLines = 2

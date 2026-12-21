@@ -612,17 +612,20 @@ class MarketDataRepository {
         val isCommodityFeed = source.startsWith("YAHOO") || isSilverSymbol(canonicalSymbol)
         val notes = mutableListOf<String>()
 
+        val allowMissingVolume = source.startsWith("YAHOO")
         var nanOrInfCount = 0
         var negativeVolumeCount = 0
         var rejectedInvalidOhlcCount = 0
+        var missingVolumeInputCount = 0
         val validBars = mutableListOf<Candle>()
         for (c in rawCandles) {
-            val allFinite = c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite() && c.volume.isFinite()
-            if (!allFinite) {
+            val ohlcFinite = c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite()
+            val volFinite = c.volume.isFinite()
+            if (!ohlcFinite || (!volFinite && !allowMissingVolume)) {
                 nanOrInfCount++
                 continue
             }
-            if (c.volume < 0.0) {
+            if (volFinite && c.volume < 0.0) {
                 negativeVolumeCount++
                 continue
             }
@@ -635,6 +638,7 @@ class MarketDataRepository {
                 rejectedInvalidOhlcCount++
                 continue
             }
+            if (!volFinite) missingVolumeInputCount++
             validBars.add(c)
         }
         val byTime = LinkedHashMap<Long, Candle>(validBars.size)
@@ -645,6 +649,7 @@ class MarketDataRepository {
         if (nanOrInfCount > 0) notes.add("حذف $nanOrInfCount کندل دارای مقدار NaN/Infinity")
         if (negativeVolumeCount > 0) notes.add("حذف $negativeVolumeCount کندل دارای حجم منفی")
         if (rejectedInvalidOhlcCount > 0) notes.add("حذف $rejectedInvalidOhlcCount کندل دارای ساختار OHLC نامعتبر")
+        if (missingVolumeInputCount > 0) notes.add("حجم ناموجود (NaN) در $missingVolumeInputCount کندل؛ موتورهای حجمی غیرفعال می‌شوند")
 
         var missingBars = 0
         var monotonicOk = true
@@ -687,9 +692,13 @@ class MarketDataRepository {
         val formingBar = if (isLastForming) last else null
         val closedBars = if (isLastForming) cleaned.dropLast(1) else cleaned
 
-        val zeroVolCount = closedBars.count { it.volume <= 0.0 }
-        val volumeOk = closedBars.isEmpty() || (zeroVolCount.toDouble() / closedBars.size) <= 0.25
-        if (!volumeOk) notes.add("حجم صفر غیرعادی در ${zeroVolCount} کندل")
+        val missingVolCount = closedBars.count { !it.volume.isFinite() }
+        val zeroVolCount = closedBars.count { it.volume.isFinite() && it.volume <= 0.0 }
+        val volumeOk = closedBars.isEmpty() || (missingVolCount == 0 && (zeroVolCount.toDouble() / closedBars.size) <= 0.25)
+        if (missingVolCount > 0) notes.add("حجم ناموجود (NaN) در $missingVolCount کندل بسته")
+        if (closedBars.isNotEmpty() && (zeroVolCount.toDouble() / closedBars.size) > 0.25) {
+            notes.add("حجم صفر غیرعادی در ${zeroVolCount} کندل")
+        }
 
         val lastClosedSec = closedBars.lastOrNull()?.timeSec
         val maxStaleSec = if (isCommodityFeed) 86400L * 5L else intervalSec * 4L
@@ -745,7 +754,8 @@ class MarketDataRepository {
                 rejectedInvalidOhlcCount = rejectedInvalidOhlcCount,
                 nanOrInfCount = nanOrInfCount,
                 negativeVolumeCount = negativeVolumeCount,
-                duplicateTimestampsRemoved = duplicateTimestampsRemoved
+                duplicateTimestampsRemoved = duplicateTimestampsRemoved,
+                missingVolumeCount = missingVolCount
             )
         )
     }
@@ -922,7 +932,7 @@ class MarketDataRepository {
         currentCoroutineContext().ensureActive()
         val canonical = normalizeSymbol(symbol)
         if (isSilverSymbol(canonical)) {
-            return runCatchingCancellable { fetchYahooChart("SI=F", "1d", range = "5y") }.getOrDefault(emptyList())
+            return fetchSilverHistoricalForTimeframe("1d", maxBars)
         }
         val all = LinkedHashMap<Long, Candle>()
         var endTimeMs: Long? = null
@@ -944,6 +954,44 @@ class MarketDataRepository {
             for (c in chunk) all[c.timeSec] = c
             val earliestSec = chunk.minOf { it.timeSec }
             endTimeMs = (earliestSec - 86400L) * 1000L
+            if (chunk.size < 950) break
+        }
+        return all.values.sortedBy { it.timeSec }
+    }
+
+    suspend fun fetchHistoricalForTimeframe(
+        symbol: String,
+        interval: String,
+        maxBars: Int = 1500
+    ): List<Candle> {
+        currentCoroutineContext().ensureActive()
+        val normTf = interval.trim().lowercase().ifBlank { "1d" }
+        if (normTf == "1d") return fetchHistoricalDaily(symbol, maxBars)
+        val canonical = normalizeSymbol(symbol)
+        val stepSec = intervalToSeconds(normTf).coerceAtLeast(60L)
+        if (isSilverSymbol(canonical)) {
+            return fetchSilverHistoricalForTimeframe(normTf, maxBars)
+        }
+        val all = LinkedHashMap<Long, Candle>()
+        var endTimeMs: Long? = null
+        val pages = (maxBars / 900).coerceIn(1, 3)
+        for (page in 0 until pages) {
+            currentCoroutineContext().ensureActive()
+            val endParam = endTimeMs?.let { "&endTime=$it" } ?: ""
+            val url = "https://data-api.binance.vision/api/v3/klines?symbol=$canonical&interval=$normTf&limit=1000$endParam"
+            val chunk = try {
+                parseBinanceArray(httpGet(url, 12_000L))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                if (page == 0) {
+                    runCatchingCancellable { fetchOkxKlines(canonical, normTf, 300) }.getOrDefault(emptyList())
+                } else emptyList()
+            }
+            if (chunk.isEmpty()) break
+            for (c in chunk) all[c.timeSec] = c
+            val earliestSec = chunk.minOf { it.timeSec }
+            endTimeMs = (earliestSec - stepSec) * 1000L
             if (chunk.size < 950) break
         }
         return all.values.sortedBy { it.timeSec }
@@ -998,8 +1046,24 @@ class MarketDataRepository {
     }
 
     private suspend fun fetchSilverGlance(): GlanceAsset {
-        val futures = fetchYahooSpotQuote("SILVER", "نقره (انس)", "SI=F", "XAGUSD")
-        if (futures.isLive && futures.price > 5.0) return futures
+        runCatchingCancellable {
+            val json = JSONObject(httpGet("https://fapi.binance.com/fapi/v1/ticker/24hr?symbol=XAGUSDT", 6_000L))
+            val price = parseFinitePositive(json.optString("lastPrice"))
+            if (price != null && price > 5.0) {
+                val chg = json.optString("priceChangePercent").toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+                return GlanceAsset("SILVER", "نقره (انس)", "XAGUSD", price, chg, "BINANCE_FUTURES", true, true)
+            }
+        }
+        runCatchingCancellable {
+            val root = JSONObject(httpGet("https://www.okx.com/api/v5/market/ticker?instId=XAG-USDT-SWAP", 6_000L))
+            val item = root.optJSONArray("data")?.optJSONObject(0)
+            val last = parseFinitePositive(item?.optString("last"))
+            if (last != null && last > 5.0) {
+                val open24 = parseFinitePositive(item?.optString("open24h")) ?: last
+                val chg = ((last - open24) / open24) * 100.0
+                return GlanceAsset("SILVER", "نقره (انس)", "XAGUSD", last, chg, "OKX_SWAP", true, true)
+            }
+        }
         try {
             val csv = httpGet("https://stooq.com/q/l/?s=xagusd&f=sd2t2ohlcv&h&e=csv", 7_000L)
             val lines = csv.trim().lines()
@@ -1015,6 +1079,8 @@ class MarketDataRepository {
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Exception) { /* ignore */ }
+        val futures = fetchYahooSpotQuote("SILVER", "نقره (انس)", "SI=F", "XAGUSD")
+        if (futures.isLive && futures.price > 5.0) return futures
         return fetchYahooSpotQuote("SILVER", "نقره (انس)", "SLV", "XAGUSD")
     }
 
@@ -1039,10 +1105,143 @@ class MarketDataRepository {
         }
     }
 
+    private suspend fun fetchBinanceFuturesSilverKlines(interval: String, limit: Int): List<Candle> {
+        val url = "https://fapi.binance.com/fapi/v1/klines?symbol=XAGUSDT&interval=$interval&limit=${limit.coerceIn(50, 1500)}"
+        return parseBinanceArray(httpGet(url, 10_000L))
+    }
+
+    private suspend fun fetchOkxSwapSilverKlines(interval: String, limit: Int): List<Candle> {
+        val bar = when (interval) {
+            "15m" -> "15m"
+            "1h" -> "1H"
+            "4h" -> "4H"
+            "1d" -> "1D"
+            "1w" -> "1Wutc"
+            else -> "1H"
+        }
+        val url = "https://www.okx.com/api/v5/market/candles?instId=XAG-USDT-SWAP&bar=$bar&limit=${limit.coerceIn(50, 300)}"
+        return parseOkxBody(httpGet(url, 10_000L))
+    }
+
+    private suspend fun fetchGateFuturesSilverKlines(interval: String, limit: Int): List<Candle> {
+        val url = "https://fx-api.gateio.ws/api/v4/futures/usdt/candlesticks?contract=XAG_USDT&interval=$interval&limit=${limit.coerceIn(50, 1000)}"
+        return parseGateFuturesBody(httpGet(url, 10_000L))
+    }
+
+    internal fun parseGateFuturesBody(body: String): List<Candle> {
+        val arr = JSONArray(body)
+        val out = ArrayList<Candle>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val timeSec = o.optLong("t", -1L)
+            val open = parseFinitePositive(o.optString("o")) ?: continue
+            val high = parseFinitePositive(o.optString("h")) ?: continue
+            val low = parseFinitePositive(o.optString("l")) ?: continue
+            val close = parseFinitePositive(o.optString("c")) ?: continue
+            val vol = if (o.has("v") && !o.isNull("v")) {
+                o.optDouble("v", Double.NaN).takeIf { it.isFinite() && it >= 0.0 } ?: continue
+            } else continue
+            if (timeSec <= 0L) continue
+            out.add(Candle(timeSec = timeSec, open = open, high = high, low = low, close = close, volume = vol))
+        }
+        return out.sortedBy { it.timeSec }
+    }
+
+    private suspend fun fetchMexcFuturesSilverKlines(interval: String): List<Candle> {
+        val mInt = when (interval) {
+            "15m" -> "Min15"
+            "1h" -> "Min60"
+            "4h" -> "Hour4"
+            "1d" -> "Day1"
+            "1w" -> "Week1"
+            else -> "Min60"
+        }
+        val url = "https://contract.mexc.com/api/v1/contract/kline/XAG_USDT?interval=$mInt"
+        return parseMexcFuturesBody(httpGet(url, 10_000L))
+    }
+
+    internal fun parseMexcFuturesBody(body: String): List<Candle> {
+        val root = JSONObject(body)
+        if (!root.optBoolean("success", true)) return emptyList()
+        val data = root.optJSONObject("data") ?: return emptyList()
+        val ts = data.optJSONArray("time") ?: return emptyList()
+        val opens = data.optJSONArray("open") ?: return emptyList()
+        val highs = data.optJSONArray("high") ?: return emptyList()
+        val lows = data.optJSONArray("low") ?: return emptyList()
+        val closes = data.optJSONArray("close") ?: return emptyList()
+        val vols = data.optJSONArray("vol") ?: return emptyList()
+        val out = ArrayList<Candle>(ts.length())
+        for (i in 0 until ts.length()) {
+            val timeSec = ts.optLong(i, -1L)
+            val open = opens.optDouble(i, Double.NaN)
+            val high = highs.optDouble(i, Double.NaN)
+            val low = lows.optDouble(i, Double.NaN)
+            val close = closes.optDouble(i, Double.NaN)
+            val vol = if (vols.isNull(i)) Double.NaN else vols.optDouble(i, Double.NaN)
+            if (timeSec <= 0L || !open.isFinite() || !high.isFinite() || !low.isFinite() || !close.isFinite()) continue
+            if (open <= 0.0 || high <= 0.0 || low <= 0.0 || close <= 0.0) continue
+            if (!vol.isFinite() || vol < 0.0) continue
+            out.add(Candle(timeSec = timeSec, open = open, high = high, low = low, close = close, volume = vol))
+        }
+        return out.sortedBy { it.timeSec }
+    }
+
+    private suspend fun fetchSilverHistoricalForTimeframe(normTf: String, maxBars: Int): List<Candle> {
+        val limit = maxBars.coerceIn(100, 1500)
+        val exchangeFetchers: List<Pair<String, suspend () -> List<Candle>>> = listOf(
+            "BINANCE_FUTURES" to { fetchBinanceFuturesSilverKlines(normTf, limit) },
+            "OKX_SWAP" to { fetchOkxSwapSilverKlines(normTf, minOf(limit, 300)) },
+            "GATE_FUTURES" to { fetchGateFuturesSilverKlines(normTf, minOf(limit, 1000)) },
+            "MEXC_FUTURES" to { fetchMexcFuturesSilverKlines(normTf) }
+        )
+        for ((name, call) in exchangeFetchers) {
+            currentCoroutineContext().ensureActive()
+            val bars = runCatchingCancellable { call() }.getOrDefault(emptyList())
+            if (bars.size >= 30) {
+                Log.i(TAG, "Silver historical $normTf loaded from $name (${bars.size} bars)")
+                return bars.takeLast(maxBars)
+            }
+        }
+        val range = when (normTf) {
+            "15m" -> "60d"
+            "1h" -> "730d"
+            "4h" -> "730d"
+            "1w" -> "10y"
+            else -> "5y"
+        }
+        return runCatchingCancellable { fetchYahooChart("SI=F", normTf, range = range) }.getOrDefault(emptyList())
+    }
+
     private suspend fun fetchSilverCandles(rawSymbol: String, interval: String, limit: Int): CandleBatch {
-        val sources = listOf("SI=F", "SLV")
         val errors = LinkedHashMap<String, String>()
-        for (ticker in sources) {
+        // Real exchange-reported OHLCV perpetual feeds FIRST (no Yahoo synthetic volume)
+        val exchangeSources: List<Pair<String, suspend () -> List<Candle>>> = listOf(
+            "BINANCE_FUTURES" to { fetchBinanceFuturesSilverKlines(interval, limit) },
+            "OKX_SWAP" to { fetchOkxSwapSilverKlines(interval, limit) },
+            "GATE_FUTURES" to { fetchGateFuturesSilverKlines(interval, limit) },
+            "MEXC_FUTURES" to { fetchMexcFuturesSilverKlines(interval) }
+        )
+        for ((src, call) in exchangeSources) {
+            currentCoroutineContext().ensureActive()
+            val start = System.currentTimeMillis()
+            try {
+                val raw = call()
+                val batch = buildAuditedBatch(rawSymbol, "XAGUSD", interval, src, raw.takeLast(limit))
+                if (!batch.contract.insufficientData) {
+                    recordHealth(src, true, System.currentTimeMillis() - start)
+                    return batch
+                }
+                errors[src] = "Insufficient bars (${batch.closedBars.size})"
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val msg = e.message ?: e::class.simpleName ?: "Unknown error"
+                errors[src] = msg
+                Log.w(TAG, "Silver exchange fetch failed for $src: $msg")
+            }
+        }
+        // Last-resort Yahoo fallback (missing volume stays Double.NaN, zero stays 0.0)
+        for (ticker in listOf("SI=F", "SLV")) {
             currentCoroutineContext().ensureActive()
             try {
                 val raw = fetchYahooChart(ticker, interval)
@@ -1055,7 +1254,7 @@ class MarketDataRepository {
             } catch (e: Exception) {
                 val msg = e.message ?: e::class.simpleName ?: "Unknown error"
                 errors["YAHOO($ticker)"] = msg
-                Log.w(TAG, "Silver Yahoo fetch failed for $ticker: $msg")
+                Log.w(TAG, "Silver Yahoo fallback failed for $ticker: $msg")
             }
         }
         throw CandlesFetchException(
@@ -1075,7 +1274,17 @@ class MarketDataRepository {
             else -> "1d" to (range ?: "2y")
         }
         val url = "https://query1.finance.yahoo.com/v8/finance/chart/$ticker?interval=$yInt&range=$yRange"
-        val root = JSONObject(httpGet(url, 10_000L))
+        return parseYahooChartJson(httpGet(url, 10_000L), interval)
+    }
+
+    /**
+     * Strict Yahoo chart JSON parser: NEVER fabricates volume = 1.0!
+     * - Missing / null / non-finite volume remains Double.NaN
+     * - Genuine reported 0.0 volume remains 0.0
+     * - Negative volume is preserved verbatim so the DataContract auditor rejects it
+     */
+    internal fun parseYahooChartJson(body: String, interval: String): List<Candle> {
+        val root = JSONObject(body)
         val res = root.getJSONObject("chart").getJSONArray("result").getJSONObject(0)
         val ts = res.getJSONArray("timestamp")
         val quote = res.getJSONObject("indicators").getJSONArray("quote").getJSONObject(0)
@@ -1083,10 +1292,16 @@ class MarketDataRepository {
         val highs = quote.getJSONArray("high")
         val lows = quote.getJSONArray("low")
         val closes = quote.getJSONArray("close")
-        val vols = quote.getJSONArray("volume")
+        val vols = quote.optJSONArray("volume")
         val list = mutableListOf<Candle>()
         for (i in 0 until ts.length()) {
             if (opens.isNull(i) || closes.isNull(i) || highs.isNull(i) || lows.isNull(i)) continue
+            val vol = if (vols == null || vols.isNull(i)) {
+                Double.NaN
+            } else {
+                val rawVol = vols.optDouble(i, Double.NaN)
+                if (rawVol.isFinite()) rawVol else Double.NaN
+            }
             list.add(
                 Candle(
                     timeSec = ts.getLong(i),
@@ -1094,25 +1309,27 @@ class MarketDataRepository {
                     high = highs.getDouble(i),
                     low = lows.getDouble(i),
                     close = closes.getDouble(i),
-                    volume = if (vols.isNull(i)) 1.0 else vols.optDouble(i, 1.0).coerceAtLeast(1.0)
+                    volume = vol
                 )
             )
         }
         return if (interval == "4h") resampleCandles(list, 14400L) else list
     }
 
-    private fun resampleCandles(bars: List<Candle>, bucketSec: Long): List<Candle> {
+    internal fun resampleCandles(bars: List<Candle>, bucketSec: Long): List<Candle> {
         if (bars.isEmpty()) return emptyList()
         return bars.groupBy { (it.timeSec / bucketSec) * bucketSec }
             .toSortedMap()
             .map { (bucketTime, group) ->
+                val anyInvalidVol = group.any { !it.volume.isFinite() || it.volume < 0.0 }
+                val bucketVol = if (anyInvalidVol) Double.NaN else group.sumOf { it.volume }
                 Candle(
                     timeSec = bucketTime,
                     open = group.first().open,
                     high = group.maxOf { it.high },
                     low = group.minOf { it.low },
                     close = group.last().close,
-                    volume = group.sumOf { it.volume }
+                    volume = bucketVol
                 )
             }
     }

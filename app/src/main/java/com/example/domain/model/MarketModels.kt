@@ -49,7 +49,8 @@ data class DataContract(
     val rejectedInvalidOhlcCount: Int = 0,
     val nanOrInfCount: Int = 0,
     val negativeVolumeCount: Int = 0,
-    val duplicateTimestampsRemoved: Int = 0
+    val duplicateTimestampsRemoved: Int = 0,
+    val missingVolumeCount: Int = 0
 )
 
 data class CandleBatch(
@@ -344,7 +345,9 @@ data class GenesisLesson(
     val explanationFa: String,
     val role: GenesisEvidenceRole = if (isDirectional) GenesisEvidenceRole.DIRECTIONAL else GenesisEvidenceRole.QUALITY,
     val evidenceQuality: Double = 1.0,
-    val conflictsWithFa: String = ""
+    val conflictsWithFa: String = "",
+    val available: Boolean = true,
+    val unavailableReasonFa: String = ""
 )
 
 data class GenesisDomainSummary(
@@ -354,7 +357,10 @@ data class GenesisDomainSummary(
     val directionalAvg: Double,
     val qualityAvg: Double,
     val stance: SignalDirection,
-    val lessonCount: Int
+    val lessonCount: Int,
+    val availableDirectionalCount: Int = 0,
+    val availableQualityCount: Int = 0,
+    val availableLessonCount: Int = lessonCount
 )
 
 data class Genesis64Result(
@@ -372,7 +378,9 @@ data class Genesis64Result(
     val previousDaySummary: PreviousDayCandleSummary? = null,
     val contextualScore0To10: Double = 5.0,
     val riskScore0To10: Double = 5.0,
-    val registryCount: Int = 64
+    val registryCount: Int = 64,
+    val availableLessonCount: Int = 64,
+    val unavailableLessonCount: Int = 0
 )
 
 data class LogisticWeights(
@@ -439,7 +447,8 @@ data class HistoricalModelState(
     val featureMeans: List<Double> = emptyList(),
     val featureStds: List<Double> = emptyList(),
     val calibration: CalibrationConfig = CalibrationConfig(),
-    val isChampion: Boolean = true
+    val isChampion: Boolean = false,
+    val timeframe: String = ""
 )
 
 data class HistoricalBrainResult(
@@ -453,7 +462,10 @@ data class HistoricalBrainResult(
     val regimeSummaryFa: String,
     val confidence: Double,
     val topDriversFa: List<String>,
-    val isProbabilityCalibrated: Boolean = false
+    val isProbabilityCalibrated: Boolean = false,
+    val timeframe: String = "",
+    val validationStatus: String = "INSUFFICIENT_VALIDATION",
+    val isParticipatingInConsensus: Boolean = false
 )
 
 data class RadarFeatureLift(

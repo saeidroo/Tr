@@ -145,29 +145,48 @@ class StormSignalEnginesTest {
 
     @Test
     fun historicalBrainIsUnbiasedSymmetricBetweenBullAndBear() {
-        val model = HistoricalBrainEngine.defaultModelState()
-        assertEquals(0, model.metrics.symbolsTrained)
-        assertEquals(0, model.metrics.totalSamples)
-        assertEquals("UNVALIDATED_BASELINE", model.metrics.validationStatus)
+        val unvalidated = HistoricalBrainEngine.defaultModelState("1h")
+        assertEquals(0, unvalidated.metrics.symbolsTrained)
+        assertEquals(0, unvalidated.metrics.totalSamples)
+        assertEquals("UNVALIDATED_BASELINE", unvalidated.metrics.validationStatus)
+        assertTrue("Unvalidated default must contain zero fabricated regimes", unvalidated.regimes.isEmpty())
         val bullBars = generateTrendBars(180, 50.0, +0.0060)
         val bearBars = generateTrendBars(180, 50.0, -0.0060)
 
-        val bullRes = HistoricalBrainEngine.evaluate(bullBars, model, bullBars)
-        val bearRes = HistoricalBrainEngine.evaluate(bearBars, model, bearBars)
+        val unvalRes = HistoricalBrainEngine.evaluate(bullBars, unvalidated, bullBars, interval = "1h")
+        assertEquals("INSUFFICIENT_VALIDATION", unvalRes.validationStatus)
+        assertFalse(unvalRes.isParticipatingInConsensus)
+        assertEquals(SignalDirection.NEUTRAL, unvalRes.direction)
+        assertTrue(unvalRes.longProb.isNaN() && unvalRes.shortProb.isNaN())
 
+        val validatedModel = unvalidated.copy(
+            metrics = unvalidated.metrics.copy(
+                validationStatus = "VALIDATED_PURGED_OOS",
+                purgedSplitVerified = true,
+                oosTradeCount = 24,
+                oosLongTradeCount = 12,
+                oosShortTradeCount = 12
+            )
+        )
+        val bullRes = HistoricalBrainEngine.evaluate(bullBars, validatedModel, bullBars, interval = "1h")
+        val bearRes = HistoricalBrainEngine.evaluate(bearBars, validatedModel, bearBars, interval = "1h")
+
+        assertTrue(bullRes.isParticipatingInConsensus && bearRes.isParticipatingInConsensus)
         assertEquals(SignalDirection.LONG, bullRes.direction)
         assertEquals(SignalDirection.SHORT, bearRes.direction)
         assertTrue("Bull netEdge > 0", bullRes.netEdge > 0.1)
         assertTrue("Bear netEdge < 0", bearRes.netEdge < -0.1)
 
-        // Verify walk-forward trainer produces conditional regime rates centered near 0.50 (sum == 1.0)
+        // Verify walk-forward trainer records only real empirical regimes (no fabricated 350-sample priors)
         val trained = HistoricalBrainEngine.trainWalkForward(
             symbolSeriesMap = mapOf("BULLUSDT" to generateTrendBars(260, 100.0, +0.003), "BEARUSDT" to generateTrendBars(260, 100.0, -0.003)),
             btcDaily = null,
-            dataSourceLabel = "TEST"
+            dataSourceLabel = "TEST",
+            timeframe = "1h"
         )
-        assertTrue("Trained regimes must stay properly scaled in [0.30..0.70]", trained.regimes.values.all {
-            it.longHitRate in 0.30..0.70 && it.shortHitRate in 0.30..0.70
+        assertEquals("1h", trained.timeframe)
+        assertTrue("No regime may have zero or fabricated 350-sample defaults", trained.regimes.values.all {
+            it.sampleCount > 0 && it.sampleCount != 350 && it.longHitRate in 0.0..1.0 && it.shortHitRate in 0.0..1.0
         })
     }
 
@@ -175,13 +194,16 @@ class StormSignalEnginesTest {
     fun consensusTradePlanNeverInvertsSlTpAndEnforcesHtfVeto() {
         val bearBars = generateTrendBars(180, 200.0, -0.0065)
         val tech = TechnicalBrainEngine.analyze(bearBars)
-        val hist = HistoricalBrainEngine.evaluate(bearBars, HistoricalBrainEngine.defaultModelState(), bearBars)
+        val hist = HistoricalBrainEngine.evaluate(bearBars, HistoricalBrainEngine.defaultModelState("1h"), bearBars, interval = "1h")
         val bearMtf = listOf("15m", "1h", "4h", "1d").map {
             TimeframeAlignment(it, SignalDirection.SHORT, 0.85, "نزولی", 33.0, 30.0, true)
         }
         val genesis = Genesis64Engine.evaluate(bearBars, tech, healthyContract(bearBars.size), bearMtf, neutralNews(), bearBars)
 
         val (consensus, plan) = TriBrainConsensusEngine.buildConsensusAndPlan(tech, genesis, hist, bearMtf, neutralNews())
+        assertEquals(0.50, consensus.technicalWeight, 1e-6)
+        assertEquals(0.50, consensus.genesisWeight, 1e-6)
+        assertEquals(0.00, consensus.historicalWeight, 1e-6)
         assertEquals(SignalDirection.SHORT, consensus.direction)
         assertTrue("marketRegimeFa must be populated", consensus.marketRegimeFa.isNotBlank())
         assertTrue("SHORT SL must be ABOVE entry", plan.sl > plan.entry)
