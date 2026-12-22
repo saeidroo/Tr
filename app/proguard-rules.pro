@@ -17,10 +17,7 @@
 -keep class com.stormsignal.app.domain.model.** { *; }
 -keep class com.stormsignal.app.data.local.ModelJsonSerializer { *; }
 
-# Protect Firebase App Check, Play Integrity, and Firebase AI Logic reflective entry points
--keep class com.google.firebase.appcheck.** { *; }
--keep class com.google.android.play.core.integrity.** { *; }
--keep class com.google.firebase.ai.** { *; }
+# Note: Firebase App Check, Firebase AI Logic, and Play Integrity were removed (offline deterministic architecture).
 
 # OkHttp / platform optional dependencies warnings suppression (standard)
 -dontwarn okhttp3.internal.platform.**

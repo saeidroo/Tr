@@ -326,51 +326,68 @@ class HistoricalAccuracyBenchmarkTest {
     }
 
     @Test
-    fun purgedOosEvaluator_enforcesChronologicalPurgeAndTieredSampleGates() {
-        // 1. Verify tiered minimum sample gates across all 5 timeframes
+    fun purgedOosEvaluator_enforcesStrict200PerSideAndPf150AndPurge() {
+        // 1. Verify unified strict acceptance gates across all 5 timeframes (aligned with SameEngineBacktestEngine)
         assertEquals(setOf("15m", "1h", "4h", "1d", "1w"), PurgedOosEvaluator.TIMEFRAME_GATES.keys)
-        assertEquals(120, PurgedOosEvaluator.TIMEFRAME_GATES["15m"]!!.minOosSignals)
-        assertEquals(90, PurgedOosEvaluator.TIMEFRAME_GATES["1h"]!!.minOosSignals)
-        assertEquals(60, PurgedOosEvaluator.TIMEFRAME_GATES["4h"]!!.minOosSignals)
-        assertEquals(35, PurgedOosEvaluator.TIMEFRAME_GATES["1d"]!!.minOosSignals)
-        assertEquals(15, PurgedOosEvaluator.TIMEFRAME_GATES["1w"]!!.minOosSignals)
+        for ((tf, gate) in PurgedOosEvaluator.TIMEFRAME_GATES) {
+            assertEquals("[$tf] minLongOosSignals must be 200", 200, gate.minLongOosSignals)
+            assertEquals("[$tf] minShortOosSignals must be 200", 200, gate.minShortOosSignals)
+            assertEquals("[$tf] minOosSignals must be 400", 400, gate.minOosSignals)
+            assertEquals("[$tf] minProfitFactor must be 1.50", 1.50, gate.minProfitFactor, 1e-9)
+        }
         assertEquals(3, PurgedOosEvaluator.TIMEFRAME_GATES["1w"]!!.minDistinctSymbols)
 
-        // 2. Verify barrier purge gap drops boundary-overlapping signals and marks VALIDATED_PURGED_OOS when gate met
+        // 2. Build a large chronological dataset spanning > 200 LONG and > 200 SHORT inside the final 20% OOS window
         val start = 1_700_000_000L
         val step = 604_800L // 1w
         val symbols = listOf("BTCUSDT", "ETHUSDT", "SOLUSDT")
-        val weeklyObs = (0 until 120).map { i ->
-            val win = i % 5 != 0
+        val total = 2_400
+        val strongObs = (0 until total).map { i ->
+            val dir = if (i % 2 == 0) SignalDirection.LONG else SignalDirection.SHORT
+            val win = i % 5 != 0 // 80% win rate -> PF > 1.50 easily
             SignalObservation(
                 symbol = symbols[i % symbols.size],
                 exchange = "binance",
                 timeframe = "1w",
                 timeSec = start + i * step,
-                direction = SignalDirection.LONG,
+                direction = dir,
                 confidence01 = if (win) 0.72 else 0.58,
                 outcomeWin = win,
                 realizedReturnPct = if (win) 3.0 else -2.0
             )
         }
-        val weeklyOk = PurgedOosEvaluator.evaluateObservations("1w", weeklyObs)
+        val weeklyOk = PurgedOosEvaluator.evaluateObservations("1w", strongObs)
         assertTrue("Purge gap must be verified", weeklyOk.purgeVerified)
         assertTrue("Purge gap must exclude overlapping boundary observations", weeklyOk.purgedCount > 0)
+        assertTrue("LONG OOS must be >= 200 (${weeklyOk.longCount})", weeklyOk.longCount >= 200)
+        assertTrue("SHORT OOS must be >= 200 (${weeklyOk.shortCount})", weeklyOk.shortCount >= 200)
+        assertTrue("Overall PF must be >= 1.50 (${weeklyOk.profitFactor})", weeklyOk.profitFactor >= 1.50)
         assertEquals(OosValidationStatus.VALIDATED_PURGED_OOS, weeklyOk.status)
         val wilson = requireNotNull(weeklyOk.wilson95)
         assertTrue(weeklyOk.hitRate in wilson.lower..wilson.upper)
-        assertTrue(weeklyOk.profitFactor.isFinite() && weeklyOk.profitFactor > 0.0)
         assertTrue(weeklyOk.brierScore.isFinite() && weeklyOk.brierScore in 0.0..1.0)
 
-        // 3. Same count on 15m fails the higher tiered 15m minimum (120 OOS signals / 4 symbols)
-        val tooFewFor15m = PurgedOosEvaluator.evaluateObservations("15m", weeklyObs.map { it.copy(timeframe = "15m", timeSec = start + (it.timeSec - start) / 672L) })
-        assertEquals(OosValidationStatus.INSUFFICIENT_VALIDATION, tooFewFor15m.status)
+        // 3. Long-only observations (0 SHORT) must fail closed as INSUFFICIENT_VALIDATION
+        val longOnly = strongObs.map { it.copy(direction = SignalDirection.LONG) }
+        assertEquals(OosValidationStatus.INSUFFICIENT_VALIDATION, PurgedOosEvaluator.evaluateObservations("1w", longOnly).status)
 
-        // 4. Low symbol diversity (< 3 symbols for 1w) fails closed
-        val singleSymWeekly = weeklyObs.map { it.copy(symbol = "BTCUSDT") }
+        // 4. Adequate count (>=200/side) but weak PF (< 1.50) must fail closed as INSUFFICIENT_VALIDATION
+        val weakPfObs = strongObs.map { o ->
+            val win = o.timeSec % (2 * step) == 0L
+            o.copy(outcomeWin = win, realizedReturnPct = if (win) 1.0 else -1.0)
+        }
+        val weakPfReport = PurgedOosEvaluator.evaluateObservations("1w", weakPfObs)
+        assertEquals(OosValidationStatus.INSUFFICIENT_VALIDATION, weakPfReport.status)
+
+        // 5. Small sample (120 observations) fails closed on all timeframes including 15m
+        val smallSample = strongObs.take(120)
+        assertEquals(OosValidationStatus.INSUFFICIENT_VALIDATION, PurgedOosEvaluator.evaluateObservations("15m", smallSample.map { it.copy(timeframe = "15m", timeSec = start + (it.timeSec - start) / 672L) }).status)
+
+        // 6. Low symbol diversity (< 3 symbols for 1w) fails closed
+        val singleSymWeekly = strongObs.map { it.copy(symbol = "BTCUSDT") }
         assertEquals(OosValidationStatus.INSUFFICIENT_VALIDATION, PurgedOosEvaluator.evaluateObservations("1w", singleSymWeekly).status)
 
-        // 5. Statistical helper checks
+        // 7. Statistical helper checks
         val ci = requireNotNull(PurgedOosEvaluator.wilson95Interval(wins = 50, total = 100))
         assertTrue(ci.lower in 0.39..0.42 && ci.upper in 0.58..0.61)
         assertEquals(2.0, PurgedOosEvaluator.computeProfitFactor(listOf(4.0, -2.0, 2.0, -1.0)), 1e-9)

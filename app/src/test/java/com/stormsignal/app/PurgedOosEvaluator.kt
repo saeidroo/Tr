@@ -1,6 +1,7 @@
 package com.stormsignal.app
 
 import com.stormsignal.app.data.network.MarketDataRepository
+import com.stormsignal.app.domain.engine.ExecutionCostPolicy
 import com.stormsignal.app.domain.engine.Genesis64Engine
 import com.stormsignal.app.domain.engine.HistoricalBrainEngine
 import com.stormsignal.app.domain.engine.TechnicalBrainEngine
@@ -26,9 +27,12 @@ data class TimeframeOosGate(
     val horizonBars: Int,
     val minWarmupBars: Int,
     val stepBars: Int,
-    val minOosSignals: Int,
+    val minLongOosSignals: Int,
+    val minShortOosSignals: Int,
+    val minProfitFactor: Double,
     val minDistinctSymbols: Int
 ) {
+    val minOosSignals: Int get() = minLongOosSignals + minShortOosSignals
     val purgeGapSec: Long get() = intervalSec * (horizonBars + 1L)
 }
 
@@ -55,6 +59,10 @@ data class PurgedOosReport(
     val valCount: Int,
     val purgedCount: Int,
     val testCount: Int,
+    val longCount: Int = 0,
+    val shortCount: Int = 0,
+    val longProfitFactor: Double = Double.NaN,
+    val shortProfitFactor: Double = Double.NaN,
     val distinctTestSymbols: Int,
     val exchangesCovered: Set<String>,
     val purgeGapSec: Long,
@@ -63,21 +71,28 @@ data class PurgedOosReport(
     val wilson95: WilsonInterval?,
     val profitFactor: Double,
     val brierScore: Double,
+    val feeSlippagePctPerTrade: Double = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT,
     val note: String
 )
 
 /**
  * Strict chronological 3-way Purged OOS evaluator across all 5 supported timeframes
- * (15m, 1h, 4h, 1d, 1w) with tiered minimum OOS sample & symbol diversity gates.
+ * (15m, 1h, 4h, 1d, 1w), aligned with SameEngineBacktestEngine acceptance gates:
+ * >= 200 resolved LONG AND >= 200 resolved SHORT OOS observations, plus PF >= 1.50
+ * overall and per side after fee/slippage deduction.
  */
 object PurgedOosEvaluator {
 
+    const val MIN_LONG_OOS_PER_TF = 200
+    const val MIN_SHORT_OOS_PER_TF = 200
+    const val MIN_PROFIT_FACTOR = 1.50
+
     val TIMEFRAME_GATES: Map<String, TimeframeOosGate> = linkedMapOf(
-        "15m" to TimeframeOosGate("15m", 900L, horizonBars = 12, minWarmupBars = 100, stepBars = 6, minOosSignals = 120, minDistinctSymbols = 4),
-        "1h" to TimeframeOosGate("1h", 3_600L, horizonBars = 12, minWarmupBars = 100, stepBars = 6, minOosSignals = 90, minDistinctSymbols = 4),
-        "4h" to TimeframeOosGate("4h", 14_400L, horizonBars = 12, minWarmupBars = 100, stepBars = 6, minOosSignals = 60, minDistinctSymbols = 4),
-        "1d" to TimeframeOosGate("1d", 86_400L, horizonBars = 10, minWarmupBars = 90, stepBars = 5, minOosSignals = 35, minDistinctSymbols = 4),
-        "1w" to TimeframeOosGate("1w", 604_800L, horizonBars = 6, minWarmupBars = 80, stepBars = 3, minOosSignals = 15, minDistinctSymbols = 3)
+        "15m" to TimeframeOosGate("15m", 900L, horizonBars = 12, minWarmupBars = 100, stepBars = 6, minLongOosSignals = MIN_LONG_OOS_PER_TF, minShortOosSignals = MIN_SHORT_OOS_PER_TF, minProfitFactor = MIN_PROFIT_FACTOR, minDistinctSymbols = 4),
+        "1h" to TimeframeOosGate("1h", 3_600L, horizonBars = 12, minWarmupBars = 100, stepBars = 6, minLongOosSignals = MIN_LONG_OOS_PER_TF, minShortOosSignals = MIN_SHORT_OOS_PER_TF, minProfitFactor = MIN_PROFIT_FACTOR, minDistinctSymbols = 4),
+        "4h" to TimeframeOosGate("4h", 14_400L, horizonBars = 12, minWarmupBars = 100, stepBars = 6, minLongOosSignals = MIN_LONG_OOS_PER_TF, minShortOosSignals = MIN_SHORT_OOS_PER_TF, minProfitFactor = MIN_PROFIT_FACTOR, minDistinctSymbols = 4),
+        "1d" to TimeframeOosGate("1d", 86_400L, horizonBars = 10, minWarmupBars = 90, stepBars = 5, minLongOosSignals = MIN_LONG_OOS_PER_TF, minShortOosSignals = MIN_SHORT_OOS_PER_TF, minProfitFactor = MIN_PROFIT_FACTOR, minDistinctSymbols = 4),
+        "1w" to TimeframeOosGate("1w", 604_800L, horizonBars = 6, minWarmupBars = 80, stepBars = 3, minLongOosSignals = MIN_LONG_OOS_PER_TF, minShortOosSignals = MIN_SHORT_OOS_PER_TF, minProfitFactor = MIN_PROFIT_FACTOR, minDistinctSymbols = 3)
     )
 
     fun wilson95Interval(wins: Int, total: Int): WilsonInterval? {
@@ -166,22 +181,36 @@ object PurgedOosEvaluator {
 
         val testSymbols = test.map { it.symbol }.toSet()
         val exchanges = sorted.map { it.exchange }.toSet()
+        val longTest = test.filter { it.direction == SignalDirection.LONG }
+        val shortTest = test.filter { it.direction == SignalDirection.SHORT }
         val wins = test.count { it.outcomeWin }
         val hitRate = if (test.isNotEmpty()) wins.toDouble() / test.size else Double.NaN
         val wilson = wilson95Interval(wins, test.size)
         val pf = computeProfitFactor(test.map { it.realizedReturnPct })
+        val longPf = computeProfitFactor(longTest.map { it.realizedReturnPct })
+        val shortPf = computeProfitFactor(shortTest.map { it.realizedReturnPct })
         val brier = computeBrierScore(test)
 
+        val pfOk = pf.isFinite() && pf >= gate.minProfitFactor
+        val longPfOk = longPf.isFinite() && longPf >= gate.minProfitFactor
+        val shortPfOk = shortPf.isFinite() && shortPf >= gate.minProfitFactor
+
         val meetsGate = purgeVerified &&
-            test.size >= gate.minOosSignals &&
+            longTest.size >= gate.minLongOosSignals &&
+            shortTest.size >= gate.minShortOosSignals &&
+            pfOk && longPfOk && shortPfOk &&
             testSymbols.size >= gate.minDistinctSymbols
 
         val status = if (meetsGate) OosValidationStatus.VALIDATED_PURGED_OOS else OosValidationStatus.INSUFFICIENT_VALIDATION
         val note = when {
             !purgeVerified -> "Barrier purge gap verification failed."
-            test.size < gate.minOosSignals -> "OOS signals ${test.size} < required ${gate.minOosSignals} for ${gate.timeframe}."
+            longTest.size < gate.minLongOosSignals -> "LONG OOS signals ${longTest.size} < required ${gate.minLongOosSignals} for ${gate.timeframe}."
+            shortTest.size < gate.minShortOosSignals -> "SHORT OOS signals ${shortTest.size} < required ${gate.minShortOosSignals} for ${gate.timeframe}."
+            !pfOk -> "Overall OOS Profit Factor ${"%.2f".format(pf)} < required ${"%.2f".format(gate.minProfitFactor)} for ${gate.timeframe}."
+            !longPfOk -> "LONG OOS Profit Factor ${"%.2f".format(longPf)} < required ${"%.2f".format(gate.minProfitFactor)} for ${gate.timeframe}."
+            !shortPfOk -> "SHORT OOS Profit Factor ${"%.2f".format(shortPf)} < required ${"%.2f".format(gate.minProfitFactor)} for ${gate.timeframe}."
             testSymbols.size < gate.minDistinctSymbols -> "Distinct OOS symbols ${testSymbols.size} < required ${gate.minDistinctSymbols} for ${gate.timeframe}."
-            else -> "Passed strict chronological Purged OOS gate."
+            else -> "Passed strict chronological Purged OOS gate (>=200 LONG & >=200 SHORT, PF>=1.50)."
         }
 
         return PurgedOosReport(
@@ -191,6 +220,10 @@ object PurgedOosEvaluator {
             valCount = validation.size,
             purgedCount = purgedCount,
             testCount = test.size,
+            longCount = longTest.size,
+            shortCount = shortTest.size,
+            longProfitFactor = longPf,
+            shortProfitFactor = shortPf,
             distinctTestSymbols = testSymbols.size,
             exchangesCovered = exchanges,
             purgeGapSec = gate.purgeGapSec,
@@ -199,6 +232,7 @@ object PurgedOosEvaluator {
             wilson95 = wilson,
             profitFactor = pf,
             brierScore = brier,
+            feeSlippagePctPerTrade = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT,
             note = note
         )
     }
@@ -257,7 +291,8 @@ object PurgedOosEvaluator {
                     val entry = bars[i].close
                     val endClose = bars[i + gate.horizonBars].close
                     val rawRetPct = ((endClose - entry) / entry) * 100.0
-                    val dirRetPct = if (consensus.direction == SignalDirection.LONG) rawRetPct else -rawRetPct
+                    val grossDirRetPct = if (consensus.direction == SignalDirection.LONG) rawRetPct else -rawRetPct
+                    val netDirRetPct = grossDirRetPct - ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
                     out.add(
                         SignalObservation(
                             symbol = loaded.entry.symbol,
@@ -266,8 +301,8 @@ object PurgedOosEvaluator {
                             timeSec = bars[i].timeSec,
                             direction = consensus.direction,
                             confidence01 = (consensus.confidence0To100 / 100.0).coerceIn(0.0, 1.0),
-                            outcomeWin = dirRetPct > 0.0,
-                            realizedReturnPct = dirRetPct
+                            outcomeWin = netDirRetPct > 0.0,
+                            realizedReturnPct = netDirRetPct
                         )
                     )
                 }
