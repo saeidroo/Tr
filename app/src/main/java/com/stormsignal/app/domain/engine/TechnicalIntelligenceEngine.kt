@@ -522,25 +522,25 @@ object TechnicalIntelligenceEngine {
             return PumpDumpPhase.ACCUMULATION_RISK
         }
 
-        // Active Pump / Breakout / Pre-Pump / Accumulation
+        // Active Pump / Breakout / Pre-Pump / Accumulation (never treat missing RVOL/CMF as confirmed!)
         if (pa.breakoutState == "BULLISH_BREAKOUT" && volExp) return PumpDumpPhase.BREAKOUT
-        if (ema20 != null && price > ema20 && (ema50 == null || ema20 > ema50) && ret3Atr >= 1.1 && (rvol == null || rvol >= 1.15)) {
+        if (ema20 != null && price > ema20 && (ema50 == null || ema20 > ema50) && ret3Atr >= 1.1 && rvol != null && rvol >= 1.15) {
             return PumpDumpPhase.ACTIVE_PUMP
         }
-        if (pos <= 0.58 && (squeezeOn || squeezeRelease) && (cmf == null || cmf >= 0.02) && (rvol == null || rvol >= 1.10) && ret3Atr in -0.4..1.4) {
+        if (pos <= 0.58 && (squeezeOn || squeezeRelease) && cmf != null && cmf >= 0.02 && rvol != null && rvol >= 1.10 && ret3Atr in -0.4..1.4) {
             return PumpDumpPhase.PRE_PUMP
         }
-        if (pos <= 0.42 && squeezeOn && (cmf == null || cmf >= 0.0)) return PumpDumpPhase.ACCUMULATION
+        if (pos <= 0.42 && squeezeOn && cmf != null && cmf >= 0.0) return PumpDumpPhase.ACCUMULATION
 
         // Active Dump / Breakdown / Pre-Dump / Distribution
         if (pa.breakoutState == "BEARISH_BREAKDOWN" && volExp) return PumpDumpPhase.BREAKDOWN
-        if (ema20 != null && price < ema20 && (ema50 == null || ema20 < ema50) && ret3Atr <= -1.1 && (rvol == null || rvol >= 1.15)) {
+        if (ema20 != null && price < ema20 && (ema50 == null || ema20 < ema50) && ret3Atr <= -1.1 && rvol != null && rvol >= 1.15) {
             return PumpDumpPhase.ACTIVE_DUMP
         }
-        if (pos >= 0.42 && (squeezeOn || squeezeRelease) && (cmf == null || cmf <= -0.02) && (rvol == null || rvol >= 1.10) && ret3Atr in -1.4..0.4) {
+        if (pos >= 0.42 && (squeezeOn || squeezeRelease) && cmf != null && cmf <= -0.02 && rvol != null && rvol >= 1.10 && ret3Atr in -1.4..0.4) {
             return PumpDumpPhase.PRE_DUMP
         }
-        if (pos >= 0.62 && squeezeOn && (cmf == null || cmf <= 0.0)) return PumpDumpPhase.DISTRIBUTION
+        if (pos >= 0.62 && squeezeOn && cmf != null && cmf <= 0.0) return PumpDumpPhase.DISTRIBUTION
 
         return PumpDumpPhase.NEUTRAL
     }

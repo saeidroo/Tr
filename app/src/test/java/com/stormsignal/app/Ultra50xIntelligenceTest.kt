@@ -511,7 +511,7 @@ class Ultra50xIntelligenceTest {
 
         // 4. Radar default baseline clears unverified 132-coin / 111,780-sample claims and PF < 1.50 status
         val radarBase = RadarLearningEngine.defaultModelState()
-        assertEquals("UNVALIDATED-PRIOR-V7", radarBase.version)
+        assertEquals("UNVALIDATED-PRIOR-4H-V7", radarBase.version)
         assertEquals("UNVALIDATED_BASELINE", radarBase.metrics.validationStatus)
         assertEquals("UNVERIFIED_NONE", radarBase.metrics.datasetProvenance)
         assertEquals(0, radarBase.metrics.totalSamples)
@@ -708,9 +708,11 @@ class Ultra50xIntelligenceTest {
             metrics = valid1dBase.metrics.copy(
                 validationStatus = "VALIDATED_PURGED_OOS",
                 purgedSplitVerified = true,
-                oosTradeCount = 40,
-                oosLongTradeCount = 20,
-                oosShortTradeCount = 20
+                oosTradeCount = 400,
+                oosLongTradeCount = 200,
+                oosShortTradeCount = 200,
+                oosLongProfitFactor = 1.65,
+                oosShortProfitFactor = 1.65
             )
         )
         assertTrue(histEngine.isValidatedForTimeframe(valid1d, "1d"))

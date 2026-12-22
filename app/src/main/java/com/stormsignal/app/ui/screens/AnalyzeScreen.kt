@@ -501,7 +501,12 @@ fun AnalyzeScreen(
             return@LazyColumn
         }
 
-        // Interactive Candlestick Chart + Ichimoku Kumo + SMC + SL/TP + Dashed Future Path
+        // Persistent restrained risk reminder
+        item {
+            com.stormsignal.app.ui.components.RiskWarningBanner()
+        }
+
+        // Interactive Candlestick Chart + Price Action + Ichimoku Kumo + SMC + SL/TP + Future Path
         item {
             StormCandlestickChart(analysis = analysis)
         }
@@ -868,11 +873,11 @@ fun AnalyzeScreen(
             }
         }
 
-        // Gemini Low Thinking Deep Audit Card
+        // Local Deterministic Technical Audit Card
         item {
             SectionHeader(
                 title = stringResource(R.string.section_gemini_audit),
-                subtitle = "استدلال ساختاریافته gemini-4-hydrogen (Low Thinking + Failover) بدون نیاز به کلید API"
+                subtitle = "گزارش تحلیلی محلی بر مبنای اجماع، وتوها و کیفیت داده"
             )
             Spacer(Modifier.height(4.dp))
             StormCard(borderColor = AccentIndigo.copy(alpha = 0.55f)) {
@@ -884,7 +889,7 @@ fun AnalyzeScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = AccentIndigo)
-                            Text("ممیزی نهادی سه‌مغز", style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
+                            Text("ممیزی محلی قطعی", style = MaterialTheme.typography.titleSmall, color = StormTextPrimary)
                         }
                         Button(
                             onClick = onRunDeepAudit,
@@ -894,8 +899,8 @@ fun AnalyzeScreen(
                         ) {
                             Text(
                                 text = when (state.deepAuditState) {
-                                    is DeepAuditUiState.Loading -> "در حال تحلیل..."
-                                    is DeepAuditUiState.Streaming -> "در حال نگارش..."
+                                    is DeepAuditUiState.Loading -> "در حال محاسبه..."
+                                    is DeepAuditUiState.Streaming -> "در حال آماده‌سازی..."
                                     else -> stringResource(R.string.action_deep_audit)
                                 },
                                 style = MaterialTheme.typography.labelMedium
@@ -906,7 +911,7 @@ fun AnalyzeScreen(
                     when (val audit = state.deepAuditState) {
                         is DeepAuditUiState.Idle -> {
                             Text(
-                                text = "برای دریافت بررسی ۸ محوره تله‌های نقدینگی، اعتبارسنجی تضاد تایم‌فریم‌ها و برنامه مدیریت ریسک، دکمه ممیزی عمیق Gemini را لمس کنید.",
+                                text = "برای تولید گزارش قطعی و آفلاین از وضعیت اجماع، کیفیت داده هر مغز، وضعیت EMA200/BTC و وتوهای فعال، دکمه ممیزی محلی را لمس کنید.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = StormTextSecondary
                             )
@@ -918,7 +923,7 @@ fun AnalyzeScreen(
                                 modifier = Modifier.padding(vertical = 8.dp)
                             ) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = AccentIndigo)
-                                Text("مدل gemini-4-hydrogen در حال استدلال (Low Thinking)...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
+                                Text("در حال ساخت گزارش ممیزی محلی قطعی...", style = MaterialTheme.typography.bodySmall, color = AccentIndigo)
                             }
                         }
                         is DeepAuditUiState.Streaming -> {
@@ -926,7 +931,7 @@ fun AnalyzeScreen(
                             Text(audit.text, style = MaterialTheme.typography.bodyMedium, color = StormTextPrimary)
                         }
                         is DeepAuditUiState.Success -> {
-                            Text("تایید شده توسط ${audit.modelUsed}", style = MaterialTheme.typography.labelSmall, color = BullEmeraldGlow)
+                            Text(audit.modelUsed, style = MaterialTheme.typography.labelSmall, color = BullEmeraldGlow)
                             Text(audit.text, style = MaterialTheme.typography.bodyMedium, color = StormTextPrimary)
                         }
                         is DeepAuditUiState.Error -> {
@@ -990,12 +995,14 @@ fun AnalyzeScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         analysis.technical.pillarScores.forEach { (pillar, score) ->
+                            val validScore = score.isFinite()
                             val pCol = when {
+                                !validScore -> StormTextSecondary
                                 score >= 5.6 -> BullEmeraldGlow
                                 score <= 4.4 -> BearCrimsonGlow
                                 else -> WarnAmberGlow
                             }
-                            MetricBadge(pillar, "${"%.1f".format(score)}", pCol, Modifier.weight(1f))
+                            MetricBadge(pillar, if (validScore) "${"%.1f".format(score)}" else "—", pCol, Modifier.weight(1f))
                         }
                     }
                     Spacer(Modifier.height(6.dp))
@@ -1007,7 +1014,9 @@ fun AnalyzeScreen(
                         accentColor = NeonCyan
                     )
                     displayed.forEachIndexed { idx, eng ->
+                        val engValid = eng.score0To10.isFinite()
                         val col = when {
+                            !engValid -> StormTextSecondary
                             eng.score0To10 >= 5.6 -> NeonEmerald
                             eng.score0To10 <= 4.4 -> BearCrimsonGlow
                             else -> NeonGold
@@ -1028,7 +1037,7 @@ fun AnalyzeScreen(
                                 NeonColorPill(text = eng.category, color = catCol)
                             }
                             Box(modifier = Modifier.weight(0.75f), contentAlignment = Alignment.CenterEnd) {
-                                NeonColorPill(text = "${"%.1f".format(eng.score0To10)}", color = col)
+                                NeonColorPill(text = if (engValid) "${"%.1f".format(eng.score0To10)}" else "ناموجود", color = col)
                             }
                         }
                         if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))

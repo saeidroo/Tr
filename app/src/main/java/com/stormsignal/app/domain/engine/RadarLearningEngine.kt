@@ -23,14 +23,40 @@ import kotlin.math.tanh
  */
 object RadarLearningEngine {
 
-    const val MIN_VALIDATED_OOS_TRADES = 200
-    const val MIN_VALIDATED_OOS_TRADES_PER_SIDE = 30
+    const val MIN_VALIDATED_OOS_TRADES = 400
+    const val MIN_VALIDATED_OOS_TRADES_PER_SIDE = 200
+    const val EXPLORATORY_MIN_OOS_TRADES_PER_SIDE = 30
     const val MIN_VALIDATED_PROFIT_FACTOR = 1.50
     const val DEFAULT_MIN_SELF_LEARN_PER_DIRECTION = 100
     const val MIN_SELF_LEARN_DISTINCT_SYMBOLS = 4
     const val MAX_WEIGHT_DELTA_RATIO = 0.10
     const val MIN_ABS_WEIGHT_STEP = 0.005
     const val MIN_SIGNIFICANT_BRIER_IMPROVEMENT = 0.005
+
+    val SUPPORTED_TIMEFRAMES = listOf("15m", "1h", "4h", "1d", "1w")
+
+    fun normalizeTimeframe(interval: String): String {
+        val norm = interval.trim().lowercase(Locale.US)
+        return if (norm in SUPPORTED_TIMEFRAMES) norm else "4h"
+    }
+
+    fun modelIdFor(timeframe: String, suffix: String = "DEFAULT"): String {
+        val tf = normalizeTimeframe(timeframe).uppercase(Locale.US)
+        return "RADAR-V7-$tf-$suffix"
+    }
+
+    fun isValidatedForTimeframe(model: RadarModelState, interval: String): Boolean {
+        val targetTf = normalizeTimeframe(interval)
+        if (model.timeframe.isBlank()) return false
+        if (normalizeTimeframe(model.timeframe) != targetTf) return false
+        val m = model.metrics
+        return m.validationStatus == "VALIDATED_PURGED_OOS" &&
+            m.purgedSplitVerified &&
+            m.oosPumpTradeCount >= MIN_VALIDATED_OOS_TRADES_PER_SIDE &&
+            m.oosDumpTradeCount >= MIN_VALIDATED_OOS_TRADES_PER_SIDE &&
+            m.oosPumpProfitFactor.isFinite() && m.oosPumpProfitFactor >= MIN_VALIDATED_PROFIT_FACTOR &&
+            m.oosDumpProfitFactor.isFinite() && m.oosDumpProfitFactor >= MIN_VALIDATED_PROFIT_FACTOR
+    }
 
     fun applyMaxWeightDeltaCap(
         previousWeights: List<Double>,
@@ -69,7 +95,9 @@ object RadarLearningEngine {
         "جریمه حرکت فرسوده‌شده و خلاف جهت BTC"
     )
 
-    fun defaultModelState(): RadarModelState {
+    fun defaultModelState(timeframe: String = "4h"): RadarModelState {
+        val normTf = normalizeTimeframe(timeframe)
+        val modelId = modelIdFor(normTf, "DEFAULT")
         // Prior starting weights retained for scale-invariant scoring ONLY; unvalidated until OOS purged training passes.
         val pumpW = listOf(
             0.0637,  // x0: Squeeze release/expansion in trend direction
@@ -99,7 +127,7 @@ object RadarLearningEngine {
             RadarFeatureLift(i, name, pumpW[i], dumpW[i], Double.NaN)
         }
         return RadarModelState(
-            version = "UNVALIDATED-PRIOR-V7",
+            version = "UNVALIDATED-PRIOR-${normTf.uppercase(Locale.US)}-V7",
             pumpWeights = LogisticWeights(bias = 0.0493, weights = pumpW),
             dumpWeights = LogisticWeights(bias = -0.0057, weights = dumpW),
             featureLifts = lifts,
@@ -127,11 +155,15 @@ object RadarLearningEngine {
                 oosPumpTradeCount = 0,
                 oosDumpTradeCount = 0,
                 rejectionReasonsFa = listOf(
-                    "مدل پایه فاقد دیتاست و گزارش قابل بازتولید در مخزن است.",
-                    "آمار قبلی (PF پامپ ۱٫۲۸ و دامپ ۱٫۳۹) پایین‌تر از حد پذیرش ۱٫۵۰ بوده است."
-                )
+                    "مدل پایه مستقل تایم‌فریم $normTf فاقد دیتاست و گزارش قابل بازتولید است.",
+                    "ارتقا فقط با حداقل ۲۰۰ معامله حل‌شده OOS در هر جهت و PF ≥ 1.50 انجام می‌شود."
+                ),
+                timeframe = normTf,
+                modelId = modelId
             ),
-            isChampion = false
+            isChampion = false,
+            modelId = modelId,
+            timeframe = normTf
         )
     }
 
@@ -142,33 +174,47 @@ object RadarLearningEngine {
         reasonFa: String,
         validationSamples: Int = 0,
         testSamples: Int = 0,
-        provenance: String = "INSUFFICIENT_LIVE_DATA"
-    ): RadarModelState = baseline.copy(
-        version = "V7.1-INSUFFICIENT-${System.currentTimeMillis() / 1000L}",
-        metrics = baseline.metrics.copy(
-            totalSamples = totalSamples,
-            symbolsTrained = symCount,
-            oosPumpPrecision = Double.NaN,
-            oosDumpPrecision = Double.NaN,
-            oosPumpProfitFactor = Double.NaN,
-            oosDumpProfitFactor = Double.NaN,
-            trainedAtMs = System.currentTimeMillis(),
-            brierScore = Double.NaN,
-            logLoss = Double.NaN,
-            calibrationErrorEce = Double.NaN,
-            validationSamples = validationSamples,
-            testSamples = testSamples,
-            isCalibrated = false,
-            championPromoted = false,
-            validationStatus = "INSUFFICIENT_VALIDATION",
-            datasetProvenance = provenance,
-            purgedSplitVerified = false,
-            oosPumpTradeCount = 0,
-            oosDumpTradeCount = 0,
-            rejectionReasonsFa = listOf(reasonFa)
-        ),
-        isChampion = false
-    )
+        provenance: String = "INSUFFICIENT_LIVE_DATA",
+        btcValidSamplesCount: Int = 0
+    ): RadarModelState {
+        val normTf = normalizeTimeframe(baseline.timeframe)
+        val ts = System.currentTimeMillis()
+        val id = modelIdFor(normTf, "INSUFFICIENT-${ts / 1000L}")
+        return baseline.copy(
+            version = "V7.1-${normTf.uppercase(Locale.US)}-INSUFFICIENT-${ts / 1000L}",
+            metrics = baseline.metrics.copy(
+                totalSamples = totalSamples,
+                symbolsTrained = symCount,
+                oosPumpPrecision = Double.NaN,
+                oosDumpPrecision = Double.NaN,
+                oosPumpProfitFactor = Double.NaN,
+                oosDumpProfitFactor = Double.NaN,
+                trainedAtMs = ts,
+                brierScore = Double.NaN,
+                logLoss = Double.NaN,
+                calibrationErrorEce = Double.NaN,
+                validationSamples = validationSamples,
+                testSamples = testSamples,
+                isCalibrated = false,
+                championPromoted = false,
+                validationStatus = "INSUFFICIENT_VALIDATION",
+                datasetProvenance = provenance,
+                purgedSplitVerified = false,
+                oosPumpTradeCount = 0,
+                oosDumpTradeCount = 0,
+                rejectionReasonsFa = listOf(reasonFa),
+                timeframe = normTf,
+                modelId = id,
+                resolvedTradesCount = 0,
+                unresolvedTradesCount = testSamples,
+                btcValidSamplesCount = btcValidSamplesCount,
+                isExploratoryPreview = false
+            ),
+            isChampion = false,
+            modelId = id,
+            timeframe = normTf
+        )
+    }
 
     /**
      * Extracts 10 scale-invariant ATR-normalized Early-Move features (V7 feature set) at bar `idx`.
@@ -185,7 +231,7 @@ object RadarLearningEngine {
         ema20: List<Double>,
         ema50: List<Double>,
         ema200: List<Double>,
-        btcTrend: Double = 0.0
+        btcTrend: Double = Double.NaN
     ): DoubleArray {
         val c = bars[idx]
         val price = c.close.coerceAtLeast(1e-9)
@@ -203,14 +249,18 @@ object RadarLearningEngine {
             1.0
         ) * trendDir
 
-        // x1: Macro EMA200 distance (only when real 200-bar EMA is available) + BTC regime trend
+        // x1: Macro EMA200 distance (only when real 200-bar EMA is available) + real BTC regime trend (never 0.0 fallback!)
         val hasRealEma200 = idx >= 199 && idx < ema200.size && ema200[idx].isFinite()
-        val macroBtc = tanh(btcTrend * 25.0)
-        val x1 = if (hasRealEma200) {
-            val macroCoin = tanh((price - ema200[idx]) / (a * 3.5))
-            IndicatorMath.clamp(macroCoin * 0.55 + macroBtc * 0.45, -1.0, 1.0)
-        } else {
-            IndicatorMath.clamp(macroBtc, -1.0, 1.0)
+        val hasBtcTrend = btcTrend.isFinite()
+        val x1 = when {
+            hasRealEma200 && hasBtcTrend -> {
+                val macroCoin = tanh((price - ema200[idx]) / (a * 3.5))
+                val macroBtc = tanh(btcTrend * 25.0)
+                IndicatorMath.clamp(macroCoin * 0.55 + macroBtc * 0.45, -1.0, 1.0)
+            }
+            hasRealEma200 -> tanh((price - ema200[idx]) / (a * 3.5)).coerceIn(-1.0, 1.0)
+            hasBtcTrend -> tanh(btcTrend * 25.0).coerceIn(-1.0, 1.0)
+            else -> Double.NaN
         }
 
         // x2: Multi-EMA structural trend alignment (EMA20 vs price & EMA50)
@@ -218,12 +268,12 @@ object RadarLearningEngine {
         val midRel = tanh((ema20[idx] - ema50[idx]) / (a * 2.0))
         val x2 = IndicatorMath.clamp(shortRel * 0.5 + midRel * 0.5, -1.0, 1.0)
 
-        // x3: Pullback-in-uptrend / weak-bounce-in-downtrend sweet spot
+        // x3: Pullback-in-uptrend / weak-bounce-in-downtrend sweet spot (respect unavailable BTC)
         val upTrend = if (hasRealEma200) ema50[idx] >= ema200[idx] else price >= ema50[idx]
         val curRsi = rsi[idx]
         val x3 = when {
-            upTrend && btcTrend >= -0.01 -> IndicatorMath.clamp((62.0 - curRsi) / 24.0, -0.5, 1.0)
-            !upTrend && btcTrend <= 0.01 -> -IndicatorMath.clamp((curRsi - 38.0) / 24.0, -0.5, 1.0)
+            upTrend && (!hasBtcTrend || btcTrend >= -0.01) -> IndicatorMath.clamp((62.0 - curRsi) / 24.0, -0.5, 1.0)
+            !upTrend && (!hasBtcTrend || btcTrend <= 0.01) -> -IndicatorMath.clamp((curRsi - 38.0) / 24.0, -0.5, 1.0)
             else -> IndicatorMath.clamp((curRsi - 50.0) / 28.0, -0.5, 0.5)
         }
 
@@ -272,9 +322,9 @@ object RadarLearningEngine {
         val shortCmf = if (vs > 1e-9) mfv / vs else 0.0
         val x8 = IndicatorMath.clamp(shortCmf * 2.5, -1.0, 1.0)
 
-        // x9: Overextension & counter-BTC exhaustion risk
+        // x9: Overextension & counter-BTC exhaustion risk (skip counter-BTC term when BTC unavailable)
         val move3Atr = if (idx >= 3) abs(price - bars[idx - 3].close) / a else 0.0
-        val counterBtc = if (btcTrend < -0.02 && (price - ema20[idx]) / a > 0.4) 0.5 else 0.0
+        val counterBtc = if (hasBtcTrend && btcTrend < -0.02 && (price - ema20[idx]) / a > 0.4) 0.5 else 0.0
         val x9 = IndicatorMath.clamp(max(0.0, (move3Atr - 2.8) / 2.5) * 0.5 + counterBtc, 0.0, 1.0)
 
         return doubleArrayOf(x0, x1, x2, x3, x4, x5, x6, x7, x8, x9)
@@ -292,7 +342,7 @@ object RadarLearningEngine {
     fun scoreLatest(
         closedBars: List<Candle>,
         model: RadarModelState,
-        btcTrend: Double = 0.0
+        btcTrend: Double = Double.NaN
     ): RadarScoreOutput {
         val closes = closedBars.map { it.close }
         val atr = IndicatorMath.atr(closedBars, 14)
@@ -324,7 +374,7 @@ object RadarLearningEngine {
         val stdFeats = standardizeRadarFeatures(feats, model.featureMeans, model.featureStds)
         val pProb = predict(model.pumpWeights, stdFeats)
         val dProb = predict(model.dumpWeights, stdFeats)
-        val csv = feats.joinToString(",") { "%.4f".format(Locale.US, it) }
+        val csv = feats.joinToString(",") { if (it.isFinite()) "%.4f".format(Locale.US, it) else "NaN" }
         return RadarScoreOutput(
             pumpProb = pProb,
             dumpProb = dProb,
@@ -340,12 +390,17 @@ object RadarLearningEngine {
         means: List<Double>,
         stds: List<Double>
     ): DoubleArray {
-        if (means.size != feats.size || stds.size != feats.size) return feats
+        if (means.size != feats.size || stds.size != feats.size) {
+            return DoubleArray(feats.size) { j -> if (feats[j].isFinite()) feats[j] else 0.0 }
+        }
         return DoubleArray(feats.size) { j ->
-            val m = means[j]
-            val sd = stds[j].coerceAtLeast(1e-4)
-            if (m == 0.0 && sd == 1.0) feats[j]
-            else ((feats[j] - m) / sd).coerceIn(-4.0, 4.0)
+            val v = feats[j]
+            // Unavailable feature (NaN) contributes zero deviation after standardization.
+            if (!v.isFinite()) return@DoubleArray 0.0
+            val m = means[j].takeIf { it.isFinite() } ?: 0.0
+            val sd = (stds[j].takeIf { it.isFinite() } ?: 1.0).coerceAtLeast(1e-4)
+            if (m == 0.0 && sd == 1.0) v
+            else ((v - m) / sd).coerceIn(-4.0, 4.0)
         }
     }
 
@@ -385,34 +440,46 @@ object RadarLearningEngine {
     )
 
     /**
-     * Walk-Forward ATR-Normalized Radar Trainer (80% train / 20% future OOS test + threshold calibration).
+     * Walk-Forward ATR-Normalized Radar Trainer isolated per timeframe.
+     * Enforces exact BTC timestamp alignment (no 0.0 fallback), Purge gaps, and 200 OOS trades/side + PF >= 1.50.
      */
     fun trainWalkForward(
         symbolSeriesMap: Map<String, List<Candle>>,
         btcBars: List<Candle>?,
+        timeframe: String = "4h",
         onProgress: ((Float, String) -> Unit)? = null
     ): RadarModelState {
-        val baseline = defaultModelState()
+        val normTf = normalizeTimeframe(timeframe)
+        val baseline = defaultModelState(normTf)
         val samples = mutableListOf<RadarSample>()
 
-        val btcTrendByTime = btcBars?.let { b ->
+        val btcTrendByTime = btcBars?.filter {
+            it.timeSec > 0L && it.close.isFinite() && it.close > 0.0
+        }?.distinctBy { it.timeSec }?.sortedBy { it.timeSec }?.takeIf { it.size >= 50 }?.let { b ->
             val closes = b.map { it.close }
             val ema50 = IndicatorMath.ema(closes, 50)
-            val m = HashMap<Long, Double>()
-            for (i in b.indices) {
-                val e = ema50[i].coerceAtLeast(1e-9)
-                m[b[i].timeSec] = (b[i].close - e) / e
+            val m = HashMap<Long, Double>(b.size)
+            for (i in 49 until b.size) {
+                val e = ema50[i]
+                if (e.isFinite() && e > 0.0) {
+                    m[b[i].timeSec] = (b[i].close - e) / e
+                }
             }
             m
         } ?: emptyMap()
 
         val entries = symbolSeriesMap.entries.toList()
         var symCount = 0
-        entries.forEachIndexed { idxSym, (sym, bars) ->
+        var btcValidCount = 0
+        entries.forEachIndexed { idxSym, (sym, rawBars) ->
             onProgress?.invoke(
                 0.05f + 0.55f * (idxSym.toFloat() / max(1, entries.size)),
-                "اسکن الگوی رادار برای $sym (${idxSym + 1}/${entries.size})..."
+                "اسکن الگوی رادار ($normTf) برای $sym (${idxSym + 1}/${entries.size})..."
             )
+            val bars = rawBars.filter {
+                it.timeSec > 0L && it.open.isFinite() && it.high.isFinite() && it.low.isFinite() &&
+                    it.close.isFinite() && it.close > 0.0 && it.high >= it.low && it.volume.isFinite() && it.volume >= 0.0
+            }.distinctBy { it.timeSec }.sortedBy { it.timeSec }
             if (bars.size < 90) return@forEachIndexed
             symCount++
             val closes = bars.map { it.close }
@@ -448,6 +515,8 @@ object RadarLearningEngine {
                         else if (b.low <= entry - a * 1.6) dumpHit = true
                     }
                 }
+                val btcTrendVal = btcTrendByTime[bars[i].timeSec] ?: Double.NaN
+                if (btcTrendVal.isFinite()) btcValidCount++
                 val feats = extractRadarFeatures(
                     bars = bars,
                     idx = i,
@@ -460,7 +529,7 @@ object RadarLearningEngine {
                     ema20 = ema20,
                     ema50 = ema50,
                     ema200 = ema200,
-                    btcTrend = btcTrendByTime[bars[i].timeSec] ?: 0.0
+                    btcTrend = btcTrendVal
                 )
                 val fwdRet = ((bars[i + horizon].close - entry) / entry.coerceAtLeast(1e-9)) * 100.0
                 val tpPct = ((a * 1.6) / entry.coerceAtLeast(1e-9)) * 100.0
@@ -496,7 +565,8 @@ object RadarLearningEngine {
                 baseline = baseline,
                 symCount = symCount,
                 totalSamples = samples.size,
-                reasonFa = "تعداد نمونه‌های آموزشی رادار (${samples.size}) برای تفکیک Purged Walk-Forward کافی نیست (حداقل ۱۲۰)."
+                reasonFa = "تعداد نمونه‌های آموزشی رادار $normTf (${samples.size}) برای تفکیک Purged Walk-Forward کافی نیست (حداقل ۱۲۰).",
+                btcValidSamplesCount = btcValidCount
             )
         }
         samples.sortBy { it.timeSec }
@@ -524,7 +594,8 @@ object RadarLearningEngine {
                 baseline = baseline,
                 symCount = symCount,
                 totalSamples = samples.size,
-                reasonFa = "فاصله Purge معتبر بین Train و Validation رادار در دسترس نیست (fail-closed)."
+                reasonFa = "فاصله Purge معتبر بین Train و Validation رادار ($normTf) در دسترس نیست (fail-closed).",
+                btcValidSamplesCount = btcValidCount
             )
         }
         val valStart = purgedValStart
@@ -543,20 +614,22 @@ object RadarLearningEngine {
                 baseline = baseline,
                 symCount = symCount,
                 totalSamples = samples.size,
-                reasonFa = "فاصله Purge معتبر بین Validation و Test رادار در دسترس نیست (fail-closed).",
-                validationSamples = valSet.size
+                reasonFa = "فاصله Purge معتبر بین Validation و Test رادار ($normTf) در دسترس نیست (fail-closed).",
+                validationSamples = valSet.size,
+                btcValidSamplesCount = btcValidCount
             )
         }
         val testStart = purgedTestStart
         val test = samples.subList(testStart, samples.size)
 
-        // Compute feature scaling strictly on train split (zero leakage into Val/Test)
+        // Compute feature scaling strictly on finite values in train split (zero leakage into Val/Test)
         val dim = 10
         val means = DoubleArray(dim)
         val stds = DoubleArray(dim)
         for (j in 0 until dim) {
-            val m = train.map { it.features[j] }.average()
-            val v = train.map { (it.features[j] - m) * (it.features[j] - m) }.average()
+            val finiteVals = train.map { it.features[j] }.filter { it.isFinite() }
+            val m = if (finiteVals.isNotEmpty()) finiteVals.average() else 0.0
+            val v = if (finiteVals.size >= 2) finiteVals.map { (it - m) * (it - m) }.average() else 1.0
             means[j] = m
             stds[j] = sqrt(v).coerceAtLeast(1e-4)
         }
@@ -566,7 +639,7 @@ object RadarLearningEngine {
         val valStd = valSet.map { it.copy(features = standardizeRadarFeatures(it.features, meansList, stdsList)) }
         val testStd = test.map { it.copy(features = standardizeRadarFeatures(it.features, meansList, stdsList)) }
 
-        onProgress?.invoke(0.70f, "آموزش وزن‌های پامپ و دامپ روی ${train.size} نمونه Train...")
+        onProgress?.invoke(0.70f, "آموزش وزن‌های پامپ و دامپ ($normTf) روی ${train.size} نمونه Train...")
         val pumpW = fitCalibrated(trainStd, { if (it.pumpHit) 1.0 else 0.0 }, baseline.pumpWeights)
         val dumpW = fitCalibrated(trainStd, { if (it.dumpHit) 1.0 else 0.0 }, baseline.dumpWeights)
 
@@ -602,7 +675,7 @@ object RadarLearningEngine {
         val rejectionReasons = mutableListOf<String>()
         val totalOosTrades = pCnt + dCnt
         if (totalOosTrades < MIN_VALIDATED_OOS_TRADES) {
-            rejectionReasons.add("تعداد کل معاملات خارج از نمونه رادار ($totalOosTrades) کمتر از حداقل ($MIN_VALIDATED_OOS_TRADES) است.")
+            rejectionReasons.add("تعداد کل معاملات خارج از نمونه رادار $normTf ($totalOosTrades) کمتر از حداقل ($MIN_VALIDATED_OOS_TRADES) است.")
         }
         if (pCnt < MIN_VALIDATED_OOS_TRADES_PER_SIDE) {
             rejectionReasons.add("معاملات OOS پامپ ($pCnt) کمتر از حداقل ($MIN_VALIDATED_OOS_TRADES_PER_SIDE) است.")
@@ -621,15 +694,16 @@ object RadarLearningEngine {
         }
 
         val promoted = rejectionReasons.isEmpty()
+        val isExploratory = !promoted && (pCnt >= EXPLORATORY_MIN_OOS_TRADES_PER_SIDE || dCnt >= EXPLORATORY_MIN_OOS_TRADES_PER_SIDE)
         val validationStatus = if (promoted) "VALIDATED_PURGED_OOS" else "INSUFFICIENT_VALIDATION"
-        // RadarLearningEngine selects thresholds on validation but fits no probability calibrator (Platt/isotonic).
-        // Therefore probabilities remain honestly marked uncalibrated until a calibrator beats baseline Brier/ECE.
         val isCalibrated = false
-        val provenance = "LIVE_WALK_FORWARD_${symCount}SYM_${distinctTimes.size}TS"
+        val ts = System.currentTimeMillis()
+        val newModelId = modelIdFor(normTf, "WF-${ts / 1000L}")
+        val provenance = "LIVE_WALK_FORWARD_${normTf.uppercase(Locale.US)}_${symCount}SYM_${distinctTimes.size}TS_BTC${btcValidCount}"
 
-        onProgress?.invoke(1.0f, if (promoted) "آموزش رادار تأیید شد (PF ≥ 1.50)." else "آموزش رادار تکمیل شد ولی معیار ارتقای Champion رد نشد.")
+        onProgress?.invoke(1.0f, if (promoted) "آموزش رادار $normTf تأیید شد (≥200 معامله/جهت و PF ≥ 1.50)." else "مدل رادار $normTf در وضعیت INSUFFICIENT_VALIDATION باقی ماند.")
         return RadarModelState(
-            version = "V7.1-WF-${System.currentTimeMillis() / 1000L}",
+            version = "V7.1-${normTf.uppercase(Locale.US)}-WF-${ts / 1000L}",
             pumpWeights = pumpW,
             dumpWeights = dumpW,
             featureLifts = lifts,
@@ -643,7 +717,7 @@ object RadarLearningEngine {
                 pumpThreshold = pThr,
                 dumpThreshold = dThr,
                 atrNormalized = true,
-                trainedAtMs = System.currentTimeMillis(),
+                trainedAtMs = ts,
                 brierScore = brier,
                 logLoss = logLoss,
                 calibrationErrorEce = ece,
@@ -656,11 +730,19 @@ object RadarLearningEngine {
                 purgedSplitVerified = true,
                 oosPumpTradeCount = pCnt,
                 oosDumpTradeCount = dCnt,
-                rejectionReasonsFa = rejectionReasons
+                rejectionReasonsFa = rejectionReasons,
+                timeframe = normTf,
+                modelId = newModelId,
+                resolvedTradesCount = totalOosTrades,
+                unresolvedTradesCount = (test.size - totalOosTrades).coerceAtLeast(0),
+                btcValidSamplesCount = btcValidCount,
+                isExploratoryPreview = isExploratory
             ),
             featureMeans = meansList,
             featureStds = stdsList,
-            isChampion = promoted
+            isChampion = promoted,
+            modelId = newModelId,
+            timeframe = normTf
         )
     }
 

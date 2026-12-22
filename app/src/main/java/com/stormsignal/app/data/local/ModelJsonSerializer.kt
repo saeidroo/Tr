@@ -105,6 +105,13 @@ object ModelJsonSerializer {
             .put("purgedSplitVerified", m.metrics.purgedSplitVerified)
             .put("oosLongTradeCount", m.metrics.oosLongTradeCount)
             .put("oosShortTradeCount", m.metrics.oosShortTradeCount)
+            .put("ema200Available", m.metrics.ema200Available)
+            .put("actualEmaPeriodUsed", m.metrics.actualEmaPeriodUsed)
+            .put("validCandlesCount", m.metrics.validCandlesCount)
+            .put("btcValidSamplesCount", m.metrics.btcValidSamplesCount)
+            .put("ema200AvailableSamplesCount", m.metrics.ema200AvailableSamplesCount)
+            .put("isExploratoryPreview", m.metrics.isExploratoryPreview)
+            .put("unresolvedTradesCount", m.metrics.unresolvedTradesCount)
         putNullableDouble(metObj, "oosLongPrecision", m.metrics.oosLongPrecision)
         putNullableDouble(metObj, "oosShortPrecision", m.metrics.oosShortPrecision)
         putNullableDouble(metObj, "oosLongProfitFactor", m.metrics.oosLongProfitFactor)
@@ -214,7 +221,14 @@ object ModelJsonSerializer {
                     datasetProvenance = met.optString("datasetProvenance", "UNVERIFIED_NONE"),
                     purgedSplitVerified = met.optBoolean("purgedSplitVerified", false),
                     oosLongTradeCount = met.optInt("oosLongTradeCount", 0),
-                    oosShortTradeCount = met.optInt("oosShortTradeCount", 0)
+                    oosShortTradeCount = met.optInt("oosShortTradeCount", 0),
+                    ema200Available = met.optBoolean("ema200Available", false),
+                    actualEmaPeriodUsed = met.optInt("actualEmaPeriodUsed", 0),
+                    validCandlesCount = met.optInt("validCandlesCount", 0),
+                    btcValidSamplesCount = met.optInt("btcValidSamplesCount", 0),
+                    ema200AvailableSamplesCount = met.optInt("ema200AvailableSamplesCount", 0),
+                    isExploratoryPreview = met.optBoolean("isExploratoryPreview", false),
+                    unresolvedTradesCount = met.optInt("unresolvedTradesCount", 0)
                 ),
                 featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
                 featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
@@ -240,6 +254,8 @@ object ModelJsonSerializer {
         root.put("schemaVersion", SCHEMA_VERSION)
         root.put("featureCount", RADAR_FEATURE_COUNT)
         root.put("version", m.version)
+        root.put("modelId", m.modelId)
+        root.put("timeframe", m.timeframe)
         root.put("pumpWeights", encodeLogistic(m.pumpWeights))
         root.put("dumpWeights", encodeLogistic(m.dumpWeights))
         root.put("featureMeans", encodeDoubleList(m.featureMeans))
@@ -277,6 +293,12 @@ object ModelJsonSerializer {
             .put("rejectionReasonsFa", reasonsArr)
             .put("lastSelfLearnStatusFa", m.metrics.lastSelfLearnStatusFa)
             .put("lastSelfLearnRejectedCount", m.metrics.lastSelfLearnRejectedCount)
+            .put("timeframe", m.metrics.timeframe)
+            .put("modelId", m.metrics.modelId)
+            .put("resolvedTradesCount", m.metrics.resolvedTradesCount)
+            .put("unresolvedTradesCount", m.metrics.unresolvedTradesCount)
+            .put("btcValidSamplesCount", m.metrics.btcValidSamplesCount)
+            .put("isExploratoryPreview", m.metrics.isExploratoryPreview)
         putNullableDouble(metricsObj, "oosPumpPrecision", m.metrics.oosPumpPrecision)
         putNullableDouble(metricsObj, "oosDumpPrecision", m.metrics.oosDumpPrecision)
         putNullableDouble(metricsObj, "oosPumpProfitFactor", m.metrics.oosPumpProfitFactor)
@@ -290,11 +312,13 @@ object ModelJsonSerializer {
 
     fun decodeRadarChecked(
         json: String,
-        expectedSha256: String = ""
+        expectedSha256: String = "",
+        fallbackTimeframe: String = "4h"
     ): DecodeOutcome<RadarModelState> {
+        val normFallbackTf = RadarLearningEngine.normalizeTimeframe(fallbackTimeframe)
         if (!verifyChecksum(json, expectedSha256)) {
             return DecodeOutcome(
-                value = RadarLearningEngine.defaultModelState(),
+                value = RadarLearningEngine.defaultModelState(normFallbackTf),
                 isValid = false,
                 errorReason = "Checksum mismatch on persisted radar model"
             )
@@ -373,16 +397,24 @@ object ModelJsonSerializer {
                     oosDumpTradeCount = met.optInt("oosDumpTradeCount", 0),
                     rejectionReasonsFa = reasons,
                     lastSelfLearnStatusFa = met.optString("lastSelfLearnStatusFa", ""),
-                    lastSelfLearnRejectedCount = met.optInt("lastSelfLearnRejectedCount", 0)
+                    lastSelfLearnRejectedCount = met.optInt("lastSelfLearnRejectedCount", 0),
+                    timeframe = met.optString("timeframe", root.optString("timeframe", "")),
+                    modelId = met.optString("modelId", root.optString("modelId", "")),
+                    resolvedTradesCount = met.optInt("resolvedTradesCount", met.optInt("oosPumpTradeCount", 0) + met.optInt("oosDumpTradeCount", 0)),
+                    unresolvedTradesCount = met.optInt("unresolvedTradesCount", 0),
+                    btcValidSamplesCount = met.optInt("btcValidSamplesCount", 0),
+                    isExploratoryPreview = met.optBoolean("isExploratoryPreview", false)
                 ),
                 featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
                 featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
-                isChampion = if (hasExplicitValidation) root.optBoolean("isChampion", false) else false
+                isChampion = if (hasExplicitValidation) root.optBoolean("isChampion", false) else false,
+                modelId = root.optString("modelId", met.optString("modelId", "")),
+                timeframe = root.optString("timeframe", met.optString("timeframe", ""))
             )
             DecodeOutcome(state, isValid = true)
         }.getOrElse { err ->
             DecodeOutcome(
-                value = RadarLearningEngine.defaultModelState(),
+                value = RadarLearningEngine.defaultModelState(normFallbackTf),
                 isValid = false,
                 errorReason = err.message ?: "Malformed radar model JSON"
             )
@@ -454,14 +486,24 @@ object ModelJsonSerializer {
      */
     suspend fun loadRadarWithRecovery(
         dao: StormDao,
-        modelKey: String
+        modelKey: String,
+        timeframe: String = "4h"
     ): RecoveryOutcome<RadarModelState> {
+        val normTf = RadarLearningEngine.normalizeTimeframe(timeframe)
         val blob = runCatching { dao.getModelBlob(modelKey) }.getOrNull()
         if (blob != null) {
-            val primary = decodeRadarChecked(blob.jsonPayload, blob.checksumSha256)
-            if (primary.isValid) {
+            val primary = decodeRadarChecked(blob.jsonPayload, blob.checksumSha256, normTf)
+            if (primary.isValid &&
+                (primary.value.timeframe.isBlank() ||
+                    RadarLearningEngine.normalizeTimeframe(primary.value.timeframe) == normTf)
+            ) {
+                val resolvedId = primary.value.modelId.ifBlank { RadarLearningEngine.modelIdFor(normTf, "LEGACY") }
                 return RecoveryOutcome(
-                    model = primary.value,
+                    model = primary.value.copy(
+                        timeframe = normTf,
+                        modelId = resolvedId,
+                        metrics = primary.value.metrics.copy(timeframe = normTf, modelId = resolvedId)
+                    ),
                     recoveredFromBackup = false,
                     resetToSafeDefault = false
                 )
@@ -471,7 +513,13 @@ object ModelJsonSerializer {
                 runCatching { dao.getBackupsForModel(modelKey) }.getOrDefault(emptyList()).forEach { add(it) }
             }.distinctBy { it.backupKey }
             val recovered = backupCandidates.firstNotNullOfOrNull { b ->
-                decodeRadarChecked(b.jsonPayload, b.checksumSha256).takeIf { it.isValid }?.value
+                decodeRadarChecked(b.jsonPayload, b.checksumSha256, normTf).takeIf {
+                    it.isValid && (it.value.timeframe.isBlank() ||
+                        RadarLearningEngine.normalizeTimeframe(it.value.timeframe) == normTf)
+                }?.value?.let { v ->
+                    val rid = v.modelId.ifBlank { RadarLearningEngine.modelIdFor(normTf, "BACKUP") }
+                    v.copy(timeframe = normTf, modelId = rid, metrics = v.metrics.copy(timeframe = normTf, modelId = rid))
+                }
             }
             if (recovered != null) {
                 return RecoveryOutcome(
@@ -482,14 +530,14 @@ object ModelJsonSerializer {
                 )
             }
             return RecoveryOutcome(
-                model = RadarLearningEngine.defaultModelState(),
+                model = RadarLearningEngine.defaultModelState(normTf),
                 recoveredFromBackup = false,
                 resetToSafeDefault = true,
                 note = primary.errorReason.ifBlank { "Primary and backups failed integrity verification" }
             )
         }
         return RecoveryOutcome(
-            model = RadarLearningEngine.defaultModelState(),
+            model = RadarLearningEngine.defaultModelState(normTf),
             recoveredFromBackup = false,
             resetToSafeDefault = false
         )

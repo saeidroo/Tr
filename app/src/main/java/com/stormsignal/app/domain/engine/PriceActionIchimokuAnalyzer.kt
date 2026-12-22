@@ -1,10 +1,12 @@
 package com.stormsignal.app.domain.engine
 
 import com.stormsignal.app.domain.model.Candle
+import com.stormsignal.app.domain.model.EventConfirmationStatus
 import com.stormsignal.app.domain.model.IchimokuSnapshot
 import com.stormsignal.app.domain.model.PriceActionSnapshot
 import com.stormsignal.app.domain.model.SignalDirection
 import com.stormsignal.app.domain.model.StrictIchimokuSnapshot
+import com.stormsignal.app.domain.model.VolumeConfirmationStatus
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -86,7 +88,10 @@ object PriceActionIchimokuAnalyzer {
             tenkanSeries = series.tenkanSeries,
             kijunSeries = series.kijunSeries,
             spanASeries = series.spanASeries,
-            spanBSeries = series.spanBSeries
+            spanBSeries = series.spanBSeries,
+            futureSpanASeries = series.futureSpanASeries,
+            futureSpanBSeries = series.futureSpanBSeries,
+            displacement = strict.displacement
         )
     }
 
@@ -123,13 +128,42 @@ object PriceActionIchimokuAnalyzer {
         val prev = bars[n - 2]
         val prev2 = bars[n - 3]
         val price = last.close
-        val atr = atr14.coerceAtLeast(price * 0.001)
+        val atrValid = atr14.isFinite() && atr14 > 0.0
+        val volStatus = PriceActionEventDetector.resolveVolumeStatus(rvol.takeIf { it.isFinite() }, PriceActionEventDetector.RVOL_CONFIRM_THRESHOLD)
         val closes = bars.map { it.close }
 
         val erReading = StrictIndicatorMath.efficiencyRatio(closes, 14)
         val chopReading = StrictIndicatorMath.choppinessIndex(bars, 14)
         val er = erReading.value ?: Double.NaN
         val chop = chopReading.value ?: Double.NaN
+
+        if (!atrValid) {
+            val safeEvents = PriceActionEventDetector.detectEvents(
+                closedBars = bars,
+                ema20Series = if (ema20.isFinite()) List(n) { if (it == n - 1) ema20 else Double.NaN } else emptyList(),
+                atr14Series = emptyList()
+            )
+            return PriceActionSnapshot(
+                patternNameFa = "ATR نامعتبر — ارزیابی نرمال‌شده غیرفعال",
+                patternDirection = SignalDirection.NEUTRAL,
+                patternStrength = 0.0,
+                srFlipZoneFa = "ناموجود (ATR نامعتبر)",
+                liquidityPoolFa = "",
+                bosBodyConfirmed = false,
+                fakeoutWarningFa = "",
+                supportTouches = 0,
+                resistanceTouches = 0,
+                efficiencyRatio = er,
+                choppinessIndex = chop,
+                score0To10 = Double.NaN,
+                summaryFa = "ATR معتبر نیست؛ هیچ مقدار جایگزین ساختگی اعمال نشد. · ER=${if (er.isFinite()) "%.2f".format(er) else "—"}",
+                atrValid = false,
+                volumeConfirmationStatus = volStatus,
+                confirmationStatus = EventConfirmationStatus.DETECTED,
+                events = safeEvents
+            )
+        }
+        val atr = atr14
 
         // 1. Multi-Touch Institutional S/R Cluster Strength & Role-Reversal (S/R Flip)
         val pivotHighs = pivots.filter { it.isHigh }
@@ -182,12 +216,12 @@ object PriceActionIchimokuAnalyzer {
             eqlLevel?.let { add("استخر نقدینگی کف‌های برابر EQL در ${TechnicalBrainEngine.formatSmartPrice(it)}") }
         }.joinToString(" | ")
 
-        // 3. Body-Close BOS Confirmation vs Wick-Only Fakeout Warning
+        // 3. Body-Close BOS Confirmation vs Wick-Only Fakeout Warning (volume tracked separately!)
         val lastPivotHigh = pivotHighs.lastOrNull()?.price
         val lastPivotLow = pivotLows.lastOrNull()?.price
-        val rvolOk = rvol.isFinite() && rvol >= 1.05
-        val bullBodyBos = lastPivotHigh != null && last.close > lastPivotHigh && last.isBull && rvolOk
-        val bearBodyBos = lastPivotLow != null && last.close < lastPivotLow && !last.isBull && rvolOk
+        val rvolOk = volStatus == VolumeConfirmationStatus.VOLUME_CONFIRMED
+        val bullBodyBos = lastPivotHigh != null && last.close > lastPivotHigh && last.isBull
+        val bearBodyBos = lastPivotLow != null && last.close < lastPivotLow && !last.isBull
         val bosBodyConfirmed = bullBodyBos || bearBodyBos
 
         val bullFakeoutTrap = lastPivotHigh != null && last.high > lastPivotHigh && last.close < lastPivotHigh && last.upperWick > last.body * 0.7
@@ -216,8 +250,10 @@ object PriceActionIchimokuAnalyzer {
         val bullEngulf = last.isBull && !prev.isBull && last.close > prev.open && last.open <= prev.close && last.body > prev.body * 1.05
         val bearEngulf = !last.isBull && prev.isBull && last.close < prev.open && last.open >= prev.close && last.body > prev.body * 1.05
 
-        val bullPin = last.lowerWick >= max(last.body * 1.9, atr * 0.45) && last.upperWick <= last.range * 0.25 && (last.close - last.low) / last.range >= 0.65
-        val bearPin = last.upperWick >= max(last.body * 1.9, atr * 0.45) && last.lowerWick <= last.range * 0.25 && (last.high - last.close) / last.range >= 0.65
+        val lastRawRange = last.high - last.low
+        val isLastFlat = lastRawRange <= 1e-12
+        val bullPin = !isLastFlat && last.lowerWick >= max(last.body * 1.9, atr * 0.45) && last.upperWick <= lastRawRange * 0.25 && (last.close - last.low) / lastRawRange >= 0.65
+        val bearPin = !isLastFlat && last.upperWick >= max(last.body * 1.9, atr * 0.45) && last.lowerWick <= lastRawRange * 0.25 && (last.high - last.close) / lastRawRange >= 0.65
 
         val morningStar = !prev2.isBull && prev2.body > atr * 0.45 &&
             prev.body < prev2.body * 0.45 &&
@@ -226,8 +262,8 @@ object PriceActionIchimokuAnalyzer {
             prev.body < prev2.body * 0.45 &&
             !last.isBull && last.close < (prev2.open + prev2.close) * 0.5
 
-        val bullMarubozu = last.isBull && (last.body / last.range) >= 0.74 && last.range >= atr * 0.85 && rvol.isFinite() && rvol >= 1.15
-        val bearMarubozu = !last.isBull && (last.body / last.range) >= 0.74 && last.range >= atr * 0.85 && rvol.isFinite() && rvol >= 1.15
+        val bullMarubozu = !isLastFlat && last.isBull && (last.body / lastRawRange) >= 0.74 && lastRawRange >= atr * 0.85 && rvol.isFinite() && rvol >= 1.15
+        val bearMarubozu = !isLastFlat && !last.isBull && (last.body / lastRawRange) >= 0.74 && lastRawRange >= atr * 0.85 && rvol.isFinite() && rvol >= 1.15
 
         val isInsideNow = last.high <= prev.high && last.low >= prev.low
 
@@ -236,6 +272,8 @@ object PriceActionIchimokuAnalyzer {
             bearFakey -> Triple("تله فیکی نزولی (Bearish Fakey Trap)", SignalDirection.SHORT, -0.86)
             bullEngulf && rvolOk -> Triple("انگلفینگ صعودی تاییدشده با حجم", SignalDirection.LONG, if (nearDemand) 0.82 else 0.66)
             bearEngulf && rvolOk -> Triple("انگلفینگ نزولی تاییدشده با حجم", SignalDirection.SHORT, if (nearSupply) -0.82 else -0.66)
+            bullEngulf -> Triple("انگلفینگ صعودی (${volStatus.labelFa})", SignalDirection.LONG, if (nearDemand) 0.58 else 0.44)
+            bearEngulf -> Triple("انگلفینگ نزولی (${volStatus.labelFa})", SignalDirection.SHORT, if (nearSupply) -0.58 else -0.44)
             bullPin && nearDemand -> Triple("پین‌بار صعودی در ناحیه تقاضا/کیجون", SignalDirection.LONG, 0.76)
             bearPin && nearSupply -> Triple("پین‌بار نزولی در ناحیه عرضه/کیجون", SignalDirection.SHORT, -0.76)
             morningStar -> Triple("الگوی سه‌کندلی ستاره صبحگاهی", SignalDirection.LONG, 0.72)
@@ -245,7 +283,8 @@ object PriceActionIchimokuAnalyzer {
             bullPin -> Triple("پین‌بار صعودی (رد کف)", SignalDirection.LONG, 0.48)
             bearPin -> Triple("پین‌بار نزولی (رد سقف)", SignalDirection.SHORT, -0.48)
             isInsideNow -> Triple("کندل فشرده Inside Bar (آماده شکست)", SignalDirection.NEUTRAL, 0.0)
-            else -> Triple("حرکت استاندارد کندلی", SignalDirection.NEUTRAL, ((last.close - last.open) / last.range) * 0.25)
+            isLastFlat -> Triple("کندل تخت / بدون نوسان (Zero Range)", SignalDirection.NEUTRAL, 0.0)
+            else -> Triple("حرکت استاندارد کندلی", SignalDirection.NEUTRAL, ((last.close - last.open) / lastRawRange) * 0.25)
         }
 
         // Composite Trade-Grade Price Action Score (0.2..9.8)
@@ -271,6 +310,12 @@ object PriceActionIchimokuAnalyzer {
             append(" · کارایی روند ER=${if (er.isFinite()) "%.2f".format(er) else "—"}")
         }
 
+        val typedEvents = PriceActionEventDetector.detectEvents(
+            closedBars = bars,
+            ema20Series = if (ema20.isFinite()) List(n) { if (it == n - 1) ema20 else Double.NaN } else emptyList(),
+            atr14Series = List(n) { atr }
+        )
+
         return PriceActionSnapshot(
             patternNameFa = patternNameFa,
             patternDirection = patternDir,
@@ -284,7 +329,11 @@ object PriceActionIchimokuAnalyzer {
             efficiencyRatio = er,
             choppinessIndex = chop,
             score0To10 = paScore10,
-            summaryFa = summaryFa
+            summaryFa = summaryFa,
+            atrValid = true,
+            volumeConfirmationStatus = volStatus,
+            confirmationStatus = if (bosBodyConfirmed || patternDir != SignalDirection.NEUTRAL) EventConfirmationStatus.CONFIRMED else EventConfirmationStatus.DETECTED,
+            events = typedEvents
         )
     }
 }

@@ -60,10 +60,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.stormsignal.app.domain.engine.TechnicalBrainEngine
+import com.stormsignal.app.domain.model.EventConfirmationStatus
+import com.stormsignal.app.domain.model.EventInvalidationStatus
+import com.stormsignal.app.domain.model.PriceActionEvent
+import com.stormsignal.app.domain.model.PriceActionEventType
 import com.stormsignal.app.domain.model.RadarCandidate
 import com.stormsignal.app.domain.model.SignalDirection
 import com.stormsignal.app.domain.model.SignalVerdict
+import com.stormsignal.app.domain.model.TechnicalDirection
 import com.stormsignal.app.domain.model.UnifiedAnalysisResult
+import com.stormsignal.app.domain.model.VolumeConfirmationStatus
 import com.stormsignal.app.ui.theme.AccentCyan
 import com.stormsignal.app.ui.theme.AccentCyanSoft
 import com.stormsignal.app.ui.theme.AccentIndigo
@@ -465,6 +471,7 @@ fun StormCandlestickChart(
     modifier: Modifier = Modifier
 ) {
     var visibleCount by remember { mutableIntStateOf(65) }
+    var showPriceAction by remember { mutableStateOf(true) }
     var showEma by remember { mutableStateOf(true) }
     var showIchimoku by remember { mutableStateOf(true) }
     var showSmc by remember { mutableStateOf(true) }
@@ -531,9 +538,21 @@ fun StormCandlestickChart(
             ) {
                 item {
                     FilterChip(
+                        selected = showPriceAction,
+                        onClick = { showPriceAction = !showPriceAction },
+                        label = { Text("پرایس‌اکشن", style = MaterialTheme.typography.labelSmall) },
+                        modifier = Modifier.testTag("toggle_price_action_overlay"),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = BullEmeraldSoft.copy(alpha = 0.72f),
+                            selectedLabelColor = NeonEmerald
+                        )
+                    )
+                }
+                item {
+                    FilterChip(
                         selected = showProjection,
                         onClick = { showProjection = !showProjection },
-                        label = { Text("مسیر آینده (نئون)", style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("مسیر آینده", style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.testTag("toggle_projection_overlay"),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentCyanSoft,
@@ -545,7 +564,7 @@ fun StormCandlestickChart(
                     FilterChip(
                         selected = showIchimoku,
                         onClick = { showIchimoku = !showIchimoku },
-                        label = { Text("ابر ایچیموکو", style = MaterialTheme.typography.labelSmall) },
+                        label = { Text("ایچیموکو", style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.testTag("toggle_ichimoku_overlay"),
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = BullEmeraldSoft.copy(alpha = 0.72f),
@@ -635,6 +654,24 @@ fun StormCandlestickChart(
                 bars.takeLast(min(visibleCount, bars.size))
             }
             val startIdx = (bars.size - slice.size).coerceAtLeast(0)
+            val endIdx = (startIdx + slice.size - 1).coerceAtLeast(startIdx)
+            val visiblePaEvents = remember(tech.priceAction.events, startIdx, endIdx) {
+                tech.priceAction.events
+                    .filter { ev ->
+                        ev.confirmationStatus == EventConfirmationStatus.CONFIRMED &&
+                            ev.confirmationCandleIndex in startIdx..endIdx &&
+                            ev.priceLevel.isFinite()
+                    }
+                    .takeLast(32)
+            }
+            val visiblePaZones = remember(tech.priceAction.events, startIdx, endIdx) {
+                tech.priceAction.events.filter { ev ->
+                    (ev.eventType == PriceActionEventType.SUPPORT_ZONE ||
+                        ev.eventType == PriceActionEventType.RESISTANCE_ZONE) &&
+                        ev.zoneHigh != null && ev.zoneLow != null &&
+                        ev.zoneHigh.isFinite() && ev.zoneLow.isFinite()
+                }
+            }
 
             Box(
                 modifier = Modifier
@@ -713,28 +750,64 @@ fun StormCandlestickChart(
                             )
                         }
 
-                        // SMC Order Blocks & FVGs across full width (including future zone)
+                        val stepX = histW / slice.size.toFloat()
+
+                        // SMC Order Blocks & FVGs anchored from source candle index (never drawn over invalid POC)
                         if (showSmc) {
-                            tech.orderBlocks.filter { !it.mitigated }.forEach { ob ->
+                            tech.orderBlocks.filter { !it.mitigated && it.high.isFinite() && it.low.isFinite() }.forEach { ob ->
                                 val yTop = yOf(ob.high)
                                 val yBot = yOf(ob.low)
-                                val col = if (ob.isBullish) NeonEmerald.copy(alpha = 0.14f) else NeonMagenta.copy(alpha = 0.14f)
-                                drawRect(col, Offset(0f, min(yTop, yBot)), Size(w, max(4f, kotlin.math.abs(yBot - yTop))))
+                                val startLocal = (ob.barIndex - startIdx).coerceAtLeast(0)
+                                val xStart = if (ob.barIndex >= startIdx) (startLocal * stepX).coerceIn(0f, histW) else 0f
+                                val col = if (ob.isBullish) NeonEmerald.copy(alpha = 0.13f) else NeonMagenta.copy(alpha = 0.13f)
+                                drawRect(col, Offset(xStart, min(yTop, yBot)), Size((w - xStart).coerceAtLeast(4f), max(4f, kotlin.math.abs(yBot - yTop))))
                             }
-                            tech.fvgs.filter { !it.filled }.forEach { fvg ->
+                            tech.fvgs.filter { !it.filled && it.top.isFinite() && it.bottom.isFinite() }.forEach { fvg ->
                                 val yTop = yOf(fvg.top)
                                 val yBot = yOf(fvg.bottom)
-                                val col = if (fvg.isBullish) NeonCyan.copy(alpha = 0.11f) else NeonGold.copy(alpha = 0.11f)
-                                drawRect(col, Offset(0f, min(yTop, yBot)), Size(w, max(3f, kotlin.math.abs(yBot - yTop))))
+                                val startLocal = (fvg.barIndex - startIdx).coerceAtLeast(0)
+                                val xStart = if (fvg.barIndex >= startIdx) (startLocal * stepX).coerceIn(0f, histW) else 0f
+                                val col = if (fvg.isBullish) NeonCyan.copy(alpha = 0.10f) else NeonGold.copy(alpha = 0.10f)
+                                drawRect(col, Offset(xStart, min(yTop, yBot)), Size((w - xStart).coerceAtLeast(4f), max(3f, kotlin.math.abs(yBot - yTop))))
                             }
-                            val yPoc = yOf(tech.poc)
-                            drawLine(
-                                color = NeonGold.copy(alpha = 0.65f),
-                                start = Offset(0f, yPoc),
-                                end = Offset(w, yPoc),
-                                strokeWidth = 1.6f,
-                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
-                            )
+                            if (tech.poc.isFinite() && tech.poc > 0.0) {
+                                val yPoc = yOf(tech.poc)
+                                drawLine(
+                                    color = NeonGold.copy(alpha = 0.60f),
+                                    start = Offset(0f, yPoc),
+                                    end = Offset(w, yPoc),
+                                    strokeWidth = 1.5f,
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))
+                                )
+                            }
+                        }
+
+                        // Price Action S/R Zones (drawn BEHIND candles with restrained alpha so bodies remain readable)
+                        if (showPriceAction) {
+                            visiblePaZones.forEach { z ->
+                                val zHi = z.zoneHigh ?: return@forEach
+                                val zLo = z.zoneLow ?: return@forEach
+                                val yTop = yOf(zHi)
+                                val yBot = yOf(zLo)
+                                val isSup = z.eventType == PriceActionEventType.SUPPORT_ZONE
+                                val isBroken = z.invalidationStatus == EventInvalidationStatus.BROKEN
+                                val fillCol = if (isSup) Color(0xFF10B981).copy(alpha = if (isBroken) 0.04f else 0.11f)
+                                else Color(0xFFEF4444).copy(alpha = if (isBroken) 0.04f else 0.11f)
+                                val borderCol = if (isSup) Color(0xFF10B981).copy(alpha = if (isBroken) 0.25f else 0.45f)
+                                else Color(0xFFEF4444).copy(alpha = if (isBroken) 0.25f else 0.45f)
+                                val startLocal = (z.startCandleIndex - startIdx).coerceAtLeast(0)
+                                val x0 = if (z.startCandleIndex >= startIdx) (startLocal * stepX).coerceIn(0f, histW) else 0f
+                                val rectTop = min(yTop, yBot)
+                                val rectH = max(3f, kotlin.math.abs(yBot - yTop))
+                                drawRect(fillCol, Offset(x0, rectTop), Size((histW - x0).coerceAtLeast(4f), rectH))
+                                drawLine(
+                                    color = borderCol,
+                                    start = Offset(x0, rectTop),
+                                    end = Offset(histW, rectTop),
+                                    strokeWidth = 1f,
+                                    pathEffect = if (isBroken) PathEffect.dashPathEffect(floatArrayOf(4f, 4f)) else null
+                                )
+                            }
                         }
 
                         // Trade Plan SL / Entry / TP1 / TP2 with subtle glow
@@ -755,7 +828,6 @@ fun StormCandlestickChart(
                         }
 
                         // Candlesticks & Neon Gradient Volume bars inside histW
-                        val stepX = histW / slice.size.toFloat()
                         val bodyW = (stepX * 0.66f).coerceIn(2.2f, 11.5f)
                         val maxVol = slice.maxOf { it.volume }.coerceAtLeast(1e-9)
 
@@ -853,30 +925,157 @@ fun StormCandlestickChart(
                             }
                             drawIchiLine(tech.ichimoku.tenkanSeries, NeonCyan.copy(alpha = 0.80f), 1.6f)
                             drawIchiLine(tech.ichimoku.kijunSeries, NeonGold.copy(alpha = 0.88f), 1.9f)
+
+                            // Distinct projected Future Kumo (26 periods ahead) rendered ONLY in the future zone
+                            val fA = tech.ichimoku.futureSpanASeries
+                            val fB = tech.ichimoku.futureSpanBSeries
+                            if (hasProj && fA.size >= 2 && fB.size >= 2) {
+                                val fSpanW = (w - histW - 6f).coerceAtLeast(12f)
+                                val fCount = min(fA.size, fB.size)
+                                val fStep = fSpanW / (fCount - 1).coerceAtLeast(1).toFloat()
+                                val fDash = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
+                                for (k in 0 until fCount - 1) {
+                                    val a0 = fA[k]; val a1 = fA[k + 1]
+                                    val b0 = fB[k]; val b1 = fB[k + 1]
+                                    if (!a0.isFinite() || !a1.isFinite() || !b0.isFinite() || !b1.isFinite()) continue
+                                    val x0 = histW + k * fStep
+                                    val x1 = histW + (k + 1) * fStep
+                                    val bullF = (a0 + a1) >= (b0 + b1)
+                                    val fillF = if (bullF) Color(0xFF10B981).copy(alpha = 0.08f) else Color(0xFFEF4444).copy(alpha = 0.08f)
+                                    val edgeF = if (bullF) Color(0xFF10B981).copy(alpha = 0.35f) else Color(0xFFEF4444).copy(alpha = 0.35f)
+                                    val quad = Path().apply {
+                                        moveTo(x0, yOf(a0))
+                                        lineTo(x1, yOf(a1))
+                                        lineTo(x1, yOf(b1))
+                                        lineTo(x0, yOf(b0))
+                                        close()
+                                    }
+                                    drawPath(quad, color = fillF)
+                                    drawLine(edgeF, Offset(x0, yOf(a0)), Offset(x1, yOf(a1)), strokeWidth = 1f, pathEffect = fDash)
+                                    drawLine(edgeF, Offset(x0, yOf(b0)), Offset(x1, yOf(b1)), strokeWidth = 1f, pathEffect = fDash)
+                                }
+                            }
                         }
 
-                        // EMA20, EMA50, VWAP luminous smooth paths inside histW
+                        // EMA20, EMA50, VWAP luminous smooth paths inside histW (strictly breaks path on NaN/Inf gaps!)
                         if (showEma) {
                             fun drawSeries(series: List<Double>, color: Color, width: Float) {
                                 if (series.isEmpty()) return
                                 val path = Path()
                                 var started = false
+                                var segmentHasPoints = false
                                 for (i in slice.indices) {
-                                    val globalIdx = (startIdx + i).coerceAtMost(series.lastIndex)
+                                    val globalIdx = startIdx + i
+                                    if (globalIdx !in series.indices) {
+                                        started = false
+                                        continue
+                                    }
+                                    val v = series[globalIdx]
+                                    if (!v.isFinite() || v <= 0.0) {
+                                        started = false
+                                        continue
+                                    }
                                     val x = i * stepX + stepX * 0.5f
-                                    val y = yOf(series[globalIdx])
+                                    val y = yOf(v)
                                     if (!started) {
-                                        path.moveTo(x, y); started = true
+                                        path.moveTo(x, y)
+                                        started = true
                                     } else {
                                         path.lineTo(x, y)
+                                        segmentHasPoints = true
                                     }
                                 }
-                                drawPath(path, color = color.copy(alpha = 0.22f), style = Stroke(width = width + 3.2f, cap = StrokeCap.Round))
-                                drawPath(path, color = color, style = Stroke(width = width, cap = StrokeCap.Round))
+                                if (segmentHasPoints) {
+                                    drawPath(path, color = color.copy(alpha = 0.20f), style = Stroke(width = width + 2.8f, cap = StrokeCap.Round))
+                                    drawPath(path, color = color, style = Stroke(width = width, cap = StrokeCap.Round))
+                                }
                             }
-                            drawSeries(tech.ema20Series, ChartEma20, 2.2f)
-                            drawSeries(tech.ema50Series, ChartEma50, 2.2f)
-                            drawSeries(tech.vwapSeries, ChartVwap.copy(alpha = 0.85f), 1.6f)
+                            drawSeries(tech.ema20Series, ChartEma20, 2.0f)
+                            drawSeries(tech.ema50Series, ChartEma50, 2.0f)
+                            drawSeries(tech.vwapSeries, ChartVwap.copy(alpha = 0.85f), 1.5f)
+                        }
+
+                        // Restrained Price Action Structure & Event Overlay (aligned strictly to exact global candle index)
+                        if (showPriceAction && visiblePaEvents.isNotEmpty()) {
+                            val paBull = Color(0xFF10B981)
+                            val paBear = Color(0xFFEF4444)
+                            val paChoch = Color(0xFFF59E0B)
+                            val eqDash = PathEffect.dashPathEffect(floatArrayOf(5f, 4f))
+
+                            visiblePaEvents.forEach { ev ->
+                                val cLocal = (ev.confirmationCandleIndex - startIdx).coerceIn(0, slice.lastIndex)
+                                val sLocal = (ev.startCandleIndex - startIdx).coerceIn(0, slice.lastIndex)
+                                val xStart = sLocal * stepX + stepX * 0.5f
+                                val xEnd = cLocal * stepX + stepX * 0.5f
+                                val yLvl = yOf(ev.priceLevel)
+                                val bar = slice[cLocal]
+
+                                when (ev.eventType) {
+                                    PriceActionEventType.BULLISH_BOS,
+                                    PriceActionEventType.BEARISH_BOS -> {
+                                        val col = if (ev.eventType == PriceActionEventType.BULLISH_BOS) paBull else paBear
+                                        drawLine(col.copy(alpha = 0.85f), Offset(xStart, yLvl), Offset(xEnd, yLvl), strokeWidth = 1.6f)
+                                        drawCircle(col, radius = 3.2f, center = Offset(xEnd, yLvl))
+                                    }
+                                    PriceActionEventType.BULLISH_CHOCH,
+                                    PriceActionEventType.BEARISH_CHOCH,
+                                    PriceActionEventType.BULLISH_MSS,
+                                    PriceActionEventType.BEARISH_MSS -> {
+                                        drawLine(paChoch.copy(alpha = 0.90f), Offset(xStart, yLvl), Offset(xEnd, yLvl), strokeWidth = 1.8f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 4f)))
+                                        drawCircle(paChoch, radius = 3.5f, center = Offset(xEnd, yLvl))
+                                    }
+                                    PriceActionEventType.EQH,
+                                    PriceActionEventType.EQL -> {
+                                        val col = if (ev.eventType == PriceActionEventType.EQH) paBear.copy(alpha = 0.72f) else paBull.copy(alpha = 0.72f)
+                                        drawLine(col, Offset(xStart, yLvl), Offset(xEnd, yLvl), strokeWidth = 1.2f, pathEffect = eqDash)
+                                    }
+                                    PriceActionEventType.BULLISH_SWEEP,
+                                    PriceActionEventType.BEARISH_SWEEP -> {
+                                        val isBull = ev.eventType == PriceActionEventType.BULLISH_SWEEP
+                                        val col = if (isBull) paBull else paBear
+                                        val markerY = if (isBull) (yOf(bar.low) + 7f).coerceAtMost(chartH - 3f) else (yOf(bar.high) - 7f).coerceAtLeast(3f)
+                                        val tri = Path().apply {
+                                            if (isBull) {
+                                                moveTo(xEnd, markerY - 4f)
+                                                lineTo(xEnd - 3.6f, markerY + 2.5f)
+                                                lineTo(xEnd + 3.6f, markerY + 2.5f)
+                                            } else {
+                                                moveTo(xEnd, markerY + 4f)
+                                                lineTo(xEnd - 3.6f, markerY - 2.5f)
+                                                lineTo(xEnd + 3.6f, markerY - 2.5f)
+                                            }
+                                            close()
+                                        }
+                                        drawPath(tri, color = col.copy(alpha = 0.92f))
+                                    }
+                                    PriceActionEventType.BULLISH_RETEST,
+                                    PriceActionEventType.BEARISH_RETEST,
+                                    PriceActionEventType.SR_FLIP_BULL,
+                                    PriceActionEventType.SR_FLIP_BEAR -> {
+                                        val col = if (ev.direction == TechnicalDirection.LONG) paBull else paBear
+                                        drawCircle(col.copy(alpha = 0.25f), radius = 5.5f, center = Offset(xEnd, yLvl))
+                                        drawCircle(col, radius = 2.6f, center = Offset(xEnd, yLvl))
+                                    }
+                                    PriceActionEventType.FAILED_BULL_BREAKOUT,
+                                    PriceActionEventType.FAILED_BEAR_BREAKDOWN,
+                                    PriceActionEventType.BULLISH_FAKEY,
+                                    PriceActionEventType.BEARISH_FAKEY -> {
+                                        val markerY = if (ev.direction == TechnicalDirection.LONG) (yOf(bar.low) + 8f).coerceAtMost(chartH - 3f) else (yOf(bar.high) - 8f).coerceAtLeast(3f)
+                                        drawLine(paChoch, Offset(xEnd - 3f, markerY - 3f), Offset(xEnd + 3f, markerY + 3f), strokeWidth = 1.6f)
+                                        drawLine(paChoch, Offset(xEnd + 3f, markerY - 3f), Offset(xEnd - 3f, markerY + 3f), strokeWidth = 1.6f)
+                                    }
+                                    PriceActionEventType.BULLISH_PIN_BAR,
+                                    PriceActionEventType.BEARISH_PIN_BAR,
+                                    PriceActionEventType.BULLISH_ENGULFING,
+                                    PriceActionEventType.BEARISH_ENGULFING -> {
+                                        val isBull = ev.direction == TechnicalDirection.LONG
+                                        val col = if (isBull) paBull else paBear
+                                        val markerY = if (isBull) (yOf(bar.low) + 5.5f).coerceAtMost(chartH - 3f) else (yOf(bar.high) - 5.5f).coerceAtLeast(3f)
+                                        drawCircle(col.copy(alpha = 0.85f), radius = 2.3f, center = Offset(xEnd, markerY))
+                                    }
+                                    else -> Unit
+                                }
+                            }
                         }
 
                         // Glowing Neon Dashed Future Price Projection Curve + Confidence Envelope
@@ -1013,10 +1212,176 @@ fun StormCandlestickChart(
                 LegendDot("EMA20", ChartEma20)
                 LegendDot("EMA50", ChartEma50)
                 LegendDot("VWAP", ChartVwap)
-                LegendDot("POC", NeonGold)
-                LegendDot("مسیر آینده", projColor)
+                LegendDot("BOS", Color(0xFF10B981))
+                LegendDot("CHoCH", Color(0xFFF59E0B))
+            }
+
+            // Compact Price Action Summary Card directly below the chart
+            Spacer(Modifier.height(8.dp))
+            PriceActionChartSummaryCard(
+                events = visiblePaEvents,
+                atrValid = tech.priceAction.atrValid,
+                volumeStatus = tech.priceAction.volumeConfirmationStatus,
+                showPriceAction = showPriceAction
+            )
+        }
+    }
+}
+
+@Composable
+private fun PriceActionChartSummaryCard(
+    events: List<PriceActionEvent>,
+    atrValid: Boolean,
+    volumeStatus: VolumeConfirmationStatus,
+    showPriceAction: Boolean
+) {
+    val latestStruct = events.lastOrNull {
+        it.eventType in listOf(
+            PriceActionEventType.BULLISH_MSS,
+            PriceActionEventType.BEARISH_MSS,
+            PriceActionEventType.BULLISH_CHOCH,
+            PriceActionEventType.BEARISH_CHOCH,
+            PriceActionEventType.BULLISH_BOS,
+            PriceActionEventType.BEARISH_BOS,
+            PriceActionEventType.BULLISH_BREAKOUT,
+            PriceActionEventType.BEARISH_BREAKDOWN,
+            PriceActionEventType.BULLISH_SWEEP,
+            PriceActionEventType.BEARISH_SWEEP,
+            PriceActionEventType.BULLISH_RETEST,
+            PriceActionEventType.BEARISH_RETEST
+        )
+    } ?: events.lastOrNull()
+
+    val accent = when {
+        !atrValid -> WarnAmberGlow
+        latestStruct == null -> StormTextSecondary
+        latestStruct.eventType in listOf(
+            PriceActionEventType.BULLISH_CHOCH,
+            PriceActionEventType.BEARISH_CHOCH,
+            PriceActionEventType.BULLISH_MSS,
+            PriceActionEventType.BEARISH_MSS
+        ) -> Color(0xFFF59E0B)
+        latestStruct.direction == TechnicalDirection.LONG -> Color(0xFF10B981)
+        latestStruct.direction == TechnicalDirection.SHORT -> Color(0xFFEF4444)
+        else -> AccentCyan
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("price_action_summary_card"),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+        border = BorderStroke(0.9.dp, accent.copy(alpha = 0.35f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (showPriceAction) "خلاصه پرایس‌اکشن روی چارت" else "لایه پرایس‌اکشن پنهان است",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = StormTextSecondary
+                )
+                Text(
+                    text = volumeStatus.labelFa,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = when (volumeStatus) {
+                        VolumeConfirmationStatus.VOLUME_CONFIRMED -> BullEmeraldGlow
+                        VolumeConfirmationStatus.VOLUME_UNCONFIRMED -> WarnAmberGlow
+                        VolumeConfirmationStatus.VOLUME_UNAVAILABLE -> StormTextSecondary
+                    }
+                )
+            }
+            if (!atrValid) {
+                Text(
+                    text = "ATR معتبر نیست — سطوح وابسته به نوسان محاسبه نشدند.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = WarnAmberGlow
+                )
+            } else if (latestStruct == null) {
+                Text(
+                    text = "در بازه نمایشی فعلی، رویداد ساختاری تاییدشده‌ای ثبت نشده است.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StormTextSecondary
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${latestStruct.labelFa} · ${latestStruct.confirmationStatus.labelFa}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = TechnicalBrainEngine.formatSmartPrice(latestStruct.priceLevel),
+                        style = MonoNumberStyle.copy(fontSize = 11.5.sp),
+                        color = StormTextPrimary
+                    )
+                }
+                val compactTags = events
+                    .filter { it.eventType != PriceActionEventType.HH && it.eventType != PriceActionEventType.HL && it.eventType != PriceActionEventType.LH && it.eventType != PriceActionEventType.LL }
+                    .takeLast(5)
+                if (compactTags.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        items(compactTags.size) { idx ->
+                            val ev = compactTags[idx]
+                            val tCol = when {
+                                ev.eventType.name.contains("CHOCH") || ev.eventType.name.contains("MSS") -> Color(0xFFF59E0B)
+                                ev.direction == TechnicalDirection.LONG -> Color(0xFF10B981)
+                                ev.direction == TechnicalDirection.SHORT -> Color(0xFFEF4444)
+                                else -> AccentCyan
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = tCol.copy(alpha = 0.14f),
+                                border = BorderStroke(0.6.dp, tCol.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "${ev.eventType.shortLabel} ${TechnicalBrainEngine.formatSmartPrice(ev.priceLevel)}",
+                                    style = MonoNumberStyle.copy(fontSize = 9.5.sp),
+                                    color = tCol,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+@Composable
+fun RiskWarningBanner(modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("risk_warning_banner"),
+        shape = RoundedCornerShape(12.dp),
+        color = WarnAmberSoft.copy(alpha = 0.28f),
+        border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.45f))
+    ) {
+        Text(
+            text = "هشدار ریسک: بازارهای مالی هیچ قطعیتی ندارند. این ابزار فقط کمکی و تحلیلی است؛ با مدیریت سرمایه و حد ضرر تصمیم بگیرید.",
+            style = MaterialTheme.typography.bodySmall.copy(lineHeight = 18.sp),
+            color = WarnAmberGlow,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 package com.stormsignal.app.domain.engine
 
+import com.stormsignal.app.domain.model.ConsensusStatus
 import com.stormsignal.app.domain.model.Genesis64Result
 import com.stormsignal.app.domain.model.HistoricalBrainResult
 import com.stormsignal.app.domain.model.MarketTrendPulse
@@ -71,7 +72,12 @@ object TriBrainConsensusEngine {
                 isProbabilityCalibrated = false,
                 calibrationStatusFa = "مغز اصلی ناموجود",
                 rejectionCodes = missingCodes,
-                mtfAvailableCount = mtfAlignments.count { it.available }
+                mtfAvailableCount = mtfAlignments.count { it.available },
+                consensusStatus = ConsensusStatus.INSUFFICIENT_DATA,
+                technicalQualityScore = if (techValid) (if (tech.ema200Valid) 10.0 else 7.0) else Double.NaN,
+                genesisQualityScore = if (genesisValid) genesis.qualityGateScore0To10 else Double.NaN,
+                historicalQualityScore = Double.NaN,
+                weightRationaleFa = "مغز اصلی ناموجود است؛ بدون بازتوزیع وزن (INSUFFICIENT_DATA)."
             ) to waitPlan
         }
 
@@ -554,6 +560,45 @@ object TriBrainConsensusEngine {
         }
 
         val calStatusFa = evBasisFa
+        val activeBrainCount = if (histActive) 3 else 2
+        val directionalConflict = bullBrains > 0 && bearBrains > 0
+        val insufficientCoreData = tech.engines.isEmpty() || genesis.availableLessonCount == 0
+        val consensusStatus = when {
+            insufficientCoreData -> ConsensusStatus.INSUFFICIENT_DATA
+            directionalConflict -> ConsensusStatus.DIRECTIONAL_CONFLICT
+            finalDirection != SignalDirection.NEUTRAL &&
+                ((histActive && (bullBrains == 3 || bearBrains == 3)) || (!histActive && (bullBrains == 2 || bearBrains == 2))) ->
+                ConsensusStatus.FULL_CONFLUENCE
+            finalDirection != SignalDirection.NEUTRAL &&
+                (bullBrains == 2 || bearBrains == 2) ->
+                ConsensusStatus.PARTIAL_CONFLUENCE
+            (bullBrains > 0 && bearBrains == 0) || (bearBrains > 0 && bullBrains == 0) ->
+                ConsensusStatus.PARTIAL_CONFLUENCE
+            else -> ConsensusStatus.NEUTRAL_RANGE
+        }
+
+        val techQualityScore = IndicatorMath.clamp(
+            (if (tech.ema200Valid) 4.0 else 2.0) +
+                (if (tech.ichimoku.valid) 3.0 else 1.0) +
+                (if (tech.analog.matchedCount >= 3) 3.0 else 1.5),
+            0.0, 10.0
+        )
+        val genesisQualityScore = genesis.qualityGateScore0To10.takeIf { it.isFinite() } ?: Double.NaN
+        val histQualityScore = if (histActive) {
+            IndicatorMath.clamp(
+                (if (historical.ema200Available) 5.0 else 2.5) +
+                    (if (historical.btcAligned) 3.0 else 0.0) +
+                    (if (historical.isProbabilityCalibrated) 2.0 else 0.5),
+                0.0, 10.0
+            )
+        } else {
+            Double.NaN
+        }
+        val weightRationaleFa = if (histActive) {
+            "وزن‌های فعال سه‌مغز: تکنیکال ۳۵٪ | جنسیس ۳۵٪ | تاریخی ۳۰٪ (معتبر روی ${historical.timeframe})"
+        } else {
+            "وزن‌های فعال دومغز ($activeBrainCount مغز): تکنیکال ۵۰٪ | جنسیس ۵۰٪ | تاریخی ۰٪ (حذف به‌دلیل ${historical.validationStatus})"
+        }
 
         val consensus = UnifiedConsensus(
             verdict = verdict,
@@ -571,7 +616,12 @@ object TriBrainConsensusEngine {
             isProbabilityCalibrated = isProbCalibrated,
             calibrationStatusFa = calStatusFa,
             rejectionCodes = rejCodes.distinct(),
-            mtfAvailableCount = validMtf.size
+            mtfAvailableCount = validMtf.size,
+            consensusStatus = consensusStatus,
+            technicalQualityScore = techQualityScore,
+            genesisQualityScore = genesisQualityScore,
+            historicalQualityScore = histQualityScore,
+            weightRationaleFa = weightRationaleFa
         )
         return consensus to finalPlan
     }

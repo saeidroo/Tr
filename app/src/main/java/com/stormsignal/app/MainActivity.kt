@@ -78,7 +78,6 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.stormsignal.app.data.ai.configureAppCheck
 import com.stormsignal.app.data.alerts.OpportunityAlertNotifier
 import com.stormsignal.app.data.alerts.OpportunityAlertScheduler
 import com.stormsignal.app.ui.StormViewModel
@@ -112,9 +111,6 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // STEP 1 (MANDATORY): Configure Firebase App Check with launch intent BEFORE any UI/ViewModels
-        configureAppCheck(this, intent)
-
         pendingAlertSymbol.value = intent?.getStringExtra(OpportunityAlertNotifier.EXTRA_ALERT_SYMBOL)
         OpportunityAlertNotifier.ensureChannel(this)
 
@@ -122,17 +118,30 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val vm: StormViewModel = viewModel()
-            val prefs by vm.appPreferences.collectAsStateWithLifecycle()
-            StormSignalTheme(darkTheme = prefs.isDarkTheme) {
+            val prefsLoaded by vm.appPreferencesLoaded.collectAsStateWithLifecycle()
+            StormSignalTheme(darkTheme = prefsLoaded?.isDarkTheme ?: true) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    StormSignalApp(
-                        viewModel = vm,
-                        initialAlertSymbol = pendingAlertSymbol.value,
-                        onConsumeAlertSymbol = { pendingAlertSymbol.value = null }
-                    )
+                    val loaded = prefsLoaded
+                    when {
+                        loaded == null -> {
+                            // Wait silently for DataStore so the first-launch gate never flashes on subsequent launches.
+                        }
+                        !loaded.termsAccepted -> {
+                            com.stormsignal.app.ui.screens.TermsAcceptanceGateScreen(
+                                onAccept = { vm.setTermsAccepted(true) }
+                            )
+                        }
+                        else -> {
+                            StormSignalApp(
+                                viewModel = vm,
+                                initialAlertSymbol = pendingAlertSymbol.value,
+                                onConsumeAlertSymbol = { pendingAlertSymbol.value = null }
+                            )
+                        }
+                    }
                 }
             }
         }

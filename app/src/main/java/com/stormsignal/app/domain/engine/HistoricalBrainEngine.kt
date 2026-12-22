@@ -46,6 +46,11 @@ object HistoricalBrainEngine {
 
     val SUPPORTED_TIMEFRAMES = listOf("15m", "1h", "4h", "1d", "1w")
 
+    const val EMA200_REQUIRED_BARS = 200
+    const val MIN_VALIDATED_OOS_TRADES_PER_SIDE = 200
+    const val EXPLORATORY_MIN_OOS_TRADES_PER_SIDE = 30
+    const val MIN_VALIDATED_PROFIT_FACTOR = 1.50
+
     fun normalizeTimeframe(interval: String): String {
         val norm = interval.trim().lowercase()
         return if (norm in SUPPORTED_TIMEFRAMES) norm else norm.ifBlank { "1d" }
@@ -59,6 +64,60 @@ object HistoricalBrainEngine {
         else -> 86_400L
     }
 
+    /**
+     * Computes EMA200 strictly only when at least 200 valid finite closes exist.
+     * Never truncates the period to a shorter EMA.
+     */
+    fun computeStrictEma200(closes: List<Double>): List<Double> {
+        if (closes.size < EMA200_REQUIRED_BARS) return emptyList()
+        if (closes.any { !it.isFinite() || it <= 0.0 }) return emptyList()
+        val series = StrictIndicatorMath.emaSeries(closes, EMA200_REQUIRED_BARS)
+        if (series.size < EMA200_REQUIRED_BARS) return emptyList()
+        val last = series.lastOrNull()
+        return if (last != null && last.isFinite()) {
+            series.map { it ?: Double.NaN }
+        } else {
+            emptyList()
+        }
+    }
+
+    private fun hasValidEma200At(ema200: List<Double>, idx: Int): Boolean =
+        ema200.size >= EMA200_REQUIRED_BARS && idx >= EMA200_REQUIRED_BARS - 1 && idx < ema200.size && ema200[idx].isFinite()
+
+    /**
+     * Exact UTC timestamp-aligned 20-bar BTC return lookup (strictly no future bars, no 0.0 fallback).
+     */
+    fun buildAlignedBtcRet20Map(btcBars: List<Candle>?): Map<Long, Double> {
+        if (btcBars.isNullOrEmpty()) return emptyMap()
+        val clean = btcBars
+            .filter { it.timeSec > 0L && it.close.isFinite() && it.close > 0.0 }
+            .distinctBy { it.timeSec }
+            .sortedBy { it.timeSec }
+        if (clean.size <= 20) return emptyMap()
+        val map = HashMap<Long, Double>(clean.size)
+        for (i in 20 until clean.size) {
+            val prev = clean[i - 20].close
+            val cur = clean[i].close
+            if (prev > 0.0 && prev.isFinite() && cur.isFinite()) {
+                map[clean[i].timeSec] = (cur - prev) / prev
+            }
+        }
+        return map
+    }
+
+    fun lookupAlignedBtcRet20(altTimeSec: Long, btcBars: List<Candle>?): Double {
+        if (btcBars.isNullOrEmpty() || altTimeSec <= 0L) return Double.NaN
+        val clean = btcBars
+            .filter { it.timeSec > 0L && it.timeSec <= altTimeSec && it.close.isFinite() && it.close > 0.0 }
+            .distinctBy { it.timeSec }
+            .sortedBy { it.timeSec }
+        val exactIdx = clean.indexOfLast { it.timeSec == altTimeSec }
+        if (exactIdx < 20) return Double.NaN
+        val prev = clean[exactIdx - 20].close
+        val cur = clean[exactIdx].close
+        return if (prev > 0.0 && prev.isFinite() && cur.isFinite()) (cur - prev) / prev else Double.NaN
+    }
+
     fun isValidatedForTimeframe(model: HistoricalModelState, interval: String): Boolean {
         val targetTf = normalizeTimeframe(interval)
         if (model.timeframe.isBlank()) return false
@@ -66,9 +125,11 @@ object HistoricalBrainEngine {
         val m = model.metrics
         return m.validationStatus == "VALIDATED_PURGED_OOS" &&
             m.purgedSplitVerified &&
-            m.oosLongTradeCount > 0 &&
-            m.oosShortTradeCount > 0 &&
-            m.oosTradeCount > 0
+            m.oosLongTradeCount >= MIN_VALIDATED_OOS_TRADES_PER_SIDE &&
+            m.oosShortTradeCount >= MIN_VALIDATED_OOS_TRADES_PER_SIDE &&
+            m.oosTradeCount >= MIN_VALIDATED_OOS_TRADES_PER_SIDE * 2 &&
+            m.oosLongProfitFactor.isFinite() && m.oosLongProfitFactor >= MIN_VALIDATED_PROFIT_FACTOR &&
+            m.oosShortProfitFactor.isFinite() && m.oosShortProfitFactor >= MIN_VALIDATED_PROFIT_FACTOR
     }
 
     /**
@@ -188,17 +249,23 @@ object HistoricalBrainEngine {
         adxRes: IndicatorMath.AdxResult,
         macdHist: List<Double>,
         stDir: List<Int>,
-        btcRet20: Double = 0.0
+        btcRet20: Double = Double.NaN
     ): DoubleArray {
         val c = bars[idx]
         val price = c.close.coerceAtLeast(1e-9)
         val a = atr[idx].coerceAtLeast(price * 0.002)
 
-        // f0: EMA Stack (-1..+1)
+        // f0: EMA Stack (-1..+1) — only include EMA200 when real >=200-bar EMA is available
+        val hasRealEma200 = hasValidEma200At(ema200, idx)
         var emaStack = 0.0
-        emaStack += if (price > ema20[idx]) 0.34 else -0.34
-        emaStack += if (ema20[idx] > ema50[idx]) 0.34 else -0.34
-        emaStack += if (ema50[idx] > ema200[idx]) 0.32 else -0.32
+        if (hasRealEma200) {
+            emaStack += if (price > ema20[idx]) 0.34 else -0.34
+            emaStack += if (ema20[idx] > ema50[idx]) 0.34 else -0.34
+            emaStack += if (ema50[idx] > ema200[idx]) 0.32 else -0.32
+        } else {
+            emaStack += if (price > ema20[idx]) 0.50 else -0.50
+            emaStack += if (ema20[idx] > ema50[idx]) 0.50 else -0.50
+        }
 
         // f1: Distance from EMA50 in ATR units (capped)
         val distEma50 = tanh((price - ema50[idx]) / (a * 3.0))
@@ -246,9 +313,13 @@ object HistoricalBrainEngine {
         // f7: 5-bar return normalized by ATR
         val ret5Atr = if (idx >= 5) tanh((price - bars[idx - 5].close) / (a * 2.8)) else 0.0
 
-        // f8: 20-bar Relative Strength vs BTC
-        val ret20 = if (idx >= 20) (price - bars[idx - 20].close) / bars[idx - 20].close.coerceAtLeast(1e-9) else 0.0
-        val rsFeat = tanh((ret20 - btcRet20) * 12.0)
+        // f8: 20-bar Relative Strength vs BTC — strictly Double.NaN when BTC reference is unavailable
+        val rsFeat = if (idx >= 20 && btcRet20.isFinite()) {
+            val ret20 = (price - bars[idx - 20].close) / bars[idx - 20].close.coerceAtLeast(1e-9)
+            tanh((ret20 - btcRet20) * 12.0)
+        } else {
+            Double.NaN
+        }
 
         // f9: Closed bar body conviction
         val bodyConv = ((c.close - c.open) / c.range).coerceIn(-1.0, 1.0)
@@ -278,6 +349,7 @@ object HistoricalBrainEngine {
         posIn60Range: Double
     ): String {
         val trend = when {
+            !ema200.isFinite() || ema200 <= 0.0 -> "NO_EMA200"
             price > ema50 && ema20 > ema50 && ema50 >= ema200 * 0.995 -> "UP"
             price < ema50 && ema20 < ema50 && ema50 <= ema200 * 1.005 -> "DOWN"
             else -> "FLAT"
@@ -303,11 +375,21 @@ object HistoricalBrainEngine {
     ): HistoricalBrainResult {
         val targetTf = normalizeTimeframe(interval.ifBlank { model.timeframe })
         val n = closedBars.size
+        val validCloses = closedBars.map { it.close }
+        val validBarCount = closedBars.count {
+            it.timeSec > 0L && it.open.isFinite() && it.high.isFinite() && it.low.isFinite() &&
+                it.close.isFinite() && it.close > 0.0 && it.high >= it.low && it.volume.isFinite() && it.volume >= 0.0
+        }
+        val ema200Strict = computeStrictEma200(validCloses)
+        val ema200Avail = hasValidEma200At(ema200Strict, n - 1)
+        val actualEmaPeriod = if (ema200Avail) EMA200_REQUIRED_BARS else 0
+        val alignedBtcRet20 = if (n > 0) lookupAlignedBtcRet20(closedBars.last().timeSec, btcBars) else Double.NaN
+        val btcAligned = alignedBtcRet20.isFinite()
+
         val regimeKey = if (n >= 30) {
-            val closesTmp = closedBars.map { it.close }
-            val ema20Tmp = IndicatorMath.ema(closesTmp, min(20, max(10, n - 5)))
-            val ema50Tmp = IndicatorMath.ema(closesTmp, min(50, max(15, n - 5)))
-            val ema200Tmp = IndicatorMath.ema(closesTmp, min(200, max(20, n - 5)))
+            val ema20Tmp = IndicatorMath.ema(validCloses, min(20, max(10, n - 5)))
+            val ema50Tmp = IndicatorMath.ema(validCloses, min(50, max(15, n - 5)))
+            val ema200Val = if (ema200Avail) ema200Strict[n - 1] else Double.NaN
             val atrTmp = IndicatorMath.atr(closedBars, 14)
             val idxTmp = n - 1
             val priceTmp = closedBars[idxTmp].close.coerceAtLeast(1e-9)
@@ -319,15 +401,16 @@ object HistoricalBrainEngine {
                 if (closedBars[j].low < lo60) lo60 = closedBars[j].low
             }
             val pos60 = if (hi60 > lo60) ((priceTmp - lo60) / (hi60 - lo60)) * 2.0 - 1.0 else 0.0
-            buildRegimeKey(priceTmp, ema20Tmp[idxTmp], ema50Tmp[idxTmp], ema200Tmp[idxTmp], (atrTmp[idxTmp] / priceTmp) * 100.0, pos60)
+            buildRegimeKey(priceTmp, ema20Tmp[idxTmp], ema50Tmp[idxTmp], ema200Val, (atrTmp[idxTmp] / priceTmp) * 100.0, pos60)
         } else "UNKNOWN"
 
         if (!isValidatedForTimeframe(model, targetTf)) {
             val mismatch = model.timeframe.isNotBlank() && normalizeTimeframe(model.timeframe) != targetTf
+            val emaNote = if (!ema200Avail) " · EMA200 ناموجود ($validBarCount<200 کندل معتبر)" else ""
             val summary = if (mismatch) {
-                "مدل متعلق به تایم‌فریم ${model.timeframe} است و برای $targetTf معتبر نیست (INSUFFICIENT_VALIDATION) — بدون رأی در اجماع"
+                "مدل متعلق به تایم‌فریم ${model.timeframe} است و برای $targetTf معتبر نیست (INSUFFICIENT_VALIDATION) — بدون رأی در اجماع$emaNote"
             } else {
-                "مدل تاریخی تایم‌فریم $targetTf اعتبارسنجی نشده (INSUFFICIENT_VALIDATION) — بدون رأی در اجماع"
+                "مدل تاریخی تایم‌فریم $targetTf اعتبارسنجی نشده (INSUFFICIENT_VALIDATION) — بدون رأی در اجماع$emaNote"
             }
             return HistoricalBrainResult(
                 direction = SignalDirection.NEUTRAL,
@@ -343,33 +426,34 @@ object HistoricalBrainEngine {
                 isProbabilityCalibrated = false,
                 timeframe = targetTf,
                 validationStatus = "INSUFFICIENT_VALIDATION",
-                isParticipatingInConsensus = false
+                isParticipatingInConsensus = false,
+                ema200Available = ema200Avail,
+                actualEmaPeriodUsed = actualEmaPeriod,
+                validCandlesCount = validBarCount,
+                btcAligned = btcAligned,
+                btcValidSamplesCount = if (btcAligned) 1 else 0
             )
         }
 
-        val closes = closedBars.map { it.close }
+        val closes = validCloses
         val ema20 = IndicatorMath.ema(closes, min(20, max(10, n - 5)))
         val ema50 = IndicatorMath.ema(closes, min(50, max(15, n - 5)))
-        val ema200 = IndicatorMath.ema(closes, min(200, max(20, n - 5)))
         val rsi = IndicatorMath.rsi(closes, 14)
         val atr = IndicatorMath.atr(closedBars, 14)
         val adxRes = IndicatorMath.adx(closedBars, 14)
         val macd = IndicatorMath.macd(closes)
         val st = IndicatorMath.supertrend(closedBars, 10, 3.0)
 
-        val btcRet20 = if (btcBars != null && btcBars.size > 21) {
-            (btcBars.last().close - btcBars[btcBars.size - 21].close) / btcBars[btcBars.size - 21].close
-        } else 0.0
-
         val idx = n - 1
-        val feats = extractFeaturesAt(closedBars, idx, ema20, ema50, ema200, rsi, atr, adxRes, macd.histogram, st.direction, btcRet20)
+        val feats = extractFeaturesAt(closedBars, idx, ema20, ema50, ema200Strict, rsi, atr, adxRes, macd.histogram, st.direction, alignedBtcRet20)
         val stdFeats = standardizeFeatures(feats, model.featureMeans, model.featureStds)
 
         val rawLongProb = applyCalibration(predictLogistic(model.longWeights, stdFeats), model.calibration)
         val rawShortProb = applyCalibration(predictLogistic(model.shortWeights, stdFeats), model.calibration)
 
         val atrPct = (atr[idx] / closedBars[idx].close) * 100.0
-        val evalRegimeKey = buildRegimeKey(closedBars[idx].close, ema20[idx], ema50[idx], ema200[idx], atrPct, feats[6])
+        val ema200EvalVal = if (ema200Avail) ema200Strict[idx] else Double.NaN
+        val evalRegimeKey = buildRegimeKey(closedBars[idx].close, ema20[idx], ema50[idx], ema200EvalVal, atrPct, feats[6])
         val regStat = model.regimes[evalRegimeKey]?.takeIf {
             it.sampleCount > 0 && it.longHitRate.isFinite() && it.shortHitRate.isFinite()
         }
@@ -390,8 +474,8 @@ object HistoricalBrainEngine {
             else -> SignalDirection.NEUTRAL
         }
 
-        // Top drivers explanation in Persian
-        val contribs = stdFeats.indices.map { i ->
+        // Top drivers explanation in Persian (skip unavailable NaN features)
+        val contribs = stdFeats.indices.filter { feats[it].isFinite() }.map { i ->
             val wDiff = model.longWeights.weights.getOrElse(i) { 0.0 } - model.shortWeights.weights.getOrElse(i) { 0.0 }
             val cVal = stdFeats[i] * wDiff * 0.5
             i to cVal
@@ -403,11 +487,15 @@ object HistoricalBrainEngine {
         }
 
         val confidence = IndicatorMath.clamp((0.45 + abs(netEdge) * 0.95) * 100.0, 25.0, 94.0)
-        val regFa = if (regStat != null) {
+        val dataNotes = buildList {
+            if (!ema200Avail) add("EMA200 ناموجود ($validBarCount<200)")
+            if (!btcAligned) add("BTC هم‌زمان ناموجود")
+        }.joinToString(" | ")
+        val regFa = (if (regStat != null) {
             "رژیم $evalRegimeKey (${regStat.sampleCount} نمونه واقعی | برد لانگ ${(regStat.longHitRate * 100).toInt()}% / شورت ${(regStat.shortHitRate * 100).toInt()}%)"
         } else {
             "رژیم $evalRegimeKey (بدون نمونه واقعی)"
-        }
+        }) + if (dataNotes.isNotEmpty()) " · $dataNotes" else ""
 
         return HistoricalBrainResult(
             direction = direction,
@@ -423,7 +511,12 @@ object HistoricalBrainEngine {
             isProbabilityCalibrated = model.metrics.isCalibrated && model.calibration.calibrationSamples >= 25,
             timeframe = targetTf,
             validationStatus = "VALIDATED_PURGED_OOS",
-            isParticipatingInConsensus = true
+            isParticipatingInConsensus = true,
+            ema200Available = ema200Avail,
+            actualEmaPeriodUsed = actualEmaPeriod,
+            validCandlesCount = validBarCount,
+            btcAligned = btcAligned,
+            btcValidSamplesCount = if (btcAligned) 1 else 0
         )
     }
 
@@ -432,12 +525,17 @@ object HistoricalBrainEngine {
         means: List<Double>,
         stds: List<Double>
     ): DoubleArray {
-        if (means.size != feats.size || stds.size != feats.size) return feats
+        if (means.size != feats.size || stds.size != feats.size) {
+            return DoubleArray(feats.size) { j -> if (feats[j].isFinite()) feats[j] else 0.0 }
+        }
         return DoubleArray(feats.size) { j ->
-            val m = means[j]
-            val sd = stds[j].coerceAtLeast(1e-4)
-            if (m == 0.0 && sd == 1.0) feats[j]
-            else ((feats[j] - m) / sd).coerceIn(-4.0, 4.0)
+            val v = feats[j]
+            // Missing feature (Double.NaN) contributes zero deviation after standardization — never fabricates 0.0 raw BTC return.
+            if (!v.isFinite()) return@DoubleArray 0.0
+            val m = means[j].takeIf { it.isFinite() } ?: 0.0
+            val sd = (stds[j].takeIf { it.isFinite() } ?: 1.0).coerceAtLeast(1e-4)
+            if (m == 0.0 && sd == 1.0) v
+            else ((v - m) / sd).coerceIn(-4.0, 4.0)
         }
     }
 
@@ -621,7 +719,7 @@ object HistoricalBrainEngine {
     ): RollingWalkForwardReport {
         val normTf = normalizeTimeframe(timeframe)
         val baseline = defaultModelState(normTf)
-        val samples = buildTrainingSamples(symbolSeriesMap, btcDaily, horizonBars).first.sortedBy { it.timeSec }
+        val samples = buildTrainingSamples(symbolSeriesMap, btcDaily, horizonBars).samples.sortedBy { it.timeSec }
         if (samples.size < 160) {
             return RollingWalkForwardReport(emptyList(), Double.NaN, Double.NaN, Double.NaN, Double.NaN, false, false)
         }
@@ -661,10 +759,14 @@ object HistoricalBrainEngine {
             )
 
             val dim = 12
-            val means = List(dim) { j -> trSet.map { it.features[j] }.average() }
+            val means = List(dim) { j ->
+                val finite = trSet.map { it.features[j] }.filter { it.isFinite() }
+                if (finite.isNotEmpty()) finite.average() else 0.0
+            }
             val stds = List(dim) { j ->
                 val m = means[j]
-                sqrt(trSet.map { (it.features[j] - m) * (it.features[j] - m) }.average()).coerceAtLeast(1e-4)
+                val finite = trSet.map { it.features[j] }.filter { it.isFinite() }
+                if (finite.size >= 2) sqrt(finite.map { (it - m) * (it - m) }.average()).coerceAtLeast(1e-4) else 1.0
             }
             val trStd = trSet.map { it.copy(features = standardizeFeatures(it.features, means, stds)) }
             val vStd = vSet.map { it.copy(features = standardizeFeatures(it.features, means, stds)) }
@@ -738,33 +840,43 @@ object HistoricalBrainEngine {
         } else defaultStep
     }
 
+    private data class TrainingBuildStats(
+        val samples: MutableList<TrainingSample>,
+        val trainedSymbols: Int,
+        val validCandlesCount: Int,
+        val btcValidSamplesCount: Int,
+        val ema200AvailableSamplesCount: Int
+    )
+
     private fun buildTrainingSamples(
         symbolSeriesMap: Map<String, List<Candle>>,
         btcDaily: List<Candle>?,
         horizon: Int = 7,
         onProgress: ((Float, String) -> Unit)? = null
-    ): Pair<MutableList<TrainingSample>, Int> {
+    ): TrainingBuildStats {
         val samples = mutableListOf<TrainingSample>()
-        val btcByTime = btcDaily?.let { bars ->
-            val map = HashMap<Long, Double>()
-            for (i in 20 until bars.size) {
-                map[bars[i].timeSec] = (bars[i].close - bars[i - 20].close) / bars[i - 20].close.coerceAtLeast(1e-9)
-            }
-            map
-        } ?: emptyMap()
+        val btcByTime = buildAlignedBtcRet20Map(btcDaily)
         val entries = symbolSeriesMap.entries.toList()
         var trainedSymbols = 0
-        entries.forEachIndexed { symIdx, (sym, bars) ->
+        var validCandlesTotal = 0
+        var btcValidTotal = 0
+        var ema200ValidTotal = 0
+        entries.forEachIndexed { symIdx, (sym, rawBars) ->
             onProgress?.invoke(
                 0.05f + 0.55f * (symIdx.toFloat() / max(1, entries.size)),
                 "استخراج ویژگی‌های تاریخی $sym (${symIdx + 1}/${entries.size})..."
             )
+            val bars = rawBars.filter {
+                it.timeSec > 0L && it.open.isFinite() && it.high.isFinite() && it.low.isFinite() &&
+                    it.close.isFinite() && it.close > 0.0 && it.high >= it.low && it.volume.isFinite() && it.volume >= 0.0
+            }.distinctBy { it.timeSec }.sortedBy { it.timeSec }
+            validCandlesTotal += bars.size
             if (bars.size < 140) return@forEachIndexed
             trainedSymbols++
             val closes = bars.map { it.close }
             val ema20 = IndicatorMath.ema(closes, 20)
             val ema50 = IndicatorMath.ema(closes, 50)
-            val ema200 = IndicatorMath.ema(closes, min(200, bars.size - 10))
+            val ema200 = computeStrictEma200(closes)
             val rsi = IndicatorMath.rsi(closes, 14)
             val atr = IndicatorMath.atr(bars, 14)
             val adxRes = IndicatorMath.adx(bars, 14)
@@ -794,14 +906,18 @@ object HistoricalBrainEngine {
                 val slPct = ((entry - slLong) / entry.coerceAtLeast(1e-9)) * 100.0
                 val longBarrierRet = when { longHit -> tpPct; longStopped -> -slPct; else -> fwdRet }
                 val shortBarrierRet = when { shortHit -> tpPct; shortStopped -> -slPct; else -> -fwdRet }
-                val btcRet = btcByTime[bars[i].timeSec] ?: 0.0
+                val btcRet = btcByTime[bars[i].timeSec] ?: Double.NaN
+                if (btcRet.isFinite()) btcValidTotal++
+                val hasEma200 = hasValidEma200At(ema200, i)
+                if (hasEma200) ema200ValidTotal++
                 val feats = extractFeaturesAt(bars, i, ema20, ema50, ema200, rsi, atr, adxRes, macd.histogram, st.direction, btcRet)
                 val atrPct = (a / entry) * 100.0
-                val regKey = buildRegimeKey(entry, ema20[i], ema50[i], ema200[i], atrPct, feats[6])
+                val ema200Val = if (hasEma200) ema200[i] else Double.NaN
+                val regKey = buildRegimeKey(entry, ema20[i], ema50[i], ema200Val, atrPct, feats[6])
                 samples.add(TrainingSample(bars[i].timeSec, feats, regKey, longHit, shortHit, longStopped, shortStopped, longBarrierRet, shortBarrierRet, fwdRet))
             }
         }
-        return samples to trainedSymbols
+        return TrainingBuildStats(samples, trainedSymbols, validCandlesTotal, btcValidTotal, ema200ValidTotal)
     }
 
     private data class TrainingSample(
@@ -830,7 +946,9 @@ object HistoricalBrainEngine {
     ): HistoricalModelState {
         val normTf = normalizeTimeframe(timeframe)
         val baseline = defaultModelState(normTf)
-        val (samples, trainedSymbols) = buildTrainingSamples(symbolSeriesMap, btcDaily, horizon = 7, onProgress = onProgress)
+        val buildStats = buildTrainingSamples(symbolSeriesMap, btcDaily, horizon = 7, onProgress = onProgress)
+        val samples = buildStats.samples
+        val trainedSymbols = buildStats.trainedSymbols
 
         if (samples.size < 120) {
             return insufficientValidationState(
@@ -892,13 +1010,14 @@ object HistoricalBrainEngine {
         val testStart = purgedTestStart
         val testSet = samples.subList(testStart, samples.size)
 
-        // Compute feature distribution strictly from trainSet (zero leakage into validation/test!)
+        // Compute feature distribution strictly from finite values in trainSet (zero leakage into validation/test!)
         val dim = 12
         val means = DoubleArray(dim)
         val stds = DoubleArray(dim)
         for (j in 0 until dim) {
-            val m = trainSet.map { it.features[j] }.average()
-            val v = trainSet.map { (it.features[j] - m) * (it.features[j] - m) }.average()
+            val finiteVals = trainSet.map { it.features[j] }.filter { it.isFinite() }
+            val m = if (finiteVals.isNotEmpty()) finiteVals.average() else 0.0
+            val v = if (finiteVals.size >= 2) finiteVals.map { (it - m) * (it - m) }.average() else 1.0
             means[j] = m
             stds[j] = sqrt(v).coerceAtLeast(1e-4)
         }
@@ -1051,15 +1170,23 @@ object HistoricalBrainEngine {
         val (ciLo, ciHi) = if (totalTrades > 0) {
             wilsonConfidenceInterval95(lCorrect + sCorrect, totalTrades)
         } else (Double.NaN to Double.NaN)
-        val fullyValidated = lPreds > 0 && sPreds > 0 && totalTrades > 0
+        val meetsTradeFloor = lPreds >= MIN_VALIDATED_OOS_TRADES_PER_SIDE && sPreds >= MIN_VALIDATED_OOS_TRADES_PER_SIDE
+        val meetsPfFloor = lPf.isFinite() && lPf >= MIN_VALIDATED_PROFIT_FACTOR &&
+            sPf.isFinite() && sPf >= MIN_VALIDATED_PROFIT_FACTOR
+        val fullyValidated = meetsTradeFloor && meetsPfFloor
+        val isExploratory = !fullyValidated && (lPreds >= EXPLORATORY_MIN_OOS_TRADES_PER_SIDE || sPreds >= EXPLORATORY_MIN_OOS_TRADES_PER_SIDE)
         val valStatus = if (fullyValidated) "VALIDATED_PURGED_OOS" else "INSUFFICIENT_VALIDATION"
-        val evalSummary = if (fullyValidated) {
-            "Purged OOS معتبر · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)} | B&H=${if (buyAndHoldReturnPct.isFinite()) "%+.2f%%".format(buyAndHoldReturnPct) else "N/A"}"
-        } else {
-            "اعتبارسنجی ناقص (معامله صفر در یک یا دو سمت: L=$lPreds / S=$sPreds) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size}"
+        val ema200AvailFlag = buildStats.ema200AvailableSamplesCount > 0
+        val evalSummary = when {
+            fullyValidated ->
+                "Purged OOS معتبر ($normTf) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | L-PF=${"%.2f".format(lPf)} S-PF=${"%.2f".format(sPf)} | Brier=${"%.3f".format(brier)} | B&H=${if (buyAndHoldReturnPct.isFinite()) "%+.2f%%".format(buyAndHoldReturnPct) else "N/A"}"
+            isExploratory ->
+                "INSUFFICIENT_VALIDATION (آزمایشی — غیرقابل ارتقا) · L=$lPreds/$MIN_VALIDATED_OOS_TRADES_PER_SIDE S=$sPreds/$MIN_VALIDATED_OOS_TRADES_PER_SIDE | L-PF=${if (lPf.isFinite()) "%.2f".format(lPf) else "N/A"} S-PF=${if (sPf.isFinite()) "%.2f".format(sPf) else "N/A"} | BTC معتبر=${buildStats.btcValidSamplesCount}/${samples.size}"
+            else ->
+                "INSUFFICIENT_VALIDATION · معاملات OOS کافی نیست (L=$lPreds/$MIN_VALIDATED_OOS_TRADES_PER_SIDE | S=$sPreds/$MIN_VALIDATED_OOS_TRADES_PER_SIDE) · BTC معتبر=${buildStats.btcValidSamplesCount}/${samples.size}"
         }
 
-        onProgress?.invoke(1.0f, if (fullyValidated) "آموزش Purged Walk-Forward تکمیل شد!" else "اعتبارسنجی ناکافی به دلیل نبود معامله OOS.")
+        onProgress?.invoke(1.0f, if (fullyValidated) "آموزش Purged Walk-Forward تایید شد (≥200 معامله و PF≥1.50)." else "اعتبارسنجی INSUFFICIENT_VALIDATION (حداقل ۲۰۰ معامله/جهت و PF≥1.50).")
         return HistoricalModelState(
             version = "V4.1-${normTf.uppercase()}-PURGED-WF-${System.currentTimeMillis() / 1000L}",
             longWeights = trainedLong,
@@ -1105,7 +1232,14 @@ object HistoricalBrainEngine {
                 validationTradeCount = vLP + vSP,
                 waitBaselineReturnPct = 0.0,
                 buyAndHoldReturnPct = buyAndHoldReturnPct,
-                holdoutEvaluationCount = 1
+                holdoutEvaluationCount = 1,
+                ema200Available = ema200AvailFlag,
+                actualEmaPeriodUsed = if (ema200AvailFlag) EMA200_REQUIRED_BARS else 0,
+                validCandlesCount = buildStats.validCandlesCount,
+                btcValidSamplesCount = buildStats.btcValidSamplesCount,
+                ema200AvailableSamplesCount = buildStats.ema200AvailableSamplesCount,
+                isExploratoryPreview = isExploratory,
+                unresolvedTradesCount = (testSet.size - totalTrades).coerceAtLeast(0)
             ),
             featureMeans = meansList,
             featureStds = stdsList,

@@ -561,6 +561,26 @@ class MarketDataRepository {
         .build()
 
     private val concurrencyGate = Semaphore(4)
+    private val hostLastRequestMs = ConcurrentHashMap<String, Long>()
+    private val hostSpacingLock = Any()
+
+    internal suspend fun awaitHostRateBudget(host: String, minSpacingMs: Long = 80L) {
+        if (host.isBlank() || minSpacingMs <= 0L) return
+        val waitMs: Long
+        synchronized(hostSpacingLock) {
+            val now = System.currentTimeMillis()
+            val last = hostLastRequestMs[host] ?: 0L
+            val nextAllowed = last + minSpacingMs
+            if (now >= nextAllowed) {
+                hostLastRequestMs[host] = now
+                waitMs = 0L
+            } else {
+                hostLastRequestMs[host] = nextAllowed
+                waitMs = nextAllowed - now
+            }
+        }
+        if (waitMs > 0L) delay(waitMs)
+    }
 
     class HttpStatusException(
         val statusCode: Int,
@@ -707,6 +727,7 @@ class MarketDataRepository {
                 .header("User-Agent", "StormSignalAndroid/2.0")
                 .header("Accept", "application/json, text/plain, */*")
                 .build()
+            awaitHostRateBudget(req.url.host)
             val callClient = if (timeoutMs != 12_000L) {
                 client.newBuilder().readTimeout(timeoutMs, TimeUnit.MILLISECONDS).build()
             } else client

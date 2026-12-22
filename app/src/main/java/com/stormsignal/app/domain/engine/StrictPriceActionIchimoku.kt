@@ -26,7 +26,9 @@ object StrictPriceActionIchimoku {
         val tenkanSeries: List<Double> = emptyList(),
         val kijunSeries: List<Double> = emptyList(),
         val spanASeries: List<Double> = emptyList(),
-        val spanBSeries: List<Double> = emptyList()
+        val spanBSeries: List<Double> = emptyList(),
+        val futureSpanASeries: List<Double> = emptyList(),
+        val futureSpanBSeries: List<Double> = emptyList()
     )
 
     /**
@@ -58,11 +60,22 @@ object StrictPriceActionIchimoku {
             val src = i - SHIFT
             if (src >= 0) rawSpanB[src] else Double.NaN
         }
+        // Projected Future Kumo strictly for forward displacement rendering (bars n..n+SHIFT-1)
+        val futureSpanAArr = DoubleArray(SHIFT) { step ->
+            val src = n - SHIFT + step
+            if (src in 0 until n) rawSpanA[src] else Double.NaN
+        }
+        val futureSpanBArr = DoubleArray(SHIFT) { step ->
+            val src = n - SHIFT + step
+            if (src in 0 until n) rawSpanB[src] else Double.NaN
+        }
         return StrictIchimokuSeries(
             tenkanSeries = tenkanArr.toList(),
             kijunSeries = kijunArr.toList(),
             spanASeries = spanAArr.toList(),
-            spanBSeries = spanBArr.toList()
+            spanBSeries = spanBArr.toList(),
+            futureSpanASeries = futureSpanAArr.toList(),
+            futureSpanBSeries = futureSpanBArr.toList()
         )
     }
 
@@ -201,18 +214,14 @@ object StrictPriceActionIchimoku {
             "BELOW" -> -0.34
             else -> 0.0
         }
-        val futureSigned = when {
-            bullKumoTwist -> 0.16
-            bearKumoTwist -> -0.16
-            futureCloudBullish -> 0.09
-            else -> -0.09
-        }
         val breakoutBonus = when {
             freshBullBreakout -> 0.16
             freshBearBreakout -> -0.16
             else -> 0.0
         }
-        var raw = cloudSigned + tkSigned + chikouSigned + futureSigned + kijunSlope + breakoutBonus
+        // Keep current decision strictly based on CURRENT shifted Kumo (bar - 26), TK, Chikou, and Kijun slope.
+        // Future Kumo (projected 26 ahead) is exposed purely as forward context metadata — never leaks into current signal.
+        var raw = cloudSigned + tkSigned + chikouSigned + kijunSlope + breakoutBonus
         if (priceVsCloud == "INSIDE") raw *= 0.45
         if (flatKijun && kijunDistAtr != null && abs(kijunDistAtr) > 2.7 && kijunDistAtr * raw > 0.0) {
             raw *= 0.78
@@ -264,7 +273,10 @@ object StrictPriceActionIchimoku {
             kijunDistAtr = kijunDistAtr,
             flatKijunMagnet = flatKijun,
             signedSignal = signed,
-            summaryFa = summary
+            summaryFa = summary,
+            currentCloudValid = true,
+            futureCloudValid = futureSpanA.isFinite() && futureSpanB.isFinite(),
+            displacement = SHIFT
         )
     }
 
@@ -316,10 +328,14 @@ object StrictPriceActionIchimoku {
 
         val lastSwingHigh = pivotHighs.lastOrNull()?.price
         val lastSwingLow = pivotLows.lastOrNull()?.price
-        val volOk = rvol == null || rvol >= 1.05
+        val volStatus = PriceActionEventDetector.resolveVolumeStatus(rvol, PriceActionEventDetector.RVOL_CONFIRM_THRESHOLD)
+        val strongVolStatus = PriceActionEventDetector.resolveVolumeStatus(rvol, PriceActionEventDetector.RVOL_STRONG_THRESHOLD)
+        val volConfirmed = volStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_CONFIRMED
+        val strongVolConfirmed = strongVolStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_CONFIRMED
+        // Structure confirmation stays independent of missing volume; volume status is reported separately.
         val bosState = when {
-            lastSwingHigh != null && price > lastSwingHigh && last.isBull && volOk && hhHlState != "LH_LL" -> "BULLISH_BOS"
-            lastSwingLow != null && price < lastSwingLow && !last.isBull && volOk && hhHlState != "HH_HL" -> "BEARISH_BOS"
+            lastSwingHigh != null && price > lastSwingHigh && last.isBull && hhHlState != "LH_LL" -> "BULLISH_BOS"
+            lastSwingLow != null && price < lastSwingLow && !last.isBull && hhHlState != "HH_HL" -> "BEARISH_BOS"
             else -> "NONE"
         }
         val chochState = when {
@@ -327,11 +343,12 @@ object StrictPriceActionIchimoku {
             lastSwingLow != null && price < lastSwingLow && hhHlState == "HH_HL" -> "BEARISH_CHOCH"
             else -> "NONE"
         }
-        // Market Structure Shift (MSS): aggressive displacement CHoCH with strong body or RVOL
-        val bodyRatio = if (last.range > 1e-12) last.body / last.range else 0.0
+        // Market Structure Shift (MSS): aggressive displacement CHoCH with strong body (and explicit volume when available)
+        val rawRange = last.high - last.low
+        val bodyRatio = if (rawRange > 1e-12) last.body / rawRange else 0.0
         val mssState = when {
-            chochState == "BULLISH_CHOCH" && bodyRatio >= 0.58 && (rvol == null || rvol >= 1.15) -> "BULLISH_MSS"
-            chochState == "BEARISH_CHOCH" && bodyRatio >= 0.58 && (rvol == null || rvol >= 1.15) -> "BEARISH_MSS"
+            chochState == "BULLISH_CHOCH" && bodyRatio >= 0.58 && (strongVolConfirmed || (last.body >= safeAtr * 0.9 && !volConfirmed && strongVolStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_UNAVAILABLE)) -> "BULLISH_MSS"
+            chochState == "BEARISH_CHOCH" && bodyRatio >= 0.58 && (strongVolConfirmed || (last.body >= safeAtr * 0.9 && !volConfirmed && strongVolStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_UNAVAILABLE)) -> "BEARISH_MSS"
             else -> "NONE"
         }
 
@@ -470,7 +487,14 @@ object StrictPriceActionIchimoku {
             choppinessIndex = chop,
             supportTouches = supTouches,
             resistanceTouches = resTouches,
-            summaryFa = summary
+            summaryFa = summary,
+            atrValid = true,
+            volumeConfirmationStatus = volStatus,
+            events = PriceActionEventDetector.detectEvents(
+                closedBars = bars,
+                ema20Series = ema20?.let { List(n) { idx -> if (idx == n - 1) it else Double.NaN } } ?: emptyList(),
+                atr14Series = List(n) { safeAtr }
+            )
         )
     }
 }

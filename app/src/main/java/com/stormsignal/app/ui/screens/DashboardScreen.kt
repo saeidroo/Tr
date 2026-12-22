@@ -103,6 +103,9 @@ fun DashboardScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item {
+            com.stormsignal.app.ui.components.RiskWarningBanner()
+        }
         // Matte Institutional Hero Summary Card (Pure Analysis — NO AutoPilot)
         item {
             Surface(

@@ -18,7 +18,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
-import com.stormsignal.app.data.ai.GeminiDeepAuditService
+import com.stormsignal.app.data.ai.LocalDeterministicAuditService
 import com.stormsignal.app.data.network.MarketDataRepository
 import com.stormsignal.app.data.local.ModelBackupEntity
 import com.stormsignal.app.data.local.ModelBlobEntity
@@ -66,7 +66,7 @@ import java.net.UnknownHostException
  * Comprehensive Robolectric test suite covering:
  * - Phase 10: Real Room SQLite v2->v3 & v1->v3 non-destructive migrations, atomic model promotion,
  *             SHA-256 tamper detection, malformed JSON recovery, audit bundle serialization (no AutoPilot)
- * - Phase 11: Gemini Deep Audit error classification & prompt structure (zero hardcoded secrets)
+ * - Phase 11: Offline LocalDeterministicAuditService report integrity (zero Firebase / AI / secrets)
  * - Phase 12 & 14: Jetpack Compose UI smoke verification on Dashboard, Genesis (Previous-Day card), and Lab Tools
  */
 @RunWith(RobolectricTestRunner::class)
@@ -271,7 +271,7 @@ class StormRobolectricSuiteTest {
         val radarSha = ModelJsonSerializer.sha256Hex(radarJson)
         val radarDecoded = ModelJsonSerializer.decodeRadarChecked(radarJson, radarSha)
         assertTrue(radarDecoded.isValid)
-        assertEquals("UNVALIDATED-PRIOR-V7", radarDecoded.value.version)
+        assertEquals("UNVALIDATED-PRIOR-4H-V7", radarDecoded.value.version)
         assertEquals("UNVALIDATED_BASELINE", radarDecoded.value.metrics.validationStatus)
         assertFalse(radarDecoded.value.isChampion)
         assertFalse(radarDecoded.value.metrics.championPromoted)
@@ -288,25 +288,21 @@ class StormRobolectricSuiteTest {
         assertTrue(bundle.contains("No AutoPilot"))
     }
 
-    // ---------------- PHASE 11: GEMINI DEEP AUDIT DIAGNOSTICS ----------------
+    // ---------------- PHASE 11: OFFLINE DETERMINISTIC AUDIT REPORT ----------------
 
     @Test
-    fun phase11_geminiErrorClassificationAndPromptIntegrity() = runBlocking {
-        val svc = GeminiDeepAuditService()
-        val realTimeout = runCatching { withTimeout(1L) { delay(500L) } }.exceptionOrNull()!!
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(UnknownHostException("offline")).contains("شبکه"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(realTimeout).contains("Timeout"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("HTTP 429 resource_exhausted")).contains("429"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("HTTP 403 app check failed")).contains("403"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("HTTP 404 model not found")).contains("404"))
-        assertTrue(GeminiDeepAuditService.classifyErrorFa(IllegalStateException("FirebaseApp not initialized")).contains("Firebase"))
-
+    fun phase11_localDeterministicAuditReportIntegrity() = runBlocking {
+        val svc = LocalDeterministicAuditService()
         val analysis = sampleAnalysis()
-        val prompt = svc.buildAuditPrompt(analysis, null)
-        assertTrue(prompt.contains("BTCUSDT"))
-        assertTrue(prompt.contains("Data Contract"))
-        assertTrue(prompt.contains("کندل تکمیل‌شده روز قبل"))
-        assertTrue(prompt.contains("۱۶ موتور"))
+        val result = svc.runLocalAudit(analysis, null)
+        assertTrue(result is com.stormsignal.app.data.ai.DeepAuditUiState.Success)
+        val report = (result as com.stormsignal.app.data.ai.DeepAuditUiState.Success).text
+        assertTrue(report.contains("BTCUSDT"))
+        assertTrue(report.contains("کندل‌های بسته معتبر"))
+        assertTrue(report.contains("کندل تکمیل‌شده روز قبل"))
+        assertTrue(report.contains("EMA200"))
+        assertTrue(report.contains("BTC"))
+        assertTrue(report.contains("وضعیت اجماع"))
     }
 
     @Test

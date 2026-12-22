@@ -113,6 +113,80 @@ data class PillarEvaluation(
     val weaknessesFa: List<String>
 )
 
+enum class PriceActionEventType(val labelFa: String, val shortLabel: String) {
+    HH("سقف بالاتر (HH)", "HH"),
+    HL("کف بالاتر (HL)", "HL"),
+    LH("سقف پایین‌تر (LH)", "LH"),
+    LL("کف پایین‌تر (LL)", "LL"),
+    BULLISH_BOS("شکست ساختار صعودی (BOS)", "BOS↑"),
+    BEARISH_BOS("شکست ساختار نزولی (BOS)", "BOS↓"),
+    BULLISH_CHOCH("تغییر کاراکتر صعودی (CHoCH)", "CHoCH↑"),
+    BEARISH_CHOCH("تغییر کاراکتر نزولی (CHoCH)", "CHoCH↓"),
+    BULLISH_MSS("تغییر ساختار قوی صعودی (MSS)", "MSS↑"),
+    BEARISH_MSS("تغییر ساختار قوی نزولی (MSS)", "MSS↓"),
+    BULLISH_BREAKOUT("شکست مقاومتی (Breakout)", "BO↑"),
+    BEARISH_BREAKDOWN("شکست حمایتی (Breakdown)", "BD↓"),
+    FAILED_BULL_BREAKOUT("شکست صعودی ناموفق", "FBO↑"),
+    FAILED_BEAR_BREAKDOWN("شکست نزولی ناموفق", "FBD↓"),
+    BULLISH_SWEEP("جاروی نقدینگی کف (Sweep)", "SWP↑"),
+    BEARISH_SWEEP("جاروی نقدینگی سقف (Sweep)", "SWP↓"),
+    EQH("سقف‌های برابر نقدینگی (EQH)", "EQH"),
+    EQL("کف‌های برابر نقدینگی (EQL)", "EQL"),
+    SUPPORT_ZONE("ناحیه حمایتی", "SUP"),
+    RESISTANCE_ZONE("ناحیه مقاومتی", "RES"),
+    SR_FLIP_BULL("تبدیل مقاومت به حمایت", "FLIP↑"),
+    SR_FLIP_BEAR("تبدیل حمایت به مقاومت", "FLIP↓"),
+    BULLISH_RETEST("پولبک تاییدی صعودی (Retest)", "RT↑"),
+    BEARISH_RETEST("پولبک تاییدی نزولی (Retest)", "RT↓"),
+    BULLISH_PULLBACK("اصلاح روند صعودی (Pullback)", "PB↑"),
+    BEARISH_PULLBACK("اصلاح روند نزولی (Pullback)", "PB↓"),
+    BULLISH_PIN_BAR("پین‌بار صعودی", "PIN↑"),
+    BEARISH_PIN_BAR("پین‌بار نزولی", "PIN↓"),
+    BULLISH_ENGULFING("انگلفینگ صعودی", "ENG↑"),
+    BEARISH_ENGULFING("انگلفینگ نزولی", "ENG↓"),
+    BULLISH_FAKEY("تله فیکی صعودی (Fakey)", "FKY↑"),
+    BEARISH_FAKEY("تله فیکی نزولی (Fakey)", "FKY↓"),
+    INSIDE_BAR("کندل فشرده (Inside Bar)", "IB")
+}
+
+enum class EventConfirmationStatus(val labelFa: String) {
+    DETECTED("شناسایی‌شده"),
+    CONFIRMED("تاییدشده"),
+    INVALIDATED("ابطال‌شده")
+}
+
+enum class VolumeConfirmationStatus(val labelFa: String) {
+    VOLUME_CONFIRMED("تایید‌شده با حجم"),
+    VOLUME_UNCONFIRMED("بدون تایید حجم"),
+    VOLUME_UNAVAILABLE("حجم ناموجود")
+}
+
+enum class EventInvalidationStatus(val labelFa: String) {
+    ACTIVE("فعال"),
+    MITIGATED("استفاده‌شده / بازگشت"),
+    BROKEN("شکسته‌شده"),
+    INVALIDATED("ابطال‌شده")
+}
+
+data class PriceActionEvent(
+    val eventId: String,
+    val eventType: PriceActionEventType,
+    val direction: TechnicalDirection,
+    val startCandleIndex: Int,
+    val confirmationCandleIndex: Int,
+    val timestampSec: Long,
+    val priceLevel: Double,
+    val zoneHigh: Double? = null,
+    val zoneLow: Double? = null,
+    val confirmationStatus: EventConfirmationStatus,
+    val volumeConfirmationStatus: VolumeConfirmationStatus,
+    val invalidationStatus: EventInvalidationStatus,
+    val sourceTimeframe: String,
+    val touchCount: Int = 1,
+    val labelFa: String = eventType.labelFa,
+    val detailFa: String = ""
+)
+
 data class StrictIchimokuSnapshot(
     val valid: Boolean,
     val status: IndicatorValidityStatus,
@@ -141,7 +215,10 @@ data class StrictIchimokuSnapshot(
     val kijunDistAtr: Double? = null,
     val flatKijunMagnet: Boolean = false,
     val signedSignal: Double? = null,
-    val summaryFa: String = "داده کافی برای ایچیموکو دقیق (9/26/52 با جابه‌جایی 26) موجود نیست."
+    val summaryFa: String = "داده کافی برای ایچیموکو دقیق (9/26/52 با جابه‌جایی 26) موجود نیست.",
+    val currentCloudValid: Boolean = valid,
+    val futureCloudValid: Boolean = valid && futureSpanA != null && futureSpanB != null,
+    val displacement: Int = 26
 )
 
 data class StrictPriceActionSnapshot(
@@ -167,7 +244,10 @@ data class StrictPriceActionSnapshot(
     val choppinessIndex: Double? = null,
     val supportTouches: Int = 0,
     val resistanceTouches: Int = 0,
-    val summaryFa: String = "داده کافی برای تحلیل پرایس‌اکشن مبتنی بر بافت موجود نیست."
+    val summaryFa: String = "داده کافی برای تحلیل پرایس‌اکشن مبتنی بر بافت موجود نیست.",
+    val atrValid: Boolean = true,
+    val volumeConfirmationStatus: VolumeConfirmationStatus = VolumeConfirmationStatus.VOLUME_UNAVAILABLE,
+    val events: List<PriceActionEvent> = emptyList()
 )
 
 data class TimeframeOpinion(

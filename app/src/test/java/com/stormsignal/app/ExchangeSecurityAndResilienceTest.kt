@@ -29,18 +29,25 @@ class ExchangeSecurityAndResilienceTest {
     }
 
     @Test
-    fun security_playIntegrityInRelease_debugIsolatedToDebugImplementation_noSecretsInEnvExample() {
+    fun security_noFirebaseOrAppCheckDependencies_noSecretsInEnvExample() {
         val root = repoRoot()
+        val rootGradle = File(root, "build.gradle.kts").readText(Charsets.UTF_8)
         val buildGradle = File(root, "app/build.gradle.kts").readText(Charsets.UTF_8)
-        assertTrue("Play Integrity App Check must be declared", buildGradle.contains("firebase.appcheck.playintegrity"))
-        assertFalse("debug App Check must NOT be in implementation()", buildGradle.contains("implementation(libs.firebase.appcheck.debug)"))
-        assertTrue("debug App Check must be in debugImplementation()", buildGradle.contains("debugImplementation(libs.firebase.appcheck.debug)"))
+        val catalog = File(root, "gradle/libs.versions.toml").readText(Charsets.UTF_8)
+        val props = File(root, "gradle.properties").readText(Charsets.UTF_8)
 
-        val releaseInstaller = File(root, "app/src/release/java/com/stormsignal/app/data/ai/AppCheckProviderInstaller.kt")
-        assertTrue("Release App Check source-set installer must exist", releaseInstaller.isFile)
-        val releaseSrc = releaseInstaller.readText(Charsets.UTF_8)
-        assertTrue("Release installer must use PlayIntegrityAppCheckProviderFactory", releaseSrc.contains("PlayIntegrityAppCheckProviderFactory"))
-        assertFalse("Release installer must not reference DebugAppCheckProviderFactory", releaseSrc.contains("DebugAppCheckProviderFactory"))
+        assertFalse("Root Gradle must not include google-services plugin", rootGradle.contains("google.services"))
+        assertFalse("App Gradle must not include google-services plugin", buildGradle.contains("google.services"))
+        assertFalse("App Gradle must not include any firebase dependency", buildGradle.contains("firebase", ignoreCase = true))
+        assertFalse("Version catalog must not include firebase libraries", catalog.contains("firebase", ignoreCase = true))
+        assertFalse("Version catalog must not include google-services plugin", catalog.contains("google-services", ignoreCase = true))
+        assertFalse("gradle.properties must not include googleServices property", props.contains("googleServices", ignoreCase = true))
+        assertFalse("google-services.json must be removed", File(root, "app/google-services.json").exists())
+        assertFalse("firebase_applet_config.xml must be removed", File(root, "app/src/main/res/values/firebase_applet_config.xml").exists())
+        assertFalse("AppCheckInit.kt must be removed", File(root, "app/src/main/java/com/stormsignal/app/data/ai/AppCheckInit.kt").exists())
+        assertFalse("Release AppCheck installer must be removed", File(root, "app/src/release/java/com/stormsignal/app/data/ai/AppCheckProviderInstaller.kt").exists())
+        assertFalse("Debug AppCheck installer must be removed", File(root, "app/src/debug/java/com/stormsignal/app/data/ai/AppCheckProviderInstaller.kt").exists())
+        assertFalse("GeminiDeepAuditService.kt must be removed", File(root, "app/src/main/java/com/stormsignal/app/data/ai/GeminiDeepAuditService.kt").exists())
 
         val envExample = File(root, ".env.example").readText(Charsets.UTF_8)
         assertFalse(".env.example must not hold real API keys", envExample.contains("AIza") || envExample.contains("sk-"))

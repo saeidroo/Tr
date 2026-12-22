@@ -25,7 +25,8 @@ data class AppPreferences(
     val permissionDeniedOnce: Boolean = false,
     val lastBackgroundCheckMs: Long = 0L,
     val alertHistory: OpportunityAlertPolicy.AlertHistoryState = OpportunityAlertPolicy.AlertHistoryState(),
-    val cachedLifecycles: Map<String, String> = emptyMap()
+    val cachedLifecycles: Map<String, String> = emptyMap(),
+    val termsAccepted: Boolean = false
 )
 
 class AppPreferencesRepository(private val context: Context) {
@@ -38,6 +39,7 @@ class AppPreferencesRepository(private val context: Context) {
         private val KEY_LAST_BG_CHECK_MS = longPreferencesKey("last_bg_alert_check_ms")
         private val KEY_ALERT_HISTORY_JSON = stringPreferencesKey("alert_history_json")
         private val KEY_CACHED_LIFECYCLES_JSON = stringPreferencesKey("cached_radar_lifecycles_json")
+        private val KEY_TERMS_ACCEPTED = booleanPreferencesKey("terms_accepted_v1")
 
         internal fun encodeStringMap(map: Map<String, String>): String {
             val obj = JSONObject()
@@ -99,7 +101,8 @@ class AppPreferencesRepository(private val context: Context) {
             permissionDeniedOnce = prefs[KEY_PERMISSION_DENIED] ?: false,
             lastBackgroundCheckMs = prefs[KEY_LAST_BG_CHECK_MS] ?: 0L,
             alertHistory = decodeHistory(prefs[KEY_ALERT_HISTORY_JSON]),
-            cachedLifecycles = decodeStringMap(prefs[KEY_CACHED_LIFECYCLES_JSON])
+            cachedLifecycles = decodeStringMap(prefs[KEY_CACHED_LIFECYCLES_JSON]),
+            termsAccepted = prefs[KEY_TERMS_ACCEPTED] ?: false
         )
     }
 
@@ -119,6 +122,10 @@ class AppPreferencesRepository(private val context: Context) {
 
     suspend fun setPermissionDeniedOnce(denied: Boolean) {
         context.stormPreferencesDataStore.edit { it[KEY_PERMISSION_DENIED] = denied }
+    }
+
+    suspend fun setTermsAccepted(accepted: Boolean) {
+        context.stormPreferencesDataStore.edit { it[KEY_TERMS_ACCEPTED] = accepted }
     }
 
     suspend fun saveCachedLifecycles(lifecyclesBySymbol: Map<String, String>) {

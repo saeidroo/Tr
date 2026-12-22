@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">Storm Signal</string>
-    <string name="app_subtitle">معماری سه‌مغز و طوفان جنسیس ۶۴</string>
+    <string name="app_subtitle">دستیار تحلیلی و کشف فرصت بازار</string>
 
     <string name="nav_dashboard">داشبورد</string>
     <string name="nav_analyze">تحلیل و چارت</string>
@@ -14,7 +14,7 @@
     <string name="action_scan_radar">اسکن زنده رادار</string>
     <string name="action_scan_radar_full">اسکن کامل بازار</string>
     <string name="action_stop_scan">توقف اسکن</string>
-    <string name="action_deep_audit">ممیزی عمیق Gemini</string>
+    <string name="action_deep_audit">گزارش ممیزی محلی</string>
     <string name="action_export_audit">خروجی JSON ممیزی</string>
     <string name="action_train_historical">آموزش مدل تاریخی (Live)</string>
     <string name="action_train_radar">آموزش مدل رادار (Walk-Forward)</string>
@@ -30,11 +30,11 @@
     <string name="section_top_picks">برترین فرصت‌های تاییدشده رادار</string>
     <string name="section_consensus">اجماع نهایی سه‌مغز</string>
     <string name="section_mtf">تأیید چندتایم‌فریمی واقعی (MTF)</string>
-    <string name="section_trade_plan">طرح معاملاتی ساختاری (بدون اتوپایلوت)</string>
-    <string name="section_tech_engines">۱۶ موتور پرفسور تکنیکال</string>
+    <string name="section_trade_plan">طرح معاملاتی ساختاری</string>
+    <string name="section_tech_engines">موتورهای تحلیل تکنیکال (۱۶ موتور)</string>
     <string name="section_backtest">بک‌تست Walk-Forward روی نمودار</string>
     <string name="section_news">اخبار زنده و شاخص ترس و طمع</string>
-    <string name="section_gemini_audit">ممیزی عمیق هوش مصنوعی (Low Thinking)</string>
+    <string name="section_gemini_audit">گزارش ممیزی محلی</string>
 
     <string name="badge_no_autopilot">حالت تحلیلی خالص (بدون اتوپایلوت)</string>
     <string name="label_signal_long">سیگنال خرید (LONG)</string>

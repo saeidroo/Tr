@@ -170,8 +170,8 @@ class StormRadarEngine(
             interval: String,
             source: String,
             marketTrend: MarketTrendPulse? = null,
-            btcTrend: Double = 0.0,
-            btcRet6Pct: Double = 0.0,
+            btcTrend: Double = Double.NaN,
+            btcRet6Pct: Double = Double.NaN,
             precomputedTech: com.stormsignal.app.domain.model.TechnicalBrainResult? = null,
             precomputedHist: com.stormsignal.app.domain.model.HistoricalBrainResult? = null,
             mtfAlignments: List<TimeframeAlignment>? = null,
@@ -194,7 +194,7 @@ class StormRadarEngine(
                 val b6 = closed[closed.size - 7].close.coerceAtLeast(1e-9)
                 ((price - b6) / b6) * 100.0
             } else 0.0
-            val rsVsBtcPct = coinRet6Pct - btcRet6Pct
+            val rsVsBtcPct = if (btcRet6Pct.isFinite()) coinRet6Pct - btcRet6Pct else Double.NaN
 
             val ret3AbsPct = if (closed.size >= 4) {
                 val b3 = closed[closed.size - 4].close.coerceAtLeast(1e-9)
@@ -840,15 +840,15 @@ class StormRadarEngine(
         val btcClosed = btcBatch?.closedBars
         val marketTrend = MarketTrendEngine.compute(allTickers, btcClosed)
         val btcTrend = if (btcClosed != null && btcClosed.size >= 50) {
-            val btcEma50 = IndicatorMath.ema(btcClosed.map { it.close }, 50).last().coerceAtLeast(1e-9)
-            (btcClosed.last().close - btcEma50) / btcEma50
-        } else 0.0
+            val btcEma50 = IndicatorMath.ema(btcClosed.map { it.close }, 50).last()
+            if (btcEma50.isFinite() && btcEma50 > 0.0) (btcClosed.last().close - btcEma50) / btcEma50 else Double.NaN
+        } else Double.NaN
         val btcRet6Pct = if (btcClosed != null && btcClosed.size >= 7) {
-            val base = btcClosed[btcClosed.size - 7].close.coerceAtLeast(1e-9)
-            ((btcClosed.last().close - base) / base) * 100.0
-        } else 0.0
+            val base = btcClosed[btcClosed.size - 7].close
+            if (base.isFinite() && base > 0.0) ((btcClosed.last().close - base) / base) * 100.0 else Double.NaN
+        } else Double.NaN
 
-        val semaphore = Semaphore(8)
+        val semaphore = Semaphore(4)
         val candidatesBySymbol = LinkedHashMap<String, RadarCandidate>()
         val failedBySymbol = LinkedHashMap<String, FailedRadarSymbol>()
         val skippedSymbols = mutableSetOf<String>()

@@ -14,6 +14,14 @@ enum class SignalVerdict(val labelFa: String) {
     STRONG_SELL("فروش قوی (STRONG SELL)")
 }
 
+enum class ConsensusStatus(val labelFa: String) {
+    FULL_CONFLUENCE("اجماع کامل"),
+    PARTIAL_CONFLUENCE("هم‌سویی جزئی"),
+    NEUTRAL_RANGE("خنثی / بدون برتری"),
+    DIRECTIONAL_CONFLICT("تضاد جهت"),
+    INSUFFICIENT_DATA("داده ناکافی")
+}
+
 data class Candle(
     val timeSec: Long,
     val open: Double,
@@ -219,7 +227,10 @@ data class IchimokuSnapshot(
     val tenkanSeries: List<Double> = emptyList(),
     val kijunSeries: List<Double> = emptyList(),
     val spanASeries: List<Double> = emptyList(),
-    val spanBSeries: List<Double> = emptyList()
+    val spanBSeries: List<Double> = emptyList(),
+    val futureSpanASeries: List<Double> = emptyList(),
+    val futureSpanBSeries: List<Double> = emptyList(),
+    val displacement: Int = 26
 )
 
 data class PriceActionSnapshot(
@@ -235,7 +246,11 @@ data class PriceActionSnapshot(
     val efficiencyRatio: Double = 0.5,
     val choppinessIndex: Double = 50.0,
     val score0To10: Double = 5.0,
-    val summaryFa: String = ""
+    val summaryFa: String = "",
+    val atrValid: Boolean = true,
+    val volumeConfirmationStatus: VolumeConfirmationStatus = VolumeConfirmationStatus.VOLUME_UNAVAILABLE,
+    val confirmationStatus: EventConfirmationStatus = EventConfirmationStatus.DETECTED,
+    val events: List<PriceActionEvent> = emptyList()
 )
 
 data class TechnicalBrainResult(
@@ -292,7 +307,10 @@ data class TechnicalBrainResult(
     val ppoHist: Double = 0.0,
     val analog: AnalogMatchSummary = AnalogMatchSummary(0, 0, 0.0, 0.0, 50, ""),
     val ema200Valid: Boolean = ema200.isFinite() && ema200Series.size >= 200,
-    val indicatorValidity: Map<String, IndicatorValidityStatus> = emptyMap()
+    val indicatorValidity: Map<String, IndicatorValidityStatus> = emptyMap(),
+    val atrValid: Boolean = atr14.isFinite() && atr14 > 0.0,
+    val volumeConfirmationStatus: VolumeConfirmationStatus = VolumeConfirmationStatus.VOLUME_UNAVAILABLE,
+    val dataCoveragePct: Double = 100.0
 ) {
     fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
 }
@@ -448,7 +466,14 @@ data class HistoricalMetrics(
     val validationTradeCount: Int = 0,
     val waitBaselineReturnPct: Double = 0.0,
     val buyAndHoldReturnPct: Double = Double.NaN,
-    val holdoutEvaluationCount: Int = 0
+    val holdoutEvaluationCount: Int = 0,
+    val ema200Available: Boolean = false,
+    val actualEmaPeriodUsed: Int = 0,
+    val validCandlesCount: Int = 0,
+    val btcValidSamplesCount: Int = 0,
+    val ema200AvailableSamplesCount: Int = 0,
+    val isExploratoryPreview: Boolean = false,
+    val unresolvedTradesCount: Int = 0
 )
 
 data class HistoricalModelState(
@@ -478,7 +503,12 @@ data class HistoricalBrainResult(
     val isProbabilityCalibrated: Boolean = false,
     val timeframe: String = "",
     val validationStatus: String = "INSUFFICIENT_VALIDATION",
-    val isParticipatingInConsensus: Boolean = false
+    val isParticipatingInConsensus: Boolean = false,
+    val ema200Available: Boolean = false,
+    val actualEmaPeriodUsed: Int = 0,
+    val validCandlesCount: Int = 0,
+    val btcAligned: Boolean = false,
+    val btcValidSamplesCount: Int = 0
 )
 
 data class RadarFeatureLift(
@@ -516,7 +546,13 @@ data class RadarMetrics(
     val lastSelfLearnStatusFa: String = "",
     val lastSelfLearnRejectedCount: Int = 0,
     val lastAppliedMaxWeightDeltaPct: Double = 0.0,
-    val lastOosBrierDelta: Double = Double.NaN
+    val lastOosBrierDelta: Double = Double.NaN,
+    val timeframe: String = "",
+    val modelId: String = "",
+    val resolvedTradesCount: Int = 0,
+    val unresolvedTradesCount: Int = 0,
+    val btcValidSamplesCount: Int = 0,
+    val isExploratoryPreview: Boolean = false
 )
 
 data class RadarSelfLearnReport(
@@ -543,7 +579,9 @@ data class RadarModelState(
     val featureStds: List<Double> = emptyList(),
     val isChampion: Boolean = false,
     val previousPumpWeights: LogisticWeights? = null,
-    val previousDumpWeights: LogisticWeights? = null
+    val previousDumpWeights: LogisticWeights? = null,
+    val modelId: String = "",
+    val timeframe: String = ""
 )
 
 data class FutureProjectionPoint(
@@ -706,7 +744,12 @@ data class UnifiedConsensus(
     val isProbabilityCalibrated: Boolean = false,
     val calibrationStatusFa: String = "تخمین تحلیلی غیرکالیبره",
     val rejectionCodes: List<String> = emptyList(),
-    val mtfAvailableCount: Int = 0
+    val mtfAvailableCount: Int = 0,
+    val consensusStatus: ConsensusStatus = ConsensusStatus.INSUFFICIENT_DATA,
+    val technicalQualityScore: Double = Double.NaN,
+    val genesisQualityScore: Double = Double.NaN,
+    val historicalQualityScore: Double = Double.NaN,
+    val weightRationaleFa: String = ""
 )
 
 data class ForecastScenario(

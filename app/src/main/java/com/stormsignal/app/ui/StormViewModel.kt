@@ -5,7 +5,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.stormsignal.app.data.ai.DeepAuditUiState
-import com.stormsignal.app.data.ai.GeminiDeepAuditService
+import com.stormsignal.app.data.ai.LocalDeterministicAuditService
 import com.stormsignal.app.data.alerts.OpportunityAlertNotifier
 import com.stormsignal.app.data.alerts.OpportunityAlertScheduler
 import com.stormsignal.app.data.local.ModelBackupEntity
@@ -66,7 +66,7 @@ import kotlin.math.max
 
 private const val TAG = "StormViewModel"
 private const val KEY_HIST_MODEL = "historical_model_v4"
-private const val KEY_RADAR_MODEL = "radar_model_v7_0"
+private const val KEY_RADAR_MODEL_PREFIX = "radar_model_v7"
 
 data class StormUiState(
     val selectedSymbol: String = "BTCUSDT",
@@ -92,7 +92,11 @@ data class StormUiState(
     },
     val selectedHistoricalTrainTimeframe: String = "4h",
     val canRollbackHistoricalByTf: Map<String, Boolean> = emptyMap(),
-    val radarModel: RadarModelState = RadarLearningEngine.defaultModelState(),
+    val radarModel: RadarModelState = RadarLearningEngine.defaultModelState("4h"),
+    val radarModelsByTf: Map<String, RadarModelState> = RadarLearningEngine.SUPPORTED_TIMEFRAMES.associateWith {
+        RadarLearningEngine.defaultModelState(it)
+    },
+    val canRollbackRadarByTf: Map<String, Boolean> = emptyMap(),
     val trainingProgress: TrainingProgress = TrainingProgress(),
     val deepAuditState: DeepAuditUiState = DeepAuditUiState.Idle,
     val searchResults: List<MarketSearchResult> = emptyList(),
@@ -109,6 +113,11 @@ data class StormUiState(
     fun historicalModelFor(interval: String): HistoricalModelState {
         val normTf = HistoricalBrainEngine.normalizeTimeframe(interval)
         return historicalModelsByTf[normTf] ?: HistoricalBrainEngine.defaultModelState(normTf)
+    }
+
+    fun radarModelFor(interval: String): RadarModelState {
+        val normTf = RadarLearningEngine.normalizeTimeframe(interval)
+        return radarModelsByTf[normTf] ?: RadarLearningEngine.defaultModelState(normTf)
     }
 }
 
@@ -127,8 +136,11 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     private val dao = db.stormDao()
     private val marketRepo = MarketDataRepository()
     private val radarEngine = StormRadarEngine(marketRepo)
-    private val aiService = GeminiDeepAuditService()
+    private val aiService = LocalDeterministicAuditService()
     private val prefsRepo = AppPreferencesRepository(application)
+
+    val appPreferencesLoaded: StateFlow<AppPreferences?> = prefsRepo.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val appPreferences: StateFlow<AppPreferences> = prefsRepo.preferencesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
@@ -158,6 +170,10 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPermissionDeniedOnce(denied: Boolean) {
         viewModelScope.launch { prefsRepo.setPermissionDeniedOnce(denied) }
+    }
+
+    fun setTermsAccepted(accepted: Boolean) {
+        viewModelScope.launch { prefsRepo.setTermsAccepted(accepted) }
     }
 
     fun setAlertsEnabled(enabled: Boolean) {
@@ -308,24 +324,35 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         dao.promoteModelAtomically(blob, backup)
     }
 
-    private suspend fun persistPromotedRadar(model: RadarModelState, nowMs: Long) {
-        val json = ModelJsonSerializer.encodeRadar(model)
+    private fun radarModelKeyFor(tf: String): String =
+        "${KEY_RADAR_MODEL_PREFIX}_${RadarLearningEngine.normalizeTimeframe(tf)}"
+
+    private suspend fun persistPromotedRadar(tf: String, model: RadarModelState, nowMs: Long) {
+        val normTf = RadarLearningEngine.normalizeTimeframe(tf)
+        val key = radarModelKeyFor(normTf)
+        val resolvedId = model.modelId.ifBlank { RadarLearningEngine.modelIdFor(normTf, "PROMOTED-$nowMs") }
+        val tagged = model.copy(
+            timeframe = normTf,
+            modelId = resolvedId,
+            metrics = model.metrics.copy(timeframe = normTf, modelId = resolvedId)
+        )
+        val json = ModelJsonSerializer.encodeRadar(tagged)
         val sha = ModelJsonSerializer.sha256Hex(json)
         val blob = ModelBlobEntity(
-            modelKey = KEY_RADAR_MODEL,
+            modelKey = key,
             jsonPayload = json,
             updatedAtMs = nowMs,
             schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
             checksumSha256 = sha
         )
         val backup = ModelBackupEntity(
-            backupKey = "${KEY_RADAR_MODEL}_$nowMs",
-            modelKey = KEY_RADAR_MODEL,
+            backupKey = "${key}_$nowMs",
+            modelKey = key,
             jsonPayload = json,
             checksumSha256 = sha,
             schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
             createdAtMs = nowMs,
-            isChampion = true
+            isChampion = tagged.isChampion
         )
         dao.promoteModelAtomically(blob, backup)
     }
@@ -350,28 +377,39 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             histRollbackMap[tf] = backups.any { it.createdAtMs != loaded.metrics.trainedAtMs }
         }
 
-        val radarOutcome = ModelJsonSerializer.loadRadarWithRecovery(dao, KEY_RADAR_MODEL)
-        val radar = radarOutcome.model
-        if (radarOutcome.recoveredFromBackup) {
-            recoveryNotice = recoveryNotice ?: "مدل رادار معیوب از بکاپ قهرمان بازیابی شد."
-            persistPromotedRadar(radar, System.currentTimeMillis())
-        } else if (radarOutcome.resetToSafeDefault) {
-            recoveryNotice = recoveryNotice ?: "مدل رادار معیوب بود و به پایه تأییدنشده بازنشانی شد."
+        val radarMap = LinkedHashMap<String, RadarModelState>()
+        val radarRollbackMap = LinkedHashMap<String, Boolean>()
+        for (tf in RadarLearningEngine.SUPPORTED_TIMEFRAMES) {
+            val key = radarModelKeyFor(tf)
+            val outcome = ModelJsonSerializer.loadRadarWithRecovery(dao, key, tf)
+            val loaded = outcome.model
+            if (outcome.recoveredFromBackup) {
+                recoveryNotice = recoveryNotice ?: "مدل رادار تایم‌فریم $tf از بکاپ بازیابی شد."
+                persistPromotedRadar(tf, loaded, System.currentTimeMillis())
+            } else if (outcome.resetToSafeDefault) {
+                recoveryNotice = recoveryNotice ?: "مدل رادار تایم‌فریم $tf معیوب بود و به پایه تأییدنشده بازنشانی شد."
+            }
+            radarMap[tf] = loaded
+            val rBackups = dao.getBackupsForModel(key)
+            radarRollbackMap[tf] = rBackups.any { it.createdAtMs != loaded.metrics.trainedAtMs }
         }
 
         val selectedTf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
         val activeHist = histMap[selectedTf] ?: HistoricalBrainEngine.defaultModelState(selectedTf)
         val activeHistRollback = histRollbackMap[selectedTf] ?: false
-        val radarBackups = dao.getBackupsForModel(KEY_RADAR_MODEL)
-        val hasRadarRollback = radarBackups.any { it.createdAtMs != radar.metrics.trainedAtMs }
+        val activeRadarTf = RadarLearningEngine.normalizeTimeframe(_uiState.value.radarInterval)
+        val activeRadar = radarMap[activeRadarTf] ?: RadarLearningEngine.defaultModelState(activeRadarTf)
+        val activeRadarRollback = radarRollbackMap[activeRadarTf] ?: false
         _uiState.update {
             it.copy(
                 historicalModel = activeHist,
                 historicalModelsByTf = histMap,
                 canRollbackHistoricalByTf = histRollbackMap,
-                radarModel = radar,
+                radarModel = activeRadar,
+                radarModelsByTf = radarMap,
+                canRollbackRadarByTf = radarRollbackMap,
                 canRollbackHistorical = activeHistRollback,
-                canRollbackRadar = hasRadarRollback,
+                canRollbackRadar = activeRadarRollback,
                 statusBannerFa = recoveryNotice ?: it.statusBannerFa
             )
         }
@@ -431,29 +469,35 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
     fun rollbackRadarToPreviousChampion() {
         viewModelScope.launch(Dispatchers.IO) {
-            val current = _uiState.value.radarModel
-            val candidateBackup = dao.getBackupsForModel(KEY_RADAR_MODEL)
+            val tf = RadarLearningEngine.normalizeTimeframe(_uiState.value.radarInterval)
+            val key = radarModelKeyFor(tf)
+            val current = _uiState.value.radarModelFor(tf)
+            val candidateBackup = dao.getBackupsForModel(key)
                 .firstOrNull { it.createdAtMs != current.metrics.trainedAtMs && it.isChampion }
-                ?: dao.getBackupsForModel(KEY_RADAR_MODEL).firstOrNull { it.createdAtMs != current.metrics.trainedAtMs }
+                ?: dao.getBackupsForModel(key).firstOrNull { it.createdAtMs != current.metrics.trainedAtMs }
             if (candidateBackup == null) {
-                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی رادار برای بازگشت (Rollback) یافت نشد.") }
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی رادار برای تایم‌فریم $tf یافت نشد.") }
                 return@launch
             }
             val decoded = ModelJsonSerializer.decodeRadarChecked(
                 candidateBackup.jsonPayload,
-                candidateBackup.checksumSha256
+                candidateBackup.checksumSha256,
+                tf
             )
             if (!decoded.isValid) {
-                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی رادار دارای خطای سلامت داده (SHA-256) است.") }
+                _uiState.update { it.copy(statusBannerFa = "بکاپ قبلی رادار ($tf) دارای خطای سلامت داده (SHA-256) است.") }
                 return@launch
             }
-            val restored = decoded.value.copy(isChampion = true)
-            persistPromotedRadar(restored, restored.metrics.trainedAtMs)
-            _uiState.update {
-                it.copy(
-                    radarModel = restored,
-                    canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != restored.metrics.trainedAtMs },
-                    statusBannerFa = "مدل رادار به نسخه قهرمان قبلی (${restored.version}) بازگردانده شد. برای اسکن جدید روی «اسکن کامل بازار» بزنید."
+            val restored = decoded.value.copy(timeframe = tf)
+            persistPromotedRadar(tf, restored, restored.metrics.trainedAtMs)
+            val hasMore = dao.getBackupsForModel(key).any { b -> b.createdAtMs != restored.metrics.trainedAtMs }
+            _uiState.update { st ->
+                st.copy(
+                    radarModelsByTf = st.radarModelsByTf + (tf to restored),
+                    canRollbackRadarByTf = st.canRollbackRadarByTf + (tf to hasMore),
+                    radarModel = if (RadarLearningEngine.normalizeTimeframe(st.radarInterval) == tf) restored else st.radarModel,
+                    canRollbackRadar = if (RadarLearningEngine.normalizeTimeframe(st.radarInterval) == tf) hasMore else st.canRollbackRadar,
+                    statusBannerFa = "مدل رادار تایم‌فریم $tf به نسخه قبلی (${restored.version}) بازگردانده شد."
                 )
             }
         }
@@ -487,17 +531,20 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setRadarInterval(tf: String) {
-        if (_uiState.value.radarInterval == tf) return
+        val normTf = RadarLearningEngine.normalizeTimeframe(tf)
+        if (_uiState.value.radarInterval == normTf) return
         radarJob?.cancel()
         radarJob = null
-        _uiState.update {
-            it.copy(
-                radarInterval = tf,
+        _uiState.update { st ->
+            st.copy(
+                radarInterval = normTf,
+                radarModel = st.radarModelFor(normTf),
+                canRollbackRadar = st.canRollbackRadarByTf[normTf] ?: false,
                 isRadarScanning = false,
                 radarScan = null,
                 radarScanProgress = com.stormsignal.app.domain.model.RadarScanProgress(),
                 radarCoverage = com.stormsignal.app.domain.model.RadarCoverageStats(),
-                statusBannerFa = "تایم‌فریم اسکن به $tf تغییر کرد. برای شروع اسکن جدید روی «اسکن کامل بازار» بزنید."
+                statusBannerFa = "تایم‌فریم اسکن به $normTf تغییر کرد (مدل مستقل ${st.radarModelFor(normTf).modelId})."
             )
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -807,7 +854,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
             val dayKey = SimpleDateFormat("yyyy-MM-dd-HH", Locale.US).format(Date(nowMs))
             val featuresCsv = if (a.closedBars.size >= 45) {
                 runCatching {
-                    RadarLearningEngine.scoreLatest(a.closedBars, _uiState.value.radarModel, 0.0).featuresCsv
+                    RadarLearningEngine.scoreLatest(a.closedBars, _uiState.value.radarModelFor(a.interval), Double.NaN).featuresCsv
                 }.getOrDefault("")
             } else ""
 
@@ -924,7 +971,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 val scanTf = _uiState.value.radarInterval
                 val output = withContext(Dispatchers.IO) {
                     radarEngine.runLiveScan(
-                        radarModel = _uiState.value.radarModel,
+                        radarModel = _uiState.value.radarModelFor(scanTf),
                         histModel = _uiState.value.historicalModelFor(scanTf),
                         interval = scanTf,
                         excludeMajors = excludeMajors,
@@ -1104,10 +1151,12 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val openModels = openEntities.map(::entityToDomain)
+        val activeRadarTf = RadarLearningEngine.normalizeTimeframe(_uiState.value.radarInterval)
+        val activeRadarKey = radarModelKeyFor(activeRadarTf)
         val (checked, learnReport) = RadarLearningEngine.resolveAndSelfLearnDetailed(
             openEpisodes = openModels,
             livePriceMap = priceMap,
-            currentModel = _uiState.value.radarModel,
+            currentModel = _uiState.value.radarModelFor(activeRadarTf),
             barExtremesMap = extremesMap
         )
         val updatedModel = learnReport.updatedModel
@@ -1120,9 +1169,16 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         val resolvedCount = learnReport.resolvedEpisodes
         val modelChanged = learnReport.pumpUpdated || learnReport.dumpUpdated
         if (resolvedCount > 0 && modelChanged) {
-            persistPromotedRadar(updatedModel, nowMs)
-            val hasRadarRb = dao.getBackupsForModel(KEY_RADAR_MODEL).any { it.createdAtMs != updatedModel.metrics.trainedAtMs }
-            _uiState.update { it.copy(radarModel = updatedModel, canRollbackRadar = hasRadarRb) }
+            persistPromotedRadar(activeRadarTf, updatedModel, nowMs)
+            val hasRadarRb = dao.getBackupsForModel(activeRadarKey).any { it.createdAtMs != updatedModel.metrics.trainedAtMs }
+            _uiState.update { st ->
+                st.copy(
+                    radarModelsByTf = st.radarModelsByTf + (activeRadarTf to updatedModel),
+                    canRollbackRadarByTf = st.canRollbackRadarByTf + (activeRadarTf to hasRadarRb),
+                    radarModel = if (RadarLearningEngine.normalizeTimeframe(st.radarInterval) == activeRadarTf) updatedModel else st.radarModel,
+                    canRollbackRadar = if (RadarLearningEngine.normalizeTimeframe(st.radarInterval) == activeRadarTf) hasRadarRb else st.canRollbackRadar
+                )
+            }
         }
 
         if (showBanner) {
@@ -1338,15 +1394,17 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         .distinct()
                         .take(60)
 
+                    val targetTf = RadarLearningEngine.normalizeTimeframe(_uiState.value.radarInterval)
+                    val fetchLimit = if (targetTf == "1w") 260 else 1000
                     val map = ConcurrentHashMap<String, List<com.stormsignal.app.domain.model.Candle>>()
                     val doneCount = AtomicInteger(0)
-                    val sem = Semaphore(8)
+                    val sem = Semaphore(4)
                     coroutineScope {
                         targets.map { sym ->
                             async {
                                 sem.withPermit {
                                     runCatching {
-                                        val batch = marketRepo.fetchCandles(sym, "4h", limit = 1000)
+                                        val batch = marketRepo.fetchCandles(sym, targetTf, limit = fetchLimit)
                                         if (batch.closedBars.size >= 100) map[sym] = batch.closedBars
                                     }
                                     val done = doneCount.incrementAndGet()
@@ -1354,9 +1412,9 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                                         it.copy(
                                             trainingProgress = TrainingProgress(
                                                 true,
-                                                "Radar Engine V7.1",
+                                                "Radar Engine V7.1 ($targetTf)",
                                                 0.04f + 0.36f * (done.toFloat() / targets.size),
-                                                "دریافت تاریخچه 4h برای $sym ($done/${targets.size})..."
+                                                "دریافت تاریخچه $targetTf برای $sym ($done/${targets.size})..."
                                             )
                                         )
                                     }
@@ -1366,8 +1424,8 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     dao.upsertCheckpoint(
                         TrainingCheckpointEntity(
-                            checkpointKey = "radar_fetch",
-                            payloadJson = "{\"fetchedSymbols\":${map.size}}",
+                            checkpointKey = "radar_fetch_$targetTf",
+                            payloadJson = "{\"fetchedSymbols\":${map.size},\"timeframe\":\"$targetTf\"}",
                             progress = 0.40f,
                             updatedAtMs = System.currentTimeMillis()
                         )
@@ -1375,13 +1433,16 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     LinkedHashMap(map)
                 }
 
+                val targetTf = RadarLearningEngine.normalizeTimeframe(_uiState.value.radarInterval)
+                val targetKey = radarModelKeyFor(targetTf)
                 val trained = withContext(Dispatchers.Default) {
                     RadarLearningEngine.trainWalkForward(
                         symbolSeriesMap = seriesMap,
-                        btcBars = seriesMap["BTCUSDT"]
+                        btcBars = seriesMap["BTCUSDT"],
+                        timeframe = targetTf
                     ) { p, msg ->
                         _uiState.update {
-                            it.copy(trainingProgress = TrainingProgress(true, "Radar Engine V7.1", 0.40f + p * 0.58f, msg))
+                            it.copy(trainingProgress = TrainingProgress(true, "Radar Engine V7.1 ($targetTf)", 0.40f + p * 0.58f, msg))
                         }
                     }
                 }
@@ -1389,13 +1450,13 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 val nowMs = System.currentTimeMillis()
                 withContext(Dispatchers.IO) {
                     if (trained.metrics.championPromoted) {
-                        persistPromotedRadar(trained, nowMs)
+                        persistPromotedRadar(targetTf, trained, nowMs)
                     } else {
-                        val json = ModelJsonSerializer.encodeRadar(trained.copy(isChampion = false))
+                        val json = ModelJsonSerializer.encodeRadar(trained.copy(isChampion = false, timeframe = targetTf))
                         dao.upsertModelBackup(
                             ModelBackupEntity(
-                                backupKey = "${KEY_RADAR_MODEL}_challenger_$nowMs",
-                                modelKey = KEY_RADAR_MODEL,
+                                backupKey = "${targetKey}_challenger_$nowMs",
+                                modelKey = targetKey,
                                 jsonPayload = json,
                                 checksumSha256 = ModelJsonSerializer.sha256Hex(json),
                                 schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
@@ -1404,20 +1465,23 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                             )
                         )
                     }
-                    dao.deleteCheckpoint("radar_fetch")
+                    dao.deleteCheckpoint("radar_fetch_$targetTf")
                 }
 
                 if (trained.metrics.championPromoted) {
-                    _uiState.update {
-                        it.copy(
-                            radarModel = trained,
-                            canRollbackRadar = true,
-                            statusBannerFa = "رادار V7.1 روی ${trained.metrics.totalSamples} نمونه از ${trained.metrics.symbolsTrained} ارز آموزش دید (Brier=${"%.3f".format(trained.metrics.brierScore)} | پامپ ${(trained.metrics.oosPumpPrecision * 100).toInt()}%). برای اسکن با مدل جدید روی «اسکن کامل بازار» بزنید."
+                    _uiState.update { st ->
+                        st.copy(
+                            radarModelsByTf = st.radarModelsByTf + (targetTf to trained),
+                            canRollbackRadarByTf = st.canRollbackRadarByTf + (targetTf to true),
+                            radarModel = if (RadarLearningEngine.normalizeTimeframe(st.radarInterval) == targetTf) trained else st.radarModel,
+                            canRollbackRadar = if (RadarLearningEngine.normalizeTimeframe(st.radarInterval) == targetTf) true else st.canRollbackRadar,
+                            statusBannerFa = "رادار مستقل $targetTf تأیید شد (${trained.metrics.oosPumpTradeCount}/${trained.metrics.oosDumpTradeCount} معامله OOS)."
                         )
                     }
                 } else {
+                    val previewNote = if (trained.metrics.isExploratoryPreview) " (آزمایشی — INSUFFICIENT_VALIDATION)" else ""
                     _uiState.update {
-                        it.copy(statusBannerFa = "مدل جدید رادار آستانه ارتقای Champion را رد نکرد؛ مدل قبلی حفظ شد.")
+                        it.copy(statusBannerFa = "مدل رادار $targetTf آستانه پذیرش (≥200 معامله/جهت و PF≥1.50) را رد نکرد$previewNote؛ مدل قبلی حفظ شد.")
                     }
                 }
             } catch (e: CancellationException) {
@@ -1490,7 +1554,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         dataSourceLabel = "دیتای ورودی کاربر ($fileName - $targetTf)",
                         timeframe = targetTf
                     )
-                    val r = RadarLearningEngine.trainWalkForward(map, null)
+                    val r = RadarLearningEngine.trainWalkForward(map, null, timeframe = targetTf)
                     h to r
                 }
 
@@ -1501,9 +1565,10 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     timeframe = targetTf,
                     metrics = hist.metrics.copy(championPromoted = histPromoted)
                 )
-                val radarToSave = radar.copy(isChampion = radarPromoted)
+                val radarToSave = radar.copy(isChampion = radarPromoted, timeframe = targetTf)
                 val nowMs = System.currentTimeMillis()
                 val histKey = histModelKeyFor(targetTf)
+                val radarKey = radarModelKeyFor(targetTf)
                 withContext(Dispatchers.IO) {
                     if (histPromoted) {
                         persistPromotedHistorical(targetTf, histToSave, nowMs)
@@ -1522,13 +1587,13 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     if (radarPromoted) {
-                        persistPromotedRadar(radarToSave, nowMs + 1L)
+                        persistPromotedRadar(targetTf, radarToSave, nowMs + 1L)
                     } else {
                         val json = ModelJsonSerializer.encodeRadar(radarToSave)
                         dao.upsertModelBackup(
                             ModelBackupEntity(
-                                backupKey = "${KEY_RADAR_MODEL}_import_challenger_${nowMs + 1L}",
-                                modelKey = KEY_RADAR_MODEL,
+                                backupKey = "${radarKey}_import_challenger_${nowMs + 1L}",
+                                modelKey = radarKey,
                                 jsonPayload = json,
                                 checksumSha256 = ModelJsonSerializer.sha256Hex(json),
                                 schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
@@ -1545,9 +1610,11 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         historicalModelsByTf = if (histPromoted) st.historicalModelsByTf + (targetTf to histToSave) else st.historicalModelsByTf,
                         canRollbackHistoricalByTf = if (histPromoted) st.canRollbackHistoricalByTf + (targetTf to true) else st.canRollbackHistoricalByTf,
                         historicalModel = if (histPromoted && st.selectedHistoricalTrainTimeframe == targetTf) histToSave else st.historicalModel,
-                        radarModel = if (radarPromoted) radarToSave else st.radarModel,
+                        radarModelsByTf = if (radarPromoted) st.radarModelsByTf + (targetTf to radarToSave) else st.radarModelsByTf,
+                        canRollbackRadarByTf = if (radarPromoted) st.canRollbackRadarByTf + (targetTf to true) else st.canRollbackRadarByTf,
+                        radarModel = if (radarPromoted && RadarLearningEngine.normalizeTimeframe(st.radarInterval) == targetTf) radarToSave else st.radarModel,
                         canRollbackHistorical = if (histPromoted && st.selectedHistoricalTrainTimeframe == targetTf) true else st.canRollbackHistorical,
-                        canRollbackRadar = if (radarPromoted) true else st.canRollbackRadar,
+                        canRollbackRadar = if (radarPromoted && RadarLearningEngine.normalizeTimeframe(st.radarInterval) == targetTf) true else st.canRollbackRadar,
                         statusBannerFa = "ایمپورت $fileName ($targetTf) — $histStatus | $radarStatus. ($histReasonFa)"
                     )
                 }
@@ -1576,19 +1643,28 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 histMap[tf] = def
                 rbMap[tf] = dao.getBackupsForModel(histModelKeyFor(tf)).any { b -> b.createdAtMs != ts }
             }
-            val r = RadarLearningEngine.defaultModelState()
-            val radarTs = nowMs + 10L
-            persistPromotedRadar(r, radarTs)
+            val radarMap = LinkedHashMap<String, RadarModelState>()
+            val radarRbMap = LinkedHashMap<String, Boolean>()
+            RadarLearningEngine.SUPPORTED_TIMEFRAMES.forEachIndexed { idx, tf ->
+                val rDef = RadarLearningEngine.defaultModelState(tf)
+                val ts = nowMs + 10L + idx
+                persistPromotedRadar(tf, rDef, ts)
+                radarMap[tf] = rDef
+                radarRbMap[tf] = dao.getBackupsForModel(radarModelKeyFor(tf)).any { b -> b.createdAtMs != ts }
+            }
             val selTf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
+            val selRadarTf = RadarLearningEngine.normalizeTimeframe(_uiState.value.radarInterval)
             _uiState.update {
                 it.copy(
                     historicalModelsByTf = histMap,
                     canRollbackHistoricalByTf = rbMap,
                     historicalModel = histMap[selTf] ?: HistoricalBrainEngine.defaultModelState(selTf),
-                    radarModel = r,
+                    radarModelsByTf = radarMap,
+                    canRollbackRadarByTf = radarRbMap,
+                    radarModel = radarMap[selRadarTf] ?: RadarLearningEngine.defaultModelState(selRadarTf),
                     canRollbackHistorical = rbMap[selTf] ?: false,
-                    canRollbackRadar = dao.getBackupsForModel(KEY_RADAR_MODEL).any { b -> b.createdAtMs != radarTs },
-                    statusBannerFa = "هر ۵ مدل تاریخی و مدل رادار به وزن‌های اولیه تأییدنشده (بدون آمار ساختگی) بازنشانی شدند."
+                    canRollbackRadar = radarRbMap[selRadarTf] ?: false,
+                    statusBannerFa = "هر ۵ مدل تاریخی و هر ۵ مدل مستقل رادار به وزن‌های اولیه تأییدنشده (بدون آمار ساختگی) بازنشانی شدند."
                 )
             }
         }

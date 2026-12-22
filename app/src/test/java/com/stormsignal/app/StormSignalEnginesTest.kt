@@ -163,9 +163,11 @@ class StormSignalEnginesTest {
             metrics = unvalidated.metrics.copy(
                 validationStatus = "VALIDATED_PURGED_OOS",
                 purgedSplitVerified = true,
-                oosTradeCount = 24,
-                oosLongTradeCount = 12,
-                oosShortTradeCount = 12
+                oosTradeCount = 400,
+                oosLongTradeCount = 200,
+                oosShortTradeCount = 200,
+                oosLongProfitFactor = 1.65,
+                oosShortProfitFactor = 1.65
             )
         )
         val bullRes = HistoricalBrainEngine.evaluate(bullBars, validatedModel, bullBars, interval = "1h")
