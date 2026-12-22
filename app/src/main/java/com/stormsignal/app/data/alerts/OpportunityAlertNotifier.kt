@@ -64,9 +64,17 @@ object OpportunityAlertNotifier {
     fun postAlerts(
         context: Context,
         alerts: List<OpportunityAlertPolicy.OpportunityAlertInput>
-    ) {
-        if (alerts.isEmpty()) return
-        if (!hasNotificationPermission(context)) return
+    ): Set<String> {
+        if (alerts.isEmpty()) return emptySet()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return emptySet()
+        }
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return emptySet()
         ensureChannel(context)
 
         val nm = NotificationManagerCompat.from(context)
@@ -80,6 +88,7 @@ object OpportunityAlertNotifier {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val deliveredKeys = LinkedHashSet<String>()
         alerts.take(5).forEachIndexed { idx, item ->
             val openIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -109,11 +118,26 @@ object OpportunityAlertNotifier {
                 .build()
 
             val notifId = 9100 + (item.dedupKey.hashCode() and 0x01FF)
-            runCatching { nm.notify(notifId, notification) }
+            try {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    nm.notify(notifId, notification)
+                    deliveredKeys.add(item.dedupKey)
+                }
+            } catch (_: SecurityException) {
+                return deliveredKeys
+            } catch (_: RuntimeException) {
+                // Do not mark undelivered alert as sent.
+            }
         }
 
-        if (alerts.size > 1) {
-            val (sumTitle, sumText) = OpportunityAlertPolicy.formatGroupSummary(alerts)
+        if (deliveredKeys.size > 1) {
+            val deliveredAlerts = alerts.filter { it.dedupKey in deliveredKeys }
+            val (sumTitle, sumText) = OpportunityAlertPolicy.formatGroupSummary(deliveredAlerts)
             val openRadarIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             }
@@ -137,7 +161,21 @@ object OpportunityAlertNotifier {
                     disablePendingIntent
                 )
                 .build()
-            runCatching { nm.notify(SUMMARY_NOTIFICATION_ID, summary) }
+            try {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                    ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.POST_NOTIFICATIONS
+                    ) == PackageManager.PERMISSION_GRANTED
+                ) {
+                    nm.notify(SUMMARY_NOTIFICATION_ID, summary)
+                }
+            } catch (_: SecurityException) {
+                // Individual alerts already posted before permission changed.
+            } catch (_: RuntimeException) {
+                // Summary notification failure does not revoke delivered individual alerts.
+            }
         }
+        return deliveredKeys
     }
 }

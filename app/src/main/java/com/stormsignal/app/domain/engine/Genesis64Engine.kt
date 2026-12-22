@@ -288,16 +288,70 @@ object Genesis64Engine {
         val btcMissingFa = "داده مرجع بیت‌کوین (BTC) برای این مقایسه در دسترس نیست"
         addL(41, d6, d6Fa, "قدرت نسبی در برابر بیت‌کوین (RS)", true, if (rsVsBtc.isFinite()) 5.0 + tanh(rsVsBtc * 14.0) * 4.2 else Double.NaN, if (rsVsBtc.isFinite()) "RS=${"%+.2f".format(rsVsBtc * 100)}%" else "RS=N/A", "عملکرد برتر یا ضعیف‌تر نماد نسبت به شاخص BTC", available = rsVsBtc.isFinite(), unavailableReasonFa = btcMissingFa)
         addL(42, d6, d6Fa, "تایید روند مرجع بیت‌کوین", true, if (btcRet20.isFinite()) 5.0 + tanh(btcRet20 * 12.0) * 3.8 else Double.NaN, if (btcRet20.isFinite()) "BTC20=${"%+.2f".format(btcRet20 * 100)}%" else "BTC=N/A", "هم‌سویی لیدر کل بازار کریپتو", available = btcRet20.isFinite(), unavailableReasonFa = btcMissingFa)
-        addL(43, d6, d6Fa, "همبستگی ساختار میان‌مدت", true, if (ret20.isFinite() && btcRet20.isFinite()) 5.0 + tanh((ret20 + btcRet20) * 8.0) * 3.5 else Double.NaN, if (ret20.isFinite() && btcRet20.isFinite()) "Sync" else "Sync=N/A", "همگامی مومنتوم نماد با جریان نقدینگی بازار", available = ret20.isFinite() && btcRet20.isFinite(), unavailableReasonFa = btcMissingFa)
-        val engineRatioScore = 5.0 + ((tech.bullCount - tech.bearCount).toDouble() / max(1, tech.engines.size)) * 4.6
-        addL(44, d6, d6Fa, "توازن رای ۱۶ موتور تکنیکال", true, engineRatioScore, "B=${tech.bullCount} / S=${tech.bearCount}", "نسبت خالص موتورهای خرید در برابر موتورهای فروش", available = tech.engines.isNotEmpty())
+        // Lesson 43: True timestamp-aligned Pearson correlation between asset and BTC bar returns
+        val alignedReturns = if (btcBars != null && btcBars.size >= 11 && closedBars.size >= 11) {
+            val btcCloseByTime = btcBars.associateBy({ it.timeSec }, { it.close })
+            val pairs = mutableListOf<Pair<Double, Double>>()
+            for (i in 1 until closedBars.size) {
+                val aPrev = closedBars[i - 1].close
+                val aCur = closedBars[i].close
+                val bPrev = btcCloseByTime[closedBars[i - 1].timeSec]
+                val bCur = btcCloseByTime[closedBars[i].timeSec]
+                if (bPrev != null && bCur != null &&
+                    bPrev.isFinite() && bCur.isFinite() && bPrev > 0.0 &&
+                    aPrev.isFinite() && aCur.isFinite() && aPrev > 0.0
+                ) {
+                    val rA = (aCur - aPrev) / aPrev
+                    val rB = (bCur - bPrev) / bPrev
+                    if (rA.isFinite() && rB.isFinite()) pairs.add(rA to rB)
+                }
+            }
+            pairs.takeLast(20)
+        } else emptyList()
+        val pearsonCorr: Double = if (alignedReturns.size >= 10) {
+            val meanA = alignedReturns.map { it.first }.average()
+            val meanB = alignedReturns.map { it.second }.average()
+            var num = 0.0
+            var varA = 0.0
+            var varB = 0.0
+            for ((a, b) in alignedReturns) {
+                val da = a - meanA
+                val db = b - meanB
+                num += da * db
+                varA += da * da
+                varB += db * db
+            }
+            val denom = sqrt(varA * varB)
+            if (denom > 1e-12) (num / denom).coerceIn(-1.0, 1.0) else Double.NaN
+        } else Double.NaN
+        addL(
+            43, d6, d6Fa, "همبستگی پیرسون هم‌زمان با BTC", true,
+            if (pearsonCorr.isFinite()) 5.0 + pearsonCorr * 3.8 else Double.NaN,
+            if (pearsonCorr.isFinite()) "r=${"%+.2f".format(pearsonCorr)} (n=${alignedReturns.size})" else "r=N/A",
+            "همبستگی پیرسون بازده‌های هم‌زمان‌شده نماد با بیت‌کوین",
+            available = pearsonCorr.isFinite(),
+            unavailableReasonFa = "حداقل ۱۰ کندل هم‌زمان با بیت‌کوین (با واریانس غیرصفر) برای همبستگی پیرسون لازم است"
+        )
+        // Lesson 44: Denominator strictly uses AVAILABLE engines (finite scores), never total slot count
+        val availEnginesCount = tech.engines.count { it.score0To10.isFinite() }
+        val engineRatioScore = if (availEnginesCount > 0) {
+            5.0 + ((tech.bullCount - tech.bearCount).toDouble() / availEnginesCount.toDouble()) * 4.6
+        } else Double.NaN
+        addL(
+            44, d6, d6Fa, "توازن رای موتورهای تکنیکال فعال", true,
+            engineRatioScore,
+            if (availEnginesCount > 0) "B=${tech.bullCount}/S=${tech.bearCount} ($availEnginesCount فعال)" else "Engines=N/A",
+            "نسبت خالص موتورهای خرید در برابر فروش بین موتورهای دارای داده معتبر",
+            available = availEnginesCount > 0,
+            unavailableReasonFa = "هیچ موتور تکنیکال معتبری برای محاسبه توازن رای در دسترس نیست"
+        )
         addL(45, d6, d6Fa, "عدم تضاد سیگنال‌های پایه", false, clamp10(8.8 - tech.contradictionPenalty * 14.0), "Penalty=${(tech.contradictionPenalty * 100).toInt()}%", "گیت کیفیت همگرایی: جریمه در صورت جنگ بین اندیکاتورها")
         addL(46, d6, d6Fa, "قدرت نسبی ۵ کندلی در برابر BTC", true, if (rs5VsBtc.isFinite()) 5.0 + tanh(rs5VsBtc * 20.0) * 3.8 else Double.NaN, if (rs5VsBtc.isFinite()) "RS5=${"%+.2f".format(rs5VsBtc * 100)}%" else "RS5=N/A", "شتاب کوتاه‌مدت نماد در مقایسه مستقیم با بیت‌کوین", available = rs5VsBtc.isFinite(), unavailableReasonFa = btcMissingFa)
         val betaAlign = if (ret20.isFinite() && btcRet20.isFinite()) {
             (tanh(ret20 * 14.0) + tanh(btcRet20 * 14.0)) * 0.5 * (if (ret20 * btcRet20 > 0) 1.0 else 0.35)
         } else Double.NaN
         addL(47, d6, d6Fa, "تعادل شکست سطوح با BTC", true, if (betaAlign.isFinite()) 5.0 + betaAlign * 3.2 else Double.NaN, if (betaAlign.isFinite()) "Beta=${"%+.2f".format(betaAlign)}" else "Beta=N/A", "هم‌سویی پیوسته روند نماد با بتای بیت‌کوین", available = betaAlign.isFinite(), unavailableReasonFa = btcMissingFa)
-        addL(48, d6, d6Fa, "ریسک اهرم و لیکوییدیشن بازار", false, clamp10(8.0 - max(0.0, abs(ret1 * 100.0) - 3.5) * 0.9), "1Bar=${"%+.1f".format(ret1 * 100)}%", "گیت هشدار آبشار لیکوییدیشن در حرکات افراطی", available = n >= 2)
+        addL(48, d6, d6Fa, "پروکسی شوک قیمتی تک‌کندلی", false, clamp10(8.0 - max(0.0, abs(ret1 * 100.0) - 3.5) * 0.9), "1Bar=${"%+.1f".format(ret1 * 100)}%", "پروکسی نوسان غیرعادی تک‌کندلی (بدون فید واقعی لیکوییدیشن/OI صرافی)", available = n >= 2)
 
         // ================= DOMAIN 7: News, Sentiment & Data Integrity (Lessons 49..56) =================
         // Strictly Context/Quality Domain (excluded from hard quantitative domain voting!)
@@ -322,22 +376,63 @@ object Genesis64Engine {
         addL(51, d7, d7Fa, "سلامت و یکپارچگی OHLCV", false, clamp10(contract.integrityScore * 9.2), "Int=${(contract.integrityScore * 100).toInt()}%", "گیت سلامت داده: بدون تاثیر جهت‌دار روی خرید/فروش")
         addL(52, d7, d7Fa, "گپ‌های زمانی و کندل‌های گمشده", false, clamp10(9.0 - contract.missingBars * 0.8), "Gaps=${contract.missingBars}", "گیت پیوستگی سری زمانی کندل‌ها")
         addL(53, d7, d7Fa, "جداسازی کندل بسته (Non-Repaint)", false, if (contract.insufficientData || contract.closedBarsCount < 30) 2.5 else if (contract.closedBarsCount >= 100) 8.6 else 6.4, "Closed=${contract.closedBarsCount}", "گیت حذف کندل زنده باز برای جلوگیری از ریپینت سیگنال")
-        addL(54, d7, d7Fa, "پایداری منبع صرافی (Failover)", false, if (contract.monotonicOk) 8.5 else 4.0, contract.source, "گیت پایداری و یکنواختی صرافی ارائه‌دهنده")
+        addL(54, d7, d7Fa, "یکنواختی زمانی منبع داده", false, if (contract.monotonicOk) 8.5 else 4.0, contract.source, "گیت یکنواختی زمانی سری دریافتی (پایش Failover زنده نیست)")
         addL(55, d7, d7Fa, "ریسک رویدادهای ماکرو و خبری", false, if (newsSourceAvailable) (if (news.highImpactEventRisk) 4.2 else 8.2) else Double.NaN, if (newsSourceAvailable) (if (news.highImpactEventRisk) "HIGH RISK" else "CALM") else "Macro=N/A", "گیت هشدار اخبار پرریسک (SEC/FOMC/Hack)", available = newsSourceAvailable, unavailableReasonFa = "فید رویدادهای خبری برای ارزیابی ریسک ماکرو موجود نیست")
-        addL(56, d7, d7Fa, "کیفیت پوشش منابع خبری", false, if (newsItemsAvailable) 7.8 else Double.NaN, if (newsItemsAvailable) news.source else "Source=N/A", "گیت اعتبارسنجی منبع احساسات", available = newsItemsAvailable, unavailableReasonFa = "منبع خبری زنده در دسترس نیست")
+        // Lesson 56: Dynamic news coverage score based on source diversity, count, and freshness (no hardcoded 7.8!)
+        val refNowMs = nowSecOverride?.times(1000L) ?: System.currentTimeMillis()
+        val distinctNewsSources = news.items.map { it.source.trim().uppercase() }.filter { it.isNotEmpty() }.distinct().size
+        val freshnessRatio = if (news.fetchedAtMs > 0L && refNowMs >= news.fetchedAtMs) {
+            val ageHours = (refNowMs - news.fetchedAtMs) / 3_600_000.0
+            (1.0 - (ageHours / 24.0)).coerceIn(0.15, 1.0)
+        } else 0.50
+        val diversityRatio = (distinctNewsSources.coerceAtLeast(1) / 3.0).coerceIn(0.0, 1.0)
+        val countRatio = (news.items.size / 8.0).coerceIn(0.0, 1.0)
+        val newsCoverageScore = if (newsItemsAvailable) {
+            clamp10(3.2 + diversityRatio * 2.6 + countRatio * 2.0 + freshnessRatio * 1.8)
+        } else Double.NaN
+        addL(
+            56, d7, d7Fa, "کیفیت پوشش منابع خبری", false,
+            newsCoverageScore,
+            if (newsItemsAvailable) "$distinctNewsSources src / ${news.items.size} خبر" else "Source=N/A",
+            "امتیاز تنوع منبع، تعداد و تازگی اخبار زنده (بدون مقدار ثابت)",
+            available = newsItemsAvailable,
+            unavailableReasonFa = "منبع خبری زنده در دسترس نیست"
+        )
 
         // ================= DOMAIN 8: Governance, Timing & Exhaustion (Lessons 57..64) =================
         val d8 = "governance"; val d8Fa = "حاکمیت، فرسودگی و تایید نهایی"
         addL(57, d8, d8Fa, "فیلتر فرسودگی و کشیدگی (Exhaustion)", false, exhaustionQuality, "Dist=${"%.2f".format(distEma20Atr)} ATR", "گیت جلوگیری از ورود دیرهنگام روی قله/دره فرسوده")
-        val hasEma200 = tech.ema200Valid && tech.ema200.isFinite()
-        val stackRaw = (if (price > tech.ema20) 0.30 else -0.30) +
-            (if (tech.ema20 > tech.ema50) 0.35 else -0.35) +
-            (if (hasEma200) (if (tech.ema50 > tech.ema200) 0.35 else -0.35) else 0.0)
-        val stackDenom = if (hasEma200) 1.0 else 0.65
-        val stackAlign = stackRaw / stackDenom
-        val stackMetric = if (hasEma200) "Stack=${"%+.2f".format(stackAlign)}" else "Stack=${"%+.2f".format(stackAlign)} (EMA200 N/A)"
-        addL(58, d8, d8Fa, "فیلتر هم‌راستایی روند کوتاه و بلند", true, 5.0 + stackAlign * 3.6, stackMetric, "توافق پیوسته روند کوتاه‌مدت با ساختار کلان")
-        addL(59, d8, d8Fa, "نسبت ساختار به نوسان (Signal/Noise)", true, 5.0 + tanh((price - tech.ema50) / (atr * 2.5)) * 3.6, "S/N", "قدرت سیگنال خالص در برابر نویز ATR")
+        val hasEma20And50 = price.isFinite() && price > 0.0 && tech.ema20.isFinite() && tech.ema50.isFinite()
+        val hasEma200 = hasEma20And50 && tech.ema200Valid && tech.ema200.isFinite()
+        val stackAlign = if (hasEma20And50) {
+            val stackRaw = (if (price > tech.ema20) 0.30 else -0.30) +
+                (if (tech.ema20 > tech.ema50) 0.35 else -0.35) +
+                (if (hasEma200) (if (tech.ema50 > tech.ema200) 0.35 else -0.35) else 0.0)
+            val stackDenom = if (hasEma200) 1.0 else 0.65
+            stackRaw / stackDenom
+        } else Double.NaN
+        val stackMetric = when {
+            !hasEma20And50 -> "Stack=N/A"
+            hasEma200 -> "Stack=${"%+.2f".format(stackAlign)}"
+            else -> "Stack=${"%+.2f".format(stackAlign)} (EMA200 N/A)"
+        }
+        addL(
+            58, d8, d8Fa, "فیلتر هم‌راستایی روند کوتاه و بلند", true,
+            if (stackAlign.isFinite()) 5.0 + stackAlign * 3.6 else Double.NaN,
+            stackMetric,
+            "توافق پیوسته روند کوتاه‌مدت با ساختار کلان",
+            available = hasEma20And50,
+            unavailableReasonFa = "مقادیر معتبر EMA20/EMA50 برای ارزیابی هم‌راستایی در دسترس نیست"
+        )
+        val hasSnInputs = price.isFinite() && tech.ema50.isFinite() && atr.isFinite() && atr > 0.0
+        addL(
+            59, d8, d8Fa, "نسبت ساختار به نوسان (Signal/Noise)", true,
+            if (hasSnInputs) 5.0 + tanh((price - tech.ema50) / (atr * 2.5)) * 3.6 else Double.NaN,
+            if (hasSnInputs) "S/N=${"%+.2f".format((price - tech.ema50) / (atr * 2.5))}" else "S/N=N/A",
+            "قدرت سیگنال خالص در برابر نویز ATR",
+            available = hasSnInputs,
+            unavailableReasonFa = "مقدار معتبر EMA50 یا ATR برای محاسبه S/N در دسترس نیست"
+        )
         // Lesson 60: Strictly gated on complete, non-duplicate UTC 00:00 daily candle — ZERO intraday fallback!
         val l60Available = prevDaySummary.available && prevDaySummary.score0To10.isFinite()
         val l60Score = if (l60Available) prevDaySummary.score0To10 else Double.NaN
@@ -370,8 +465,26 @@ object Genesis64Engine {
         val hasPreDomains = preDomainAvgs.isNotEmpty()
         val preDomains1To6 = if (hasPreDomains) preDomainAvgs.average() else Double.NaN
         addL(62, d8, d8Fa, "اجماع واقعی ۶ دامنه تحلیلی", true, preDomains1To6, if (hasPreDomains) "Cross=${"%.1f".format(preDomains1To6)} (${preDomainAvgs.size}/6)" else "Cross=N/A", "میانگین متعادل دامنه‌های فعال از میان ۶ دامنه تخصصی قبل از حاکمیت", available = hasPreDomains, unavailableReasonFa = "هیچ دامنه جهت‌دار فعالی برای اجماع موجود نیست")
-        addL(63, d8, d8Fa, "تخمین هزینه اجرا و اسلیپیج", false, clamp10(8.4 - max(0.0, tech.atrPct - 4.0) * 0.6), "EstCost=0.16%", "گیت صرفه اقتصادی سیگنال نسبت به کارمزد و نوسان")
-        addL(64, d8, d8Fa, "ممیزی نهایی هماهنگی جنسیس", false, clamp10((contract.integrityScore * 5.0) + (exhaustionQuality * 0.5)), "Audit Gate", "گیت نهایی کنترل کیفیت و سلامت سیگنال قبل از انتشار")
+        val costAvailable = contract.source.isNotBlank() && tech.atrPct.isFinite()
+        val roundTripCostPct = if (costAvailable) ExecutionCostPolicy.roundTripCostPctFor(contract.source) else Double.NaN
+        val costValid = costAvailable && roundTripCostPct.isFinite() && roundTripCostPct >= 0.0
+        addL(
+            63, d8, d8Fa, "تخمین هزینه اجرا و اسلیپیج", false,
+            if (costValid) clamp10(9.0 - roundTripCostPct * 2.5 - max(0.0, tech.atrPct - 4.0) * 0.55) else Double.NaN,
+            if (costValid) "Cost=${"%.2f".format(roundTripCostPct)}%" else "EXECUTION_COST_UNAVAILABLE",
+            "گیت صرفه اقتصادی بر پایه سیاست متمرکز کارمزد و اسلیپیج (${contract.source.ifBlank { "نامشخص" }})",
+            available = costValid,
+            unavailableReasonFa = "منبع صرافی یا نوسان ATR برای برآورد هزینه اجرا موجود نیست (EXECUTION_COST_UNAVAILABLE)"
+        )
+        val auditGateValid = contract.integrityScore.isFinite() && exhaustionQuality.isFinite()
+        addL(
+            64, d8, d8Fa, "ممیزی نهایی هماهنگی جنسیس", false,
+            if (auditGateValid) clamp10((contract.integrityScore * 5.0) + (exhaustionQuality * 0.5)) else Double.NaN,
+            if (auditGateValid) "Audit=${"%.1f".format(clamp10((contract.integrityScore * 5.0) + (exhaustionQuality * 0.5)))}" else "Audit=N/A",
+            "گیت نهایی کنترل کیفیت و سلامت سیگنال قبل از انتشار",
+            available = auditGateValid,
+            unavailableReasonFa = "شاخص یکپارچگی یا فرسودگی برای ممیزی نهایی معتبر نیست"
+        )
 
         // Aggregate Domain Summaries strictly excluding unavailable lessons
         val domainOrder = listOf(

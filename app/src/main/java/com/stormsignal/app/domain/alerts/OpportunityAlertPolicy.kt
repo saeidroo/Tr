@@ -214,6 +214,37 @@ object OpportunityAlertPolicy {
         )
     }
 
+    /**
+     * Records ONLY alerts that were actually posted to the OS notification manager.
+     * Prevents undelivered alerts (e.g., revoked permission or SecurityException) from
+     * consuming the user's daily quota or cooldown window.
+     */
+    fun recordDelivered(
+        previousHistory: AlertHistoryState,
+        deliveredKeys: Set<String>,
+        nowMs: Long,
+        cooldownMs: Long = DEDUP_COOLDOWN_MS
+    ): AlertHistoryState {
+        val currentDay = utcDayKey(nowMs)
+        val normalized = if (previousHistory.dayKeyUtc == currentDay) {
+            previousHistory
+        } else {
+            previousHistory.copy(sentTodayCount = 0, dayKeyUtc = currentDay)
+        }
+        val pruned = normalized.lastSentMsByKey
+            .filterValues { nowMs - it < cooldownMs * 6L }
+            .toMutableMap()
+        val uniqueDelivered = deliveredKeys.filter { it.isNotBlank() }.toSet()
+        for (key in uniqueDelivered) {
+            pruned[key] = nowMs
+        }
+        return normalized.copy(
+            lastSentMsByKey = pruned,
+            sentTodayCount = normalized.sentTodayCount + uniqueDelivered.size,
+            dayKeyUtc = currentDay
+        )
+    }
+
     fun directionLabelFa(dir: SignalDirection): String = when (dir) {
         SignalDirection.LONG -> "صعودی"
         SignalDirection.SHORT -> "نزولی"

@@ -1226,11 +1226,24 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 val (promoted, promoReasonFa) = HistoricalBrainEngine.compareChallengerVsChampion(currentChampion, trained)
                 val nowMs = System.currentTimeMillis()
                 val key = histModelKeyFor(normTf)
+                val promotedModel = if (promoted) {
+                    trained.copy(
+                        isChampion = true,
+                        timeframe = normTf,
+                        metrics = trained.metrics.copy(championPromoted = true)
+                    )
+                } else {
+                    trained.copy(
+                        isChampion = false,
+                        timeframe = normTf,
+                        metrics = trained.metrics.copy(championPromoted = false)
+                    )
+                }
                 withContext(Dispatchers.IO) {
                     if (promoted) {
-                        persistPromotedHistorical(normTf, trained, nowMs)
+                        persistPromotedHistorical(normTf, promotedModel, nowMs)
                     } else {
-                        val json = ModelJsonSerializer.encodeHistorical(trained.copy(isChampion = false, timeframe = normTf))
+                        val json = ModelJsonSerializer.encodeHistorical(promotedModel)
                         dao.upsertModelBackup(
                             ModelBackupEntity(
                                 backupKey = "${key}_challenger_$nowMs",
@@ -1249,9 +1262,9 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                 if (promoted) {
                     _uiState.update { st ->
                         st.copy(
-                            historicalModelsByTf = st.historicalModelsByTf + (normTf to trained),
+                            historicalModelsByTf = st.historicalModelsByTf + (normTf to promotedModel),
                             canRollbackHistoricalByTf = st.canRollbackHistoricalByTf + (normTf to true),
-                            historicalModel = if (st.selectedHistoricalTrainTimeframe == normTf) trained else st.historicalModel,
+                            historicalModel = if (st.selectedHistoricalTrainTimeframe == normTf) promotedModel else st.historicalModel,
                             canRollbackHistorical = if (st.selectedHistoricalTrainTimeframe == normTf) true else st.canRollbackHistorical,
                             statusBannerFa = "[$normTf] $promoReasonFa"
                         )
@@ -1445,7 +1458,31 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     return@launch
                 }
                 val targetTf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
-                val map = mapOf(fileName.substringBeforeLast(".").uppercase() to candles)
+                val expectedStepSec = com.stormsignal.app.domain.engine.StormRegistries.specFor(targetTf).seconds
+                val sortedCandles = candles.sortedBy { it.timeSec }
+                val hasDuplicateTimestamps = sortedCandles.zipWithNext().any { (a, b) -> b.timeSec <= a.timeSec }
+                if (hasDuplicateTimestamps) {
+                    _uiState.update {
+                        it.copy(
+                            statusBannerFa = "فایل ورودی شامل تایم‌استمپ تکراری یا نامرتب است؛ مدل قهرمان فعلی بدون تغییر حفظ شد."
+                        )
+                    }
+                    return@launch
+                }
+                val diffs = sortedCandles.zipWithNext { a, b -> b.timeSec - a.timeSec }.sorted()
+                val medianStepSec = diffs.getOrNull(diffs.size / 2) ?: 0L
+                val cadenceRatio = if (expectedStepSec > 0L) medianStepSec.toDouble() / expectedStepSec.toDouble() else 0.0
+                if (cadenceRatio !in 0.85..1.15) {
+                    _uiState.update {
+                        it.copy(
+                            statusBannerFa = "فاصله زمانی کندل‌های فایل (${medianStepSec}s) با تایم‌فریم انتخاب‌شده ($targetTf / ${expectedStepSec}s) هم‌خوانی ندارد؛ مدل قهرمان حفظ شد."
+                        )
+                    }
+                    return@launch
+                }
+
+                val currentHistChampion = _uiState.value.historicalModelFor(targetTf)
+                val map = mapOf(fileName.substringBeforeLast(".").uppercase() to sortedCandles)
                 val (hist, radar) = withContext(Dispatchers.Default) {
                     val h = HistoricalBrainEngine.trainWalkForward(
                         symbolSeriesMap = map,
@@ -1456,20 +1493,62 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                     val r = RadarLearningEngine.trainWalkForward(map, null)
                     h to r
                 }
+
+                val (histPromoted, histReasonFa) = HistoricalBrainEngine.compareChallengerVsChampion(currentHistChampion, hist)
+                val radarPromoted = radar.metrics.championPromoted
+                val histToSave = hist.copy(
+                    isChampion = histPromoted,
+                    timeframe = targetTf,
+                    metrics = hist.metrics.copy(championPromoted = histPromoted)
+                )
+                val radarToSave = radar.copy(isChampion = radarPromoted)
                 val nowMs = System.currentTimeMillis()
+                val histKey = histModelKeyFor(targetTf)
                 withContext(Dispatchers.IO) {
-                    persistPromotedHistorical(targetTf, hist, nowMs)
-                    persistPromotedRadar(radar, nowMs + 1L)
+                    if (histPromoted) {
+                        persistPromotedHistorical(targetTf, histToSave, nowMs)
+                    } else {
+                        val json = ModelJsonSerializer.encodeHistorical(histToSave)
+                        dao.upsertModelBackup(
+                            ModelBackupEntity(
+                                backupKey = "${histKey}_import_challenger_$nowMs",
+                                modelKey = histKey,
+                                jsonPayload = json,
+                                checksumSha256 = ModelJsonSerializer.sha256Hex(json),
+                                schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+                                createdAtMs = nowMs,
+                                isChampion = false
+                            )
+                        )
+                    }
+                    if (radarPromoted) {
+                        persistPromotedRadar(radarToSave, nowMs + 1L)
+                    } else {
+                        val json = ModelJsonSerializer.encodeRadar(radarToSave)
+                        dao.upsertModelBackup(
+                            ModelBackupEntity(
+                                backupKey = "${KEY_RADAR_MODEL}_import_challenger_${nowMs + 1L}",
+                                modelKey = KEY_RADAR_MODEL,
+                                jsonPayload = json,
+                                checksumSha256 = ModelJsonSerializer.sha256Hex(json),
+                                schemaVersion = ModelJsonSerializer.SCHEMA_VERSION,
+                                createdAtMs = nowMs + 1L,
+                                isChampion = false
+                            )
+                        )
+                    }
                 }
                 _uiState.update { st ->
+                    val histStatus = if (histPromoted) "تاریخی: ارتقا یافت" else "تاریخی: رقیب ذخیره شد (قهرمان حفظ شد)"
+                    val radarStatus = if (radarPromoted) "رادار: ارتقا یافت" else "رادار: رقیب ذخیره شد (قهرمان حفظ شد)"
                     st.copy(
-                        historicalModelsByTf = st.historicalModelsByTf + (targetTf to hist),
-                        canRollbackHistoricalByTf = st.canRollbackHistoricalByTf + (targetTf to true),
-                        historicalModel = hist,
-                        radarModel = radar,
-                        canRollbackHistorical = true,
-                        canRollbackRadar = true,
-                        statusBannerFa = "مدل تاریخی تایم‌فریم $targetTf و مدل رادار روی ${candles.size} کندل از $fileName ارزیابی شدند (${hist.metrics.validationStatus})."
+                        historicalModelsByTf = if (histPromoted) st.historicalModelsByTf + (targetTf to histToSave) else st.historicalModelsByTf,
+                        canRollbackHistoricalByTf = if (histPromoted) st.canRollbackHistoricalByTf + (targetTf to true) else st.canRollbackHistoricalByTf,
+                        historicalModel = if (histPromoted && st.selectedHistoricalTrainTimeframe == targetTf) histToSave else st.historicalModel,
+                        radarModel = if (radarPromoted) radarToSave else st.radarModel,
+                        canRollbackHistorical = if (histPromoted && st.selectedHistoricalTrainTimeframe == targetTf) true else st.canRollbackHistorical,
+                        canRollbackRadar = if (radarPromoted) true else st.canRollbackRadar,
+                        statusBannerFa = "ایمپورت $fileName ($targetTf) — $histStatus | $radarStatus. ($histReasonFa)"
                     )
                 }
             } catch (e: CancellationException) {

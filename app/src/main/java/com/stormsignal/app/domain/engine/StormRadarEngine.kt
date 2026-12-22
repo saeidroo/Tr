@@ -714,7 +714,15 @@ class StormRadarEngine(
         val targets: List<MarketTicker> = if (scanAllEligible) {
             if (stormDao != null) {
                 runCatchingCancellable {
-                    stormDao.clearRadarQueue()
+                    val existingQueue = stormDao.getRadarQueueItems()
+                    val unfinishedSameTf = existingQueue.filter {
+                        it.interval == normInterval && (it.status == "PENDING" || it.status == "RETRY")
+                    }
+                    if (unfinishedSameTf.isEmpty()) {
+                        stormDao.clearRadarQueue()
+                    } else {
+                        unfinishedSameTf.forEach { priorRetryCounts[it.symbol] = it.retryCount }
+                    }
                     val seedRows = allEligible.map { t ->
                         com.stormsignal.app.data.local.RadarQueueItemEntity(
                             symbol = t.symbol,
@@ -733,7 +741,13 @@ class StormRadarEngine(
                     if (seedRows.isNotEmpty()) stormDao.insertRadarQueueItemsIfAbsent(seedRows)
                 }
             }
-            if (maxDeepAnalyze != null && maxDeepAnalyze > 0) allEligible.take(maxDeepAnalyze) else allEligible
+            val orderedEligible = if (priorRetryCounts.isNotEmpty()) {
+                val (resumed, rest) = allEligible.partition { it.symbol in priorRetryCounts }
+                resumed + rest
+            } else {
+                allEligible
+            }
+            if (maxDeepAnalyze != null && maxDeepAnalyze > 0) orderedEligible.take(maxDeepAnalyze) else orderedEligible
         } else if (stormDao != null) {
             runCatchingCancellable {
                 var queueBatch = stormDao.getRetryableOrPendingRadarQueue(maxRetries = maxRetries, limit = rateBudget)

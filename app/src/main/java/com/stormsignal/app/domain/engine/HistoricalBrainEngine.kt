@@ -672,24 +672,29 @@ object HistoricalBrainEngine {
 
             val lw = fitBalancedLogistic(trStd, { if (it.longHit) 1.0 else 0.0 }, baseline.longWeights)
             val sw = fitBalancedLogistic(trStd, { if (it.shortHit) 1.0 else 0.0 }, baseline.shortWeights)
-            val cal = fitPlattCalibration(vStd, lw, sw)
+            val (cal, _) = fitPlattCalibrationChecked(vStd, lw, sw)
 
             val probs = mutableListOf<Double>()
             val labels = mutableListOf<Double>()
-            var lP = 0; var lC = 0; var sP = 0; var sC = 0
+            var lP = 0; var lTp = 0; var sP = 0; var sTp = 0
+            var actualLongPos = 0; var actualShortPos = 0
             for (s in tStd) {
+                if (s.longHit) actualLongPos++
+                if (s.shortHit) actualShortPos++
                 val pL = applyCalibration(predictLogistic(lw, s.features), cal)
                 val pS = applyCalibration(predictLogistic(sw, s.features), cal)
                 probs.add(pL); labels.add(if (s.longHit) 1.0 else 0.0)
                 probs.add(pS); labels.add(if (s.shortHit) 1.0 else 0.0)
                 val edge = pL - pS
                 if (edge >= 0.08 && pL >= 0.53) {
-                    lP++; if (s.longHit || (!s.longStopped && s.forwardRetPct > 0.0)) lC++
+                    lP++; if (s.longHit) lTp++
                 } else if (edge <= -0.08 && pS >= 0.53) {
-                    sP++; if (s.shortHit || (!s.shortStopped && s.forwardRetPct < 0.0)) sC++
+                    sP++; if (s.shortHit) sTp++
                 }
             }
-            val balAcc = if (lP > 0 && sP > 0) ((lC.toDouble() / lP) + (sC.toDouble() / sP)) * 0.5 else Double.NaN
+            val balAcc = if (actualLongPos > 0 && actualShortPos > 0) {
+                ((lTp.toDouble() / actualLongPos) + (sTp.toDouble() / actualShortPos)) * 0.5
+            } else Double.NaN
             val bh = tSet.map { it.forwardRetPct }.average()
             windowResults.add(
                 WalkForwardWindowSummary(
@@ -916,15 +921,18 @@ object HistoricalBrainEngine {
         )
 
         onProgress?.invoke(0.78f, "کالیبراسیون احتمال روی ${valSet.size} نمونه Validation (بدون لوک‌اهد)...")
-        val calibrationCfg = fitPlattCalibration(valStd, trainedLong, trainedShort)
+        val (calibrationCfg, calibrationImproved) = fitPlattCalibrationChecked(valStd, trainedLong, trainedShort)
 
         val roundTripCost = ExecutionCostPolicy.roundTripCostPctFor(dataSourceLabel)
 
         // Compute Validation-only metrics for Champion vs Challenger selection (NEVER peeking at Test!)
-        var vLP = 0; var vLC = 0; var vLGw = 0.0; var vLGl = 0.0
-        var vSP = 0; var vSC = 0; var vSGw = 0.0; var vSGl = 0.0
+        var vLP = 0; var vLC = 0; var vLTp = 0; var vLGw = 0.0; var vLGl = 0.0
+        var vSP = 0; var vSC = 0; var vSTp = 0; var vSGw = 0.0; var vSGl = 0.0
+        var vActualLongPos = 0; var vActualShortPos = 0
         val valProbs = mutableListOf<Double>(); val valLabels = mutableListOf<Double>(); val valRets = mutableListOf<Double>()
         for (s in valStd) {
+            if (s.longHit) vActualLongPos++
+            if (s.shortHit) vActualShortPos++
             val pL = applyCalibration(predictLogistic(trainedLong, s.features), calibrationCfg)
             val pS = applyCalibration(predictLogistic(trainedShort, s.features), calibrationCfg)
             valProbs.add(pL); valLabels.add(if (s.longHit) 1.0 else 0.0)
@@ -932,12 +940,14 @@ object HistoricalBrainEngine {
             val edge = pL - pS
             if (edge >= 0.08 && pL >= 0.53) {
                 vLP++
+                if (s.longHit) vLTp++
                 if (s.longHit || (!s.longStopped && s.forwardRetPct > 0.0)) vLC++
                 val net = s.longBarrierRetPct - roundTripCost
                 valRets.add(net)
                 if (net > 0.0) vLGw += net else vLGl += abs(net)
             } else if (edge <= -0.08 && pS >= 0.53) {
                 vSP++
+                if (s.shortHit) vSTp++
                 if (s.shortHit || (!s.shortStopped && s.forwardRetPct < 0.0)) vSC++
                 val net = s.shortBarrierRetPct - roundTripCost
                 valRets.add(net)
@@ -945,9 +955,9 @@ object HistoricalBrainEngine {
             }
         }
         val valBrier = computeBrierScore(valProbs, valLabels)
-        val valLPrec = if (vLP > 0) vLC.toDouble() / vLP else Double.NaN
-        val valSPrec = if (vSP > 0) vSC.toDouble() / vSP else Double.NaN
-        val valBalAcc = if (valLPrec.isFinite() && valSPrec.isFinite()) (valLPrec + valSPrec) * 0.5 else Double.NaN
+        val valLRec = if (vActualLongPos > 0) vLTp.toDouble() / vActualLongPos else Double.NaN
+        val valSRec = if (vActualShortPos > 0) vSTp.toDouble() / vActualShortPos else Double.NaN
+        val valBalAcc = if (valLRec.isFinite() && valSRec.isFinite()) (valLRec + valSRec) * 0.5 else Double.NaN
         val valLPf = when { vLP == 0 -> Double.NaN; vLGl > 1e-6 -> (vLGw / vLGl).coerceAtMost(9.0); vLGw > 0.0 -> 9.0; else -> 0.0 }
         val valSPf = when { vSP == 0 -> Double.NaN; vSGl > 1e-6 -> (vSGw / vSGl).coerceAtMost(9.0); vSGw > 0.0 -> 9.0; else -> 0.0 }
         val valExp = if (valRets.isNotEmpty()) valRets.average() else Double.NaN
@@ -967,8 +977,8 @@ object HistoricalBrainEngine {
         }
 
         // Evaluate strictly on unseen future testSet with first-hit SL/TP accounting + 0.25% default round-trip cost
-        var lPreds = 0; var lCorrect = 0; var lGrossWin = 0.0; var lGrossLoss = 0.0
-        var sPreds = 0; var sCorrect = 0; var sGrossWin = 0.0; var sGrossLoss = 0.0
+        var lPreds = 0; var lCorrect = 0; var lTp = 0; var lGrossWin = 0.0; var lGrossLoss = 0.0
+        var sPreds = 0; var sCorrect = 0; var sTp = 0; var sGrossWin = 0.0; var sGrossLoss = 0.0
         var actualLongPos = 0; var actualShortPos = 0
         val allProbs = mutableListOf<Double>()
         val allLabels = mutableListOf<Double>()
@@ -992,6 +1002,7 @@ object HistoricalBrainEngine {
             val edge = pL - pS
             if (edge >= 0.08 && pL >= 0.53) {
                 lPreds++
+                if (s.longHit) lTp++
                 val won = s.longHit || (!s.longStopped && s.forwardRetPct > 0.0)
                 if (won) lCorrect++
                 val net = s.longBarrierRetPct - roundTripCost
@@ -1002,6 +1013,7 @@ object HistoricalBrainEngine {
                 if (net > 0.0) lGrossWin += net else lGrossLoss += abs(net)
             } else if (edge <= -0.08 && pS >= 0.53) {
                 sPreds++
+                if (s.shortHit) sTp++
                 val won = s.shortHit || (!s.shortStopped && s.forwardRetPct < 0.0)
                 if (won) sCorrect++
                 val net = s.shortBarrierRetPct - roundTripCost
@@ -1015,8 +1027,8 @@ object HistoricalBrainEngine {
 
         val lPrec = if (lPreds > 0) lCorrect.toDouble() / lPreds else Double.NaN
         val sPrec = if (sPreds > 0) sCorrect.toDouble() / sPreds else Double.NaN
-        val lRec = if (actualLongPos > 0) lCorrect.toDouble() / actualLongPos else Double.NaN
-        val sRec = if (actualShortPos > 0) sCorrect.toDouble() / actualShortPos else Double.NaN
+        val lRec = if (actualLongPos > 0) lTp.toDouble() / actualLongPos else Double.NaN
+        val sRec = if (actualShortPos > 0) sTp.toDouble() / actualShortPos else Double.NaN
         val lPf = when {
             lPreds == 0 -> Double.NaN
             lGrossLoss > 1e-6 -> (lGrossWin / lGrossLoss).coerceAtMost(9.0)
@@ -1029,7 +1041,8 @@ object HistoricalBrainEngine {
             sGrossWin > 0.0 -> 9.0
             else -> 0.0
         }
-        val balAcc = if (lPrec.isFinite() && sPrec.isFinite()) (lPrec + sPrec) * 0.5 else Double.NaN
+        // True Balanced Accuracy averages Recall (sensitivity) across Long and Short classes, NOT Precision.
+        val balAcc = if (lRec.isFinite() && sRec.isFinite()) (lRec + sRec) * 0.5 else Double.NaN
         val brier = computeBrierScore(allProbs, allLabels)
         val logLoss = computeLogLoss(allProbs, allLabels)
         val ece = computeEce(allProbs, allLabels)
@@ -1076,8 +1089,8 @@ object HistoricalBrainEngine {
                 trainSamples = trainSet.size,
                 validationSamples = valSet.size,
                 testSamples = testSet.size,
-                isCalibrated = valSet.size >= 25 && fullyValidated,
-                championPromoted = fullyValidated,
+                isCalibrated = valSet.size >= 25 && fullyValidated && calibrationImproved,
+                championPromoted = false,
                 evaluationSummaryFa = evalSummary,
                 validationStatus = valStatus,
                 datasetProvenance = dataSourceLabel,
@@ -1097,28 +1110,33 @@ object HistoricalBrainEngine {
             featureMeans = meansList,
             featureStds = stdsList,
             calibration = calibrationCfg,
-            isChampion = fullyValidated,
+            isChampion = false,
             timeframe = normTf
         )
     }
 
-    private fun fitPlattCalibration(
+    private fun fitPlattCalibrationChecked(
         valSet: List<TrainingSample>,
         longW: LogisticWeights,
         shortW: LogisticWeights
-    ): CalibrationConfig {
-        if (valSet.size < 25) return CalibrationConfig()
+    ): Pair<CalibrationConfig, Boolean> {
+        if (valSet.size < 25) return CalibrationConfig() to false
+        val rawProbs = ArrayList<Double>(valSet.size * 2)
         val logits = ArrayList<Double>(valSet.size * 2)
         val labels = ArrayList<Double>(valSet.size * 2)
         for (s in valSet) {
             val pL = predictLogistic(longW, s.features).coerceIn(1e-4, 1.0 - 1e-4)
+            rawProbs.add(pL)
             logits.add(ln(pL / (1.0 - pL)))
             labels.add(if (s.longHit) 1.0 else 0.0)
 
             val pS = predictLogistic(shortW, s.features).coerceIn(1e-4, 1.0 - 1e-4)
+            rawProbs.add(pS)
             logits.add(ln(pS / (1.0 - pS)))
             labels.add(if (s.shortHit) 1.0 else 0.0)
         }
+        val uncalBrier = computeBrierScore(rawProbs, labels)
+        val uncalEce = computeEce(rawProbs, labels)
         var scale = 1.0
         var bias = 0.0
         val lr = 0.04
@@ -1136,13 +1154,29 @@ object HistoricalBrainEngine {
             bias = IndicatorMath.clamp(bias - lr * (gBias / n + 0.02 * bias), -0.60, 0.60)
         }
         val calProbs = logits.map { IndicatorMath.sigmoid(scale * it + bias) }
-        return CalibrationConfig(
-            plattScale = scale,
-            plattBias = bias,
-            validationBrier = computeBrierScore(calProbs, labels),
-            validationEce = computeEce(calProbs, labels),
-            calibrationSamples = valSet.size
-        )
+        val calBrier = computeBrierScore(calProbs, labels)
+        val calEce = computeEce(calProbs, labels)
+        val improved = calBrier.isFinite() && calEce.isFinite() &&
+            uncalBrier.isFinite() && uncalEce.isFinite() &&
+            calBrier <= uncalBrier + 1e-9 &&
+            (calBrier < uncalBrier - 1e-6 || calEce < uncalEce - 1e-6)
+        return if (improved) {
+            CalibrationConfig(
+                plattScale = scale,
+                plattBias = bias,
+                validationBrier = calBrier,
+                validationEce = calEce,
+                calibrationSamples = valSet.size
+            ) to true
+        } else {
+            CalibrationConfig(
+                plattScale = 1.0,
+                plattBias = 0.0,
+                validationBrier = uncalBrier,
+                validationEce = uncalEce,
+                calibrationSamples = valSet.size
+            ) to false
+        }
     }
 
     /**

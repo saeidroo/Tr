@@ -38,7 +38,7 @@ class OpportunityAlertWorker(
         val nowMs = System.currentTimeMillis()
         val evaluatedInputs = mutableListOf<OpportunityAlertPolicy.OpportunityAlertInput>()
 
-        runCatching {
+        MarketDataRepository.runCatchingCancellable {
             val db = StormDatabase.getInstance(applicationContext)
             val dao = db.stormDao()
             val trackedSymbols = dao.getOpenRadarEpisodes().map { it.symbol }
@@ -60,19 +60,27 @@ class OpportunityAlertWorker(
 
             val repo = MarketDataRepository()
             val histModel = HistoricalBrainEngine.defaultModelState("4h")
-            val emptyNews = NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "CACHE", nowMs)
+            val unavailableNews = NewsSnapshot(
+                items = emptyList(),
+                fearGreedIndex = 0,
+                fearGreedLabelFa = "ناموجود",
+                sentimentScore = 0.0,
+                highImpactEventRisk = false,
+                source = "NONE",
+                fetchedAtMs = nowMs
+            )
 
             for (symbol in targetSymbols) {
-                runCatching {
+                MarketDataRepository.runCatchingCancellable {
                     val batch = repo.fetchCandles(symbol, "4h", limit = 160)
-                    if (batch.closedBars.size < 60) return@runCatching
+                    if (batch.closedBars.size < 60) return@runCatchingCancellable
                     val tech = TechnicalBrainEngine.analyze(batch.closedBars)
                     val genesis = Genesis64Engine.evaluate(
                         closedBars = batch.closedBars,
                         tech = tech,
                         contract = batch.contract,
                         mtfAlignments = emptyList(),
-                        news = emptyNews
+                        news = unavailableNews
                     )
                     val hist = HistoricalBrainEngine.evaluate(batch.closedBars, histModel, null, "4h")
                     val (consensus, _) = TriBrainConsensusEngine.buildConsensusAndPlan(
@@ -80,7 +88,7 @@ class OpportunityAlertWorker(
                         genesis = genesis,
                         historical = hist,
                         mtfAlignments = emptyList(),
-                        news = emptyNews
+                        news = unavailableNews
                     )
                     val cachedStage = prefs.cachedLifecycles[batch.canonicalSymbol]
                         ?.let { raw -> runCatching { OpportunityLifecycle.valueOf(raw) }.getOrNull() }
@@ -113,11 +121,17 @@ class OpportunityAlertWorker(
             alertsEnabled = prefs.alertsEnabled,
             nowMs = nowMs
         )
-        prefsRepo.recordBackgroundCheck(nowMs, outcome.updatedHistory)
-
-        if (outcome.shouldNotify) {
+        val deliveredKeys = if (outcome.shouldNotify) {
             OpportunityAlertNotifier.postAlerts(applicationContext, outcome.alertable)
+        } else {
+            emptySet()
         }
+        val persistedHistory = OpportunityAlertPolicy.recordDelivered(
+            previousHistory = prefs.alertHistory,
+            deliveredKeys = deliveredKeys,
+            nowMs = nowMs
+        )
+        prefsRepo.recordBackgroundCheck(nowMs, persistedHistory)
         Result.success()
     }
 }

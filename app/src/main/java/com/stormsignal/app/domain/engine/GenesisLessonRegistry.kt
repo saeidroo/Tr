@@ -97,12 +97,12 @@ object GenesisLessonRegistry {
         // Domain 6: cross_market (41..48)
         spec(41, "cross_market", "قدرت نسبی در برابر بیت‌کوین (RS)", GenesisEvidenceRole.DIRECTIONAL, listOf("ret20", "btcRet20"), "5 + tanh((ret20 - btcRet20) * 14) * 4.2", "برتری نماد نسبت به BTC در ۲۰ کندل"),
         spec(42, "cross_market", "تایید روند مرجع بیت‌کوین", GenesisEvidenceRole.DIRECTIONAL, listOf("btcRet20"), "5 + tanh(btcRet20 * 12) * 3.8", "هم‌سویی لیدر بازار کریپتو"),
-        spec(43, "cross_market", "همبستگی ساختار میان‌مدت", GenesisEvidenceRole.DIRECTIONAL, listOf("ret20", "btcRet20"), "5 + tanh((ret20 + btcRet20) * 8) * 3.5", "همگامی مومنتوم نماد و بازار"),
-        spec(44, "cross_market", "توازن رای ۱۶ موتور تکنیکال", GenesisEvidenceRole.DIRECTIONAL, listOf("bullCount", "bearCount"), "5 + ((bull - bear) / 16) * 4.6", "نسبت خالص موتورهای تکنیکال"),
+        spec(43, "cross_market", "همبستگی پیرسون هم‌زمان با BTC", GenesisEvidenceRole.DIRECTIONAL, listOf("closedBars", "btcBars"), "5 + pearson(alignedReturns20) * 3.8", "همبستگی پیرسون بازده‌های هم‌زمان‌شده با بیت‌کوین", reqs = "حداقل ۱۰ کندل هم‌زمان با BTC"),
+        spec(44, "cross_market", "توازن رای موتورهای تکنیکال فعال", GenesisEvidenceRole.DIRECTIONAL, listOf("bullCount", "bearCount", "availableEngines"), "5 + ((bull - bear) / availableEngines) * 4.6", "نسبت خالص موتورهای فعال تکنیکال"),
         spec(45, "cross_market", "عدم تضاد سیگنال‌های پایه", GenesisEvidenceRole.QUALITY, listOf("contradictionPenalty"), "clamp(8.8 - penalty * 14)", "جریمه تضاد میان‌موتوری بدون رای جهت‌دار"),
         spec(46, "cross_market", "قدرت نسبی ۵ کندلی در برابر BTC", GenesisEvidenceRole.DIRECTIONAL, listOf("ret5", "btcRet5"), "5 + tanh((ret5 - btcRet5) * 20) * 3.8", "شتاب ۵ کندلی نسبت به BTC"),
         spec(47, "cross_market", "تعادل شکست سطوح با BTC", GenesisEvidenceRole.DIRECTIONAL, listOf("ret20", "btcRet20"), "5 + betaAlign * 3.2", "توافق بتای روند با BTC"),
-        spec(48, "cross_market", "ریسک اهرم و لیکوییدیشن بازار", GenesisEvidenceRole.RISK, listOf("ret1"), "clamp(8.0 - max(0, |ret1%| - 3.5) * 0.9)", "هشدار حرکات اهرمی افراطی"),
+        spec(48, "cross_market", "پروکسی شوک قیمتی تک‌کندلی", GenesisEvidenceRole.RISK, listOf("ret1"), "clamp(8.0 - max(0, |ret1%| - 3.5) * 0.9)", "پروکسی حرکت افراطی تک‌کندلی (بدون فید لیکوییدیشن صرافی)"),
 
         // Domain 7: sentiment_integrity (49..56)
         spec(49, "sentiment_integrity", "شاخص ترس و طمع (Fear & Greed)", GenesisEvidenceRole.CONTEXTUAL, listOf("news.fearGreedIndex"), "5 + dir(F&G) اگر در دسترس باشد", "سنجش جو جمعی بازار بدون رای جهت‌دار مستقیم"),
@@ -110,9 +110,9 @@ object GenesisLessonRegistry {
         spec(51, "sentiment_integrity", "سلامت و یکپارچگی OHLCV", GenesisEvidenceRole.QUALITY, listOf("contract.integrityScore"), "clamp(integrityScore * 9.2)", "گیت کیفیت داده‌های بازار"),
         spec(52, "sentiment_integrity", "گپ‌های زمانی و کندل‌های گمشده", GenesisEvidenceRole.QUALITY, listOf("contract.missingBars"), "clamp(9.0 - missingBars * 0.8)", "گیت پیوستگی سری زمانی"),
         spec(53, "sentiment_integrity", "جداسازی کندل بسته (Non-Repaint)", GenesisEvidenceRole.QUALITY, listOf("contract.closedBarsCount"), "8.6 اگر >= 100 else ...", "تضمین حذف کندل زنده باز"),
-        spec(54, "sentiment_integrity", "پایداری منبع صرافی (Failover)", GenesisEvidenceRole.QUALITY, listOf("contract.monotonicOk", "contract.source"), "8.5 اگر یکنواخت else 4.0", "گیت سلامت منبع ارائه‌دهنده"),
+        spec(54, "sentiment_integrity", "یکنواختی زمانی منبع داده", GenesisEvidenceRole.QUALITY, listOf("contract.monotonicOk", "contract.source"), "8.5 اگر یکنواخت else 4.0", "گیت یکنواختی سری دریافتی (بدون پایش Failover زنده)"),
         spec(55, "sentiment_integrity", "ریسک رویدادهای ماکرو و خبری", GenesisEvidenceRole.RISK, listOf("news.highImpactEventRisk"), "4.2 اگر پرریسک else 8.2", "گیت رویداد پرنوسان (FOMC/SEC/Hack)"),
-        spec(56, "sentiment_integrity", "کیفیت پوشش منابع خبری", GenesisEvidenceRole.CONTEXTUAL, listOf("news.source", "news.items"), "7.8 اگر اخبار زنده موجود else 5.5", "اعتبارسنجی پوشش خبری"),
+        spec(56, "sentiment_integrity", "کیفیت پوشش منابع خبری", GenesisEvidenceRole.CONTEXTUAL, listOf("news.source", "news.items", "news.fetchedAtMs"), "clamp(3.2 + diversity*2.6 + count*2.0 + freshness*1.8)", "امتیاز واقعی تنوع، تعداد و تازگی منابع خبری"),
 
         // Domain 8: governance (57..64)
         spec(57, "governance", "فیلتر فرسودگی و کشیدگی (Exhaustion)", GenesisEvidenceRole.RISK, listOf("close", "ema20", "atr14", "rsi14"), "clamp(8.8 - overext*1.8 - rsiExt*0.13)", "گیت جلوگیری از ورود دیرهنگام"),
@@ -121,7 +121,7 @@ object GenesisLessonRegistry {
         spec(60, "governance", "یادگیری کندل تکمیل‌شده روز قبل (Prev-Day)", GenesisEvidenceRole.DIRECTIONAL, listOf("dailyClosedBars"), "PreviousDayCandleAnalyzer(کندل کامل و غیرتکراری تراز با 00:00 UTC؛ بدون جایگزین درون‌روزی)", "تحلیل جامع کندل روزانه بسته‌شده قبل و تضاد با درون‌روزی", reqs = "حداقل ۳ کندل روزانه بسته، غیرتکراری و تراز با 00:00 UTC", deps = listOf(1, 2, 3, 4), conflict = "daily_vs_intraday"),
         spec(61, "governance", "تایید فشار حجمی در جهت روند", GenesisEvidenceRole.DIRECTIONAL, listOf("last.close", "last.open", "rvol"), "5 + candleDir * (0.8 + rvolStrength * 2.4)", "تایید حرکت کندل با حجم نسبی"),
         spec(62, "governance", "اجماع واقعی ۶ دامنه تحلیلی", GenesisEvidenceRole.DIRECTIONAL, listOf("domains[1..6]"), "avg(directionalAvg of available domains 1..6)", "اجماع مستقل دامنه‌های دارای داده از میان ۶ دامنه تخصصی قبل از حاکمیت", deps = listOf(9, 13, 22, 26, 33, 41)),
-        spec(63, "governance", "تخمین هزینه اجرا و اسلیپیج", GenesisEvidenceRole.RISK, listOf("atrPct"), "clamp(8.4 - max(0, atrPct - 4.0) * 0.6)", "گیت صرفه اقتصادی کارمزد و اسلیپیج"),
+        spec(63, "governance", "تخمین هزینه اجرا و اسلیپیج", GenesisEvidenceRole.RISK, listOf("contract.source", "ExecutionCostPolicy", "atrPct"), "clamp(9.0 - cost*2.5 - max(0, atrPct - 4.0) * 0.55)", "گیت صرفه اقتصادی بر پایه ExecutionCostPolicy"),
         spec(64, "governance", "ممیزی نهایی هماهنگی جنسیس", GenesisEvidenceRole.QUALITY, listOf("contract.integrityScore", "exhaustionQuality"), "clamp(integrity*5.0 + exhaustion*0.5)", "گیت نهایی کیفیت و انسجام جنسیس")
     )
 

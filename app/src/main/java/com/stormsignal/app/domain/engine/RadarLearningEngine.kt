@@ -622,7 +622,9 @@ object RadarLearningEngine {
 
         val promoted = rejectionReasons.isEmpty()
         val validationStatus = if (promoted) "VALIDATED_PURGED_OOS" else "INSUFFICIENT_VALIDATION"
-        val isCalibrated = valSet.size >= 30 && test.size >= 30 && brier.isFinite() && ece.isFinite()
+        // RadarLearningEngine selects thresholds on validation but fits no probability calibrator (Platt/isotonic).
+        // Therefore probabilities remain honestly marked uncalibrated until a calibrator beats baseline Brier/ECE.
+        val isCalibrated = false
         val provenance = "LIVE_WALK_FORWARD_${symCount}SYM_${distinctTimes.size}TS"
 
         onProgress?.invoke(1.0f, if (promoted) "آموزش رادار تأیید شد (PF ≥ 1.50)." else "آموزش رادار تکمیل شد ولی معیار ارتقای Champion رد نشد.")
@@ -904,7 +906,7 @@ object RadarLearningEngine {
                 ep.stopPrice <= 0.0 && advExtPct <= -stopPct -> "MISS" to "ATR_STOP_HIT"
                 ep.targetPrice <= 0.0 && favExtPct >= targetPct -> "HIT" to "ATR_TARGET_HIT"
                 ageHours >= expiryHours -> {
-                    if (dirRetPct > 0.35 || newMfe >= targetPct * 0.75) "HIT" to "TIME_EXPIRY_WIN"
+                    if (netRetPct > 0.0) "HIT" to "TIME_EXPIRY_WIN"
                     else "MISS" to "TIME_EXPIRY_LOSS"
                 }
                 else -> "OPEN" to ""
