@@ -14,6 +14,7 @@ import com.stormsignal.app.domain.model.SignalVerdict
 import com.stormsignal.app.domain.model.TechnicalDirection
 import com.stormsignal.app.domain.model.TimeframeAlignment
 import com.stormsignal.app.domain.model.ValidationGateStatus
+import java.security.MessageDigest
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -39,6 +40,36 @@ object SameEngineBacktestEngine {
     const val MODE_TECH_INTELLIGENCE_ONLY = "TECH_INTELLIGENCE_ONLY"
     private const val DEFAULT_FEE_SLIPPAGE_PCT = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
 
+    fun computeDatasetSha256(symbol: String, timeframe: String, bars: List<Candle>): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        md.update("${symbol.trim().uppercase()}|${timeframe.trim().lowercase()}|${bars.size}|".toByteArray(Charsets.UTF_8))
+        for (b in bars) {
+            md.update("${b.timeSec},${b.open},${b.high},${b.low},${b.close},${b.volume};".toByteArray(Charsets.UTF_8))
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    private fun validateDatasetBars(bars: List<Candle>): Pair<ValidationGateStatus?, String> {
+        if (bars.isEmpty()) {
+            return ValidationGateStatus.MISSING_DATASET to "دیتاست کندل واقعی برای اعتبارسنجی وجود ندارد (MISSING_DATASET)."
+        }
+        var prevTime = Long.MIN_VALUE
+        for ((idx, b) in bars.withIndex()) {
+            if (b.timeSec <= 0L ||
+                !b.open.isFinite() || !b.high.isFinite() || !b.low.isFinite() || !b.close.isFinite() || !b.volume.isFinite() ||
+                b.open <= 0.0 || b.high <= 0.0 || b.low <= 0.0 || b.close <= 0.0 || b.volume < 0.0 ||
+                b.high < b.low || b.high < max(b.open, b.close) || b.low > min(b.open, b.close)
+            ) {
+                return ValidationGateStatus.INVALID_DATASET to "کندل نامعتبر در اندیس $idx (OHLC/حجم/timestamp) شناسایی شد."
+            }
+            if (b.timeSec <= prevTime) {
+                return ValidationGateStatus.INVALID_DATASET to "ترتیب زمانی نامعتبر یا کندل تکراری در اندیس $idx (t=${b.timeSec} <= $prevTime)."
+            }
+            prevTime = b.timeSec
+        }
+        return null to ""
+    }
+
     fun run(
         symbol: String,
         timeframe: String,
@@ -54,7 +85,8 @@ object SameEngineBacktestEngine {
         btcClosedBars: List<Candle>? = null,
         dailyClosedBars: List<Candle>? = null,
         mtfClosedBars: Map<String, List<Candle>> = emptyMap(),
-        engineMode: String = MODE_LIVE_TRI_BRAIN
+        engineMode: String = MODE_LIVE_TRI_BRAIN,
+        datasetVersion: String = "LIVE_CLOSED_V1"
     ): FullBacktestReport {
         val normMode = if (engineMode == MODE_TECH_INTELLIGENCE_ONLY) MODE_TECH_INTELLIGENCE_ONLY else MODE_LIVE_TRI_BRAIN
         val scopeFa = if (normMode == MODE_LIVE_TRI_BRAIN) {
@@ -78,6 +110,23 @@ object SameEngineBacktestEngine {
         }
         val missingContextFa = missingNotes.joinToString(" · ")
 
+        val (invalidStatus, invalidReason) = validateDatasetBars(closedBars)
+        if (invalidStatus != null) {
+            return emptyReport(
+                tf = timeframe,
+                purge = purgeBars,
+                reason = invalidReason,
+                engineMode = normMode,
+                engineScopeFa = scopeFa,
+                missingContextFa = missingContextFa,
+                validationStatus = invalidStatus,
+                datasetVersion = datasetVersion,
+                feeSlippagePctPerTrade = feeSlippagePct,
+                purgedSplitVerified = false
+            )
+        }
+
+        val datasetSha = computeDatasetSha256(symbol, timeframe, closedBars)
         val n = closedBars.size
         if (n < warmupBars + 40) {
             return emptyReport(
@@ -86,7 +135,10 @@ object SameEngineBacktestEngine {
                 reason = "تعداد کندل بسته ($n) برای Walk-Forward ضدبازترسیم کافی نیست.",
                 engineMode = normMode,
                 engineScopeFa = scopeFa,
-                missingContextFa = missingContextFa
+                missingContextFa = missingContextFa,
+                datasetVersion = datasetVersion,
+                datasetSha256 = datasetSha,
+                feeSlippagePctPerTrade = feeSlippagePct
             )
         }
 
@@ -97,6 +149,48 @@ object SameEngineBacktestEngine {
             trainFraction = trainFraction,
             requestedFolds = targetFolds.coerceAtLeast(1)
         )
+        if (foldsPlan.isEmpty()) {
+            return emptyReport(
+                tf = timeframe,
+                purge = purgeBars,
+                reason = "فولد معتبری با حفظ مرز Purge=$purgeBars قابل ساخت نبود.",
+                engineMode = normMode,
+                engineScopeFa = scopeFa,
+                missingContextFa = missingContextFa,
+                validationStatus = ValidationGateStatus.PURGE_FAILED,
+                datasetVersion = datasetVersion,
+                datasetSha256 = datasetSha,
+                feeSlippagePctPerTrade = feeSlippagePct,
+                purgedSplitVerified = false
+            )
+        }
+
+        var allPurgesValid = true
+        var leakageDetected = false
+        for (w in foldsPlan) {
+            val idxGapOk = w.oosStartIndex >= w.trainEndIndex + purgeBars && purgeBars >= 0
+            val trainEndTs = closedBars.getOrNull((w.trainEndIndex - 1).coerceIn(0, n - 1))?.timeSec ?: 0L
+            val oosStartTs = closedBars.getOrNull(w.oosStartIndex.coerceIn(0, n - 1))?.timeSec ?: 0L
+            if (!idxGapOk) allPurgesValid = false
+            if (w.oosStartIndex < w.trainEndIndex || oosStartTs <= trainEndTs) leakageDetected = true
+        }
+        if (leakageDetected || !allPurgesValid) {
+            val failStatus = if (leakageDetected) ValidationGateStatus.DATA_LEAKAGE_DETECTED else ValidationGateStatus.PURGE_FAILED
+            return emptyReport(
+                tf = timeframe,
+                purge = purgeBars,
+                reason = if (leakageDetected) "هم‌پوشانی زمانی Train/OOS شناسایی شد (DATA_LEAKAGE_DETECTED)." else "فاصله Purge بین Train و OOS رعایت نشده است (PURGE_FAILED).",
+                foldCount = foldsPlan.size,
+                engineMode = normMode,
+                engineScopeFa = scopeFa,
+                missingContextFa = missingContextFa,
+                validationStatus = failStatus,
+                datasetVersion = datasetVersion,
+                datasetSha256 = datasetSha,
+                feeSlippagePctPerTrade = feeSlippagePct,
+                purgedSplitVerified = false
+            )
+        }
 
         val allTrades = mutableListOf<BacktestTrade>()
         val allRMultiples = mutableListOf<Double>()
@@ -288,7 +382,12 @@ object SameEngineBacktestEngine {
                     oosTrades = foldStats.trades,
                     oosWinRatePct = foldStats.winRatePct,
                     oosProfitFactor = foldStats.profitFactor,
-                    oosNetReturnPct = computeNetReturnPct(foldOosTrades)
+                    oosNetReturnPct = computeNetReturnPct(foldOosTrades),
+                    trainStartTimeSec = closedBars.getOrNull(window.trainStartIndex.coerceIn(0, n - 1))?.timeSec ?: 0L,
+                    trainEndTimeSec = closedBars.getOrNull((window.trainEndIndex - 1).coerceIn(0, n - 1))?.timeSec ?: 0L,
+                    oosStartTimeSec = closedBars.getOrNull(window.oosStartIndex.coerceIn(0, n - 1))?.timeSec ?: 0L,
+                    oosEndTimeSec = closedBars.getOrNull((window.oosEndIndex - 1).coerceIn(0, n - 1))?.timeSec ?: 0L,
+                    purgeVerified = window.oosStartIndex >= window.trainEndIndex + purgeBars
                 )
             )
         }
@@ -307,7 +406,11 @@ object SameEngineBacktestEngine {
                 folds = foldSummaries,
                 engineMode = normMode,
                 engineScopeFa = scopeFa,
-                missingContextFa = missingContextFa
+                missingContextFa = missingContextFa,
+                datasetVersion = datasetVersion,
+                datasetSha256 = datasetSha,
+                feeSlippagePctPerTrade = feeSlippagePct,
+                purgedSplitVerified = true
             )
         }
 
@@ -345,15 +448,28 @@ object SameEngineBacktestEngine {
         }
 
         val oosPf = computeProfitFactor(allOosTrades)
+        val oosLongTrades = allOosTrades.filter { it.side == SignalDirection.LONG }
+        val oosShortTrades = allOosTrades.filter { it.side == SignalDirection.SHORT }
+        val oosLongPf = computeProfitFactor(oosLongTrades)
+        val oosShortPf = computeProfitFactor(oosShortTrades)
 
         val gateReasons = mutableListOf<String>()
-        if (allOosTrades.size < MIN_VALIDATED_SAMPLES) {
-            gateReasons.add("تعداد نمونه خارج از نمونه (${allOosTrades.size}) کمتر از حداقل استاندارد ($MIN_VALIDATED_SAMPLES) است.")
+        if (oosLongTrades.size < MIN_VALIDATED_SAMPLES) {
+            gateReasons.add("معاملات حل‌شده LONG خارج از نمونه (${oosLongTrades.size}) کمتر از حداقل استاندارد ($MIN_VALIDATED_SAMPLES) است.")
+        }
+        if (oosShortTrades.size < MIN_VALIDATED_SAMPLES) {
+            gateReasons.add("معاملات حل‌شده SHORT خارج از نمونه (${oosShortTrades.size}) کمتر از حداقل استاندارد ($MIN_VALIDATED_SAMPLES) است.")
         }
         if (!oosPf.isFinite()) {
-            gateReasons.add("ضریب سود خارج از نمونه نامشخص است (زیان ثبت‌شده کافی برای محاسبه PF واقعی وجود ندارد).")
+            gateReasons.add("ضریب سود کلی خارج از نمونه نامشخص است.")
         } else if (oosPf < MIN_OOS_PROFIT_FACTOR) {
-            gateReasons.add("ضریب سود خارج از نمونه (${"%.2f".format(oosPf)}) کمتر از حد مجاز ($MIN_OOS_PROFIT_FACTOR) است.")
+            gateReasons.add("ضریب سود کلی خارج از نمونه (${"%.2f".format(oosPf)}) کمتر از حد مجاز ($MIN_OOS_PROFIT_FACTOR) است.")
+        }
+        if (oosLongTrades.size >= MIN_VALIDATED_SAMPLES && (!oosLongPf.isFinite() || oosLongPf < MIN_OOS_PROFIT_FACTOR)) {
+            gateReasons.add("ضریب سود LONG خارج از نمونه (${if (oosLongPf.isFinite()) "%.2f".format(oosLongPf) else "N/A"}) کمتر از $MIN_OOS_PROFIT_FACTOR است.")
+        }
+        if (oosShortTrades.size >= MIN_VALIDATED_SAMPLES && (!oosShortPf.isFinite() || oosShortPf < MIN_OOS_PROFIT_FACTOR)) {
+            gateReasons.add("ضریب سود SHORT خارج از نمونه (${if (oosShortPf.isFinite()) "%.2f".format(oosShortPf) else "N/A"}) کمتر از $MIN_OOS_PROFIT_FACTOR است.")
         }
         val status = if (gateReasons.isEmpty()) ValidationGateStatus.VALIDATED else ValidationGateStatus.INSUFFICIENT_VALIDATION
 
@@ -389,7 +505,13 @@ object SameEngineBacktestEngine {
             folds = foldSummaries,
             engineMode = normMode,
             engineScopeFa = scopeFa,
-            missingContextFa = missingContextFa
+            missingContextFa = missingContextFa,
+            datasetVersion = datasetVersion,
+            datasetSha256 = datasetSha,
+            feeSlippagePctPerTrade = feeSlippagePct,
+            longResolvedTrades = oosLongTrades.size,
+            shortResolvedTrades = oosShortTrades.size,
+            purgedSplitVerified = true
         )
     }
 
@@ -692,7 +814,12 @@ object SameEngineBacktestEngine {
         folds: List<BacktestFoldSummary> = emptyList(),
         engineMode: String = MODE_LIVE_TRI_BRAIN,
         engineScopeFa: String = "هم‌موتور کامل سه‌مغز زنده (Technical + Genesis + Historical + Consensus)",
-        missingContextFa: String = ""
+        missingContextFa: String = "",
+        validationStatus: ValidationGateStatus = ValidationGateStatus.INSUFFICIENT_VALIDATION,
+        datasetVersion: String = "UNVERSIONED",
+        datasetSha256: String = "",
+        feeSlippagePctPerTrade: Double = 0.0,
+        purgedSplitVerified: Boolean = true
     ) = FullBacktestReport(
         totalTrades = 0,
         wins = 0,
@@ -719,12 +846,18 @@ object SameEngineBacktestEngine {
         walkForwardFolds = foldCount,
         oosProfitFactor = Double.NaN,
         oosTrades = 0,
-        validationStatus = ValidationGateStatus.INSUFFICIENT_VALIDATION,
+        validationStatus = validationStatus,
         insufficientReasonFa = reason,
         trades = emptyList(),
         folds = folds,
         engineMode = engineMode,
         engineScopeFa = engineScopeFa,
-        missingContextFa = missingContextFa
+        missingContextFa = missingContextFa,
+        datasetVersion = datasetVersion,
+        datasetSha256 = datasetSha256,
+        feeSlippagePctPerTrade = feeSlippagePctPerTrade,
+        longResolvedTrades = 0,
+        shortResolvedTrades = 0,
+        purgedSplitVerified = purgedSplitVerified
     )
 }

@@ -374,7 +374,12 @@ data class RadarScanProgress(
 
 enum class ValidationGateStatus(val labelFa: String) {
     VALIDATED("معتبر خارج از نمونه (VALIDATED)"),
-    INSUFFICIENT_VALIDATION("اعتبارسنجی ناکافی (INSUFFICIENT_VALIDATION)")
+    INSUFFICIENT_VALIDATION("اعتبارسنجی ناکافی (INSUFFICIENT_VALIDATION)"),
+    MISSING_DATASET("دیتاست واقعی موجود نیست (MISSING_DATASET)"),
+    INVALID_DATASET("دیتاست نامعتبر است (INVALID_DATASET)"),
+    DATA_LEAKAGE_DETECTED("نشت داده شناسایی شد (DATA_LEAKAGE_DETECTED)"),
+    PURGE_FAILED("شکست مرز Purge (PURGE_FAILED)"),
+    VALIDATION_FAILED("شکست اعتبارسنجی (VALIDATION_FAILED)")
 }
 
 data class SegmentPerformance(
@@ -396,7 +401,12 @@ data class BacktestFoldSummary(
     val oosTrades: Int,
     val oosWinRatePct: Double,
     val oosProfitFactor: Double,
-    val oosNetReturnPct: Double
+    val oosNetReturnPct: Double,
+    val trainStartTimeSec: Long = 0L,
+    val trainEndTimeSec: Long = 0L,
+    val oosStartTimeSec: Long = 0L,
+    val oosEndTimeSec: Long = 0L,
+    val purgeVerified: Boolean = true
 )
 
 data class FullBacktestReport(
@@ -431,5 +441,31 @@ data class FullBacktestReport(
     val folds: List<BacktestFoldSummary> = emptyList(),
     val engineMode: String = "LIVE_TRI_BRAIN",
     val engineScopeFa: String = "هم‌موتور کامل سه‌مغز زنده (Technical + Genesis + Historical + Consensus)",
-    val missingContextFa: String = ""
+    val missingContextFa: String = "",
+    val datasetVersion: String = "UNVERSIONED",
+    val datasetSha256: String = "",
+    val feeSlippagePctPerTrade: Double = 0.0,
+    val longResolvedTrades: Int = longStats.trades,
+    val shortResolvedTrades: Int = shortStats.trades,
+    val purgedSplitVerified: Boolean = true
+)
+
+enum class EngineHealthStatus(val labelFa: String) {
+    ACTIVE_VALID("فعال و معتبر"),
+    ACTIVE_PARTIAL("فعال (داده ناقص)"),
+    DISABLED("غیرفعال"),
+    INVALID_DATA("داده نامعتبر"),
+    COMPUTATION_ERROR("خطای محاسباتی")
+}
+
+data class RadarFactorBreakdown(
+    val factorScores0To100: Map<String, Double>,
+    val availableFactors: List<String>,
+    val missingFactors: List<String>,
+    val positiveDriversFa: List<String>,
+    val negativeDriversFa: List<String>,
+    val modelValidationStatus: String,
+    val modelWeightApplied: Double,
+    val rankingRationaleFa: String,
+    val isProfitProbability: Boolean = false
 )

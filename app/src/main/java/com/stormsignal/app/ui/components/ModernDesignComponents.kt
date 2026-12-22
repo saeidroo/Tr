@@ -712,6 +712,24 @@ fun ModernRadarCandidateCard(
                 )
             }
 
+            if (!candidate.radarModelValidated) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = c.warnSoft,
+                    border = BorderStroke(1.dp, c.warnOnSoft.copy(alpha = 0.25f))
+                ) {
+                    val weightPct = (candidate.radarModelWeightApplied * 100.0).coerceIn(0.0, 100.0)
+                    Text(
+                        text = "مدل رادار اعتبارسنجی‌نشده · سهم اعمال‌شده: ${"%.0f".format(weightPct)}٪ (سقف ۱۰٪)",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                        color = c.warnOnSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
             Text(
                 text = candidate.reasonFa.ifBlank { "داده تحلیلی جدید ثبت شده است." },
                 style = MaterialTheme.typography.bodySmall,
@@ -725,16 +743,40 @@ fun ModernRadarCandidateCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
+                    val rvolText = if (candidate.rvol.isFinite()) "${"%.2f".format(candidate.rvol)}x" else "ناموجود"
+                    val atrText = if (candidate.atrPct.isFinite()) "${"%.2f".format(candidate.atrPct)}%" else "ناموجود"
+                    val techText = if (candidate.techScore10.isFinite()) "%.1f".format(candidate.techScore10) else "—"
+                    val histText = if (candidate.histScore10.isFinite()) "%.1f".format(candidate.histScore10) else "—"
                     Text(
-                        text = "RVOL ${"%.2f".format(candidate.rvol)}x · ATR ${"%.2f".format(candidate.atrPct)}%",
+                        text = "RVOL $rvolText · ATR $atrText",
                         style = MonoNumberStyle.copy(fontSize = 11.sp),
                         color = c.textMuted
                     )
                     Text(
-                        text = "تکنیکال ${"%.1f".format(candidate.techScore10)} · تاریخی ${"%.1f".format(candidate.histScore10)}",
+                        text = "تکنیکال $techText · تاریخی $histText",
                         style = MonoNumberStyle.copy(fontSize = 11.sp),
                         color = c.textMuted
                     )
+                }
+                candidate.factorBreakdown?.let { breakdown ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "امتیاز رتبه‌بندی (نه احتمال سود) · ${breakdown.rankingRationaleFa}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.textMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (breakdown.missingFactors.isNotEmpty()) {
+                            Text(
+                                text = "عوامل ناموجود (${breakdown.missingFactors.size}): ${breakdown.missingFactors.joinToString("، ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.warnOnSoft,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
         }

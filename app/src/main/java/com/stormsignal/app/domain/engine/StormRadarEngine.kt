@@ -12,6 +12,7 @@ import com.stormsignal.app.domain.model.NewsSnapshot
 import com.stormsignal.app.domain.model.OpportunityLifecycle
 import com.stormsignal.app.domain.model.RadarBucket
 import com.stormsignal.app.domain.model.RadarCandidate
+import com.stormsignal.app.domain.model.RadarFactorBreakdown
 import com.stormsignal.app.domain.model.RadarModelState
 import com.stormsignal.app.domain.model.SignalDirection
 import com.stormsignal.app.domain.model.TimeframeAlignment
@@ -60,6 +61,8 @@ class StormRadarEngine(
 
         private const val STANDARD_MIN_QUOTE_VOL = 300_000.0
         private const val MICRO_MIN_QUOTE_VOL = 100_000.0
+        const val UNVALIDATED_RADAR_MAX_WEIGHT = 0.10
+        const val VALIDATED_RADAR_WEIGHT = 0.38
 
         val MAJOR_COINS = setOf(
             "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT",
@@ -185,7 +188,8 @@ class StormRadarEngine(
             val rScore = RadarLearningEngine.scoreLatest(closed, radarModel, btcTrend)
 
             val price = closed.last().close.coerceAtLeast(1e-9)
-            val atr = tech.atr14.coerceAtLeast(price * 0.002)
+            val atrValid = tech.atrValid && tech.atr14.isFinite() && tech.atr14 > 0.0
+            val atr = if (atrValid) tech.atr14 else Double.NaN
             val tier = classifyMarketTier(ticker.symbol, ticker.quoteVolume24h)
             val isLowLiquidity = ticker.quoteVolume24h < STANDARD_MIN_QUOTE_VOL
             val isMicroTier = tier == "MICRO"
@@ -221,10 +225,10 @@ class StormRadarEngine(
             val isBaseBreakout = (isLong && bullBreakout) || (!isLong && bearBreakdown)
 
             // Volatility Contraction Ratio (VCR = ATR5 / ATR20)
-            val atr5Last = IndicatorMath.atr(closed, 5).lastOrNull() ?: atr
-            val atr20Last = IndicatorMath.atr(closed, 20).lastOrNull()?.coerceAtLeast(1e-9) ?: atr
-            val vcr = atr5Last / atr20Last
-            val tightVcpCoil = vcr < 0.82
+            val atr5Last = IndicatorMath.atr(closed, 5).lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val atr20Last = IndicatorMath.atr(closed, 20).lastOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val vcr = if (atr5Last != null && atr20Last != null) atr5Last / atr20Last else Double.NaN
+            val tightVcpCoil = vcr.isFinite() && vcr < 0.82
 
             val ichiValid = tech.ichimoku.valid && tech.ichimoku.kijunDistAtr.isFinite()
             val kumoAlignedBreakout = ichiValid && (
@@ -234,32 +238,44 @@ class StormRadarEngine(
             val bosConfirmed = tech.priceAction.bosBodyConfirmed
             val isFreshIgnition = !parabolicChase && (
                 bosConfirmed || isBaseBreakout || kumoAlignedBreakout || tech.squeezeRelease ||
-                    (tightVcpCoil && tech.rvol >= minBreakoutRvol)
+                    (tightVcpCoil && tech.rvol.isFinite() && tech.rvol >= minBreakoutRvol)
                 )
 
-            // Institutional Anti-Trap Shield
-            val signedEma20DistAtr = if (isLong) (price - tech.ema20) / atr else (tech.ema20 - price) / atr
+            // Institutional Anti-Trap Shield (fail closed when ATR is unavailable!)
+            val signedEma20DistAtr = if (atrValid && tech.ema20.isFinite()) {
+                if (isLong) (price - tech.ema20) / atr else (tech.ema20 - price) / atr
+            } else Double.NaN
             val signedKijunDistAtr = if (!ichiValid) Double.NaN else if (isLong) tech.ichimoku.kijunDistAtr else -tech.ichimoku.kijunDistAtr
-            val signedRet3Atr = if (isLong) tech.ret3Atr else -tech.ret3Atr
-            val dirRsi = if (isLong) tech.rsi14 else 100.0 - tech.rsi14
+            val signedRet3Atr = if (tech.ret3Atr.isFinite()) {
+                if (isLong) tech.ret3Atr else -tech.ret3Atr
+            } else Double.NaN
+            val dirRsi = if (tech.rsi14.isFinite()) {
+                if (isLong) tech.rsi14 else 100.0 - tech.rsi14
+            } else Double.NaN
             val dirClosePos = if (isLong) tech.lastBarClosePos else 1.0 - tech.lastBarClosePos
-            val distToBoundaryAtr = if (isLong) (tech.resistance - price) / atr else (price - tech.support) / atr
+            val distToBoundaryAtr = if (atrValid) {
+                if (isLong) (tech.resistance - price) / atr else (price - tech.support) / atr
+            } else Double.NaN
 
             val outsideKumoOk = ichiValid && (tech.ichimoku.priceVsCloud != "INSIDE" && tech.ichimoku.priceVsCloud != "UNKNOWN" || kumoAlignedBreakout)
             val chikouOk = ichiValid && tech.ichimoku.chikouOpenSpace
             val tkAlignedOk = ichiValid && if (isLong) tech.ichimoku.tenkan > tech.ichimoku.kijun else tech.ichimoku.tenkan < tech.ichimoku.kijun
-            val cmfAlignedOk = (if (isLong) tech.cmf20 >= -0.05 else tech.cmf20 <= 0.05) || bosConfirmed || isBaseBreakout
+            val cmfAlignedOk = (tech.cmf20.isFinite() && (if (isLong) tech.cmf20 >= -0.05 else tech.cmf20 <= 0.05)) || bosConfirmed || isBaseBreakout
             val stAlignedOk = if (isLong) tech.supertrendDir > 0 else tech.supertrendDir < 0
-            val ppoAlignedOk = if (isLong) (tech.ppoLine > 0.0 && tech.ppoHist >= -0.18) else (tech.ppoLine < 0.0 && tech.ppoHist <= 0.18)
+            val ppoAlignedOk = tech.ppoLine.isFinite() && tech.ppoHist.isFinite() &&
+                if (isLong) (tech.ppoLine > 0.0 && tech.ppoHist >= -0.18) else (tech.ppoLine < 0.0 && tech.ppoHist <= 0.18)
             val analogOk = tech.analog.matchedCount < 5 ||
                 (if (isLong) tech.analog.bullishWinRatePct >= 35 else tech.analog.bullishWinRatePct <= 65)
-            val adxOk = tech.adx14 >= 20.0 && (tech.adx14 <= 36.0 || tech.priceAction.efficiencyRatio >= 0.62)
-            val erOk = tech.priceAction.efficiencyRatio >= 0.32
-            val chopOk = tech.priceAction.choppinessIndex <= 49.0
-            val momentumThrustOk = signedRet3Atr >= 0.25 && dirRsi >= 53.0 && signedEma20DistAtr >= 0.55
+            val adxOk = tech.adx14.isFinite() && tech.adx14 >= 20.0 &&
+                (tech.adx14 <= 36.0 || (tech.priceAction.efficiencyRatio.isFinite() && tech.priceAction.efficiencyRatio >= 0.62))
+            val erOk = tech.priceAction.efficiencyRatio.isFinite() && tech.priceAction.efficiencyRatio >= 0.32
+            val chopOk = tech.priceAction.choppinessIndex.isFinite() && tech.priceAction.choppinessIndex <= 49.0
+            val momentumThrustOk = signedRet3Atr.isFinite() && signedRet3Atr >= 0.25 &&
+                dirRsi.isFinite() && dirRsi >= 53.0 &&
+                signedEma20DistAtr.isFinite() && signedEma20DistAtr >= 0.55
             val kijunOk = ichiValid && signedKijunDistAtr >= 0.40
             val triggerCandleOk = dirClosePos >= 0.45
-            val frontierEdgeOk = distToBoundaryAtr <= 0.70 || isBaseBreakout || kumoAlignedBreakout
+            val frontierEdgeOk = (distToBoundaryAtr.isFinite() && distToBoundaryAtr <= 0.70) || isBaseBreakout || kumoAlignedBreakout
             val notClimaxOk = !parabolicChase && (signedEma20DistAtr <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60)
             val opposingFakeout = (isLong && tech.priceAction.fakeoutWarningFa.contains("صعودی")) ||
                 (!isLong && tech.priceAction.fakeoutWarningFa.contains("نزولی"))
@@ -309,15 +325,45 @@ class StormRadarEngine(
             val chasePenalty = if (!notClimaxOk) 10.0 else 0.0
             val lowLiqPenalty = if (isLowLiquidity) 4.0 else 0.0
 
-            val rawUnified = IndicatorMath.clamp(
-                bestProb * 0.38 +
-                    (if (isLong) tech.score0To100 else 100.0 - tech.score0To100) * 0.38 +
-                    (if (isLong) hist.score0To100 else 100.0 - hist.score0To100) * 0.24 +
-                    rsBonus + breakoutBonus + vcpCoilBonus + ichiPaBonus + mtfConsensusBonus + marketWindBonus -
-                    chasePenalty - lowLiqPenalty,
-                5.0, 98.0
-            )
-            val unifiedScore = if (structureAgrees) rawUnified else minOf(52.0, rawUnified * 0.72)
+            val radarModelValidated = RadarLearningEngine.isValidatedForTimeframe(radarModel, normInterval)
+            val histModelValidated = hist.isParticipatingInConsensus && hist.score0To100.isFinite()
+            val techScoreValid = !tech.insufficientData && tech.score0To100.isFinite()
+            val rawMlProb = (if (isLong) rScore.pumpScore0To100 else rScore.dumpScore0To100).takeIf { it.isFinite() }
+            val mlWeight = when {
+                rawMlProb == null -> 0.0
+                radarModelValidated -> VALIDATED_RADAR_WEIGHT
+                else -> UNVALIDATED_RADAR_MAX_WEIGHT // Strict ≤ 10% cap for UNVALIDATED-PRIOR!
+            }
+            val remainingWeight = (1.0 - mlWeight).coerceAtLeast(0.0)
+            val wTech = when {
+                !techScoreValid -> 0.0
+                histModelValidated -> remainingWeight * (0.38 / 0.62)
+                else -> remainingWeight
+            }
+            val wHist = if (histModelValidated && techScoreValid) remainingWeight - wTech else if (histModelValidated) remainingWeight else 0.0
+            val effWeightSum = wTech + wHist + mlWeight
+
+            val techSideScore = if (techScoreValid) (if (isLong) tech.score0To100 else 100.0 - tech.score0To100) else Double.NaN
+            val histSideScore = if (histModelValidated) (if (isLong) hist.score0To100 else 100.0 - hist.score0To100) else Double.NaN
+
+            val baseBlend = if (effWeightSum > 0.0) {
+                ((if (techScoreValid) techSideScore * wTech else 0.0) +
+                    (if (histModelValidated) histSideScore * wHist else 0.0) +
+                    (if (rawMlProb != null) rawMlProb * mlWeight else 0.0)) / effWeightSum
+            } else Double.NaN
+
+            val rawUnified = if (baseBlend.isFinite()) {
+                IndicatorMath.clamp(
+                    baseBlend + rsBonus + breakoutBonus + vcpCoilBonus + ichiPaBonus + mtfConsensusBonus + marketWindBonus -
+                        chasePenalty - lowLiqPenalty,
+                    5.0, 98.0
+                )
+            } else Double.NaN
+            val unifiedScore = when {
+                !rawUnified.isFinite() -> 0.0
+                structureAgrees -> rawUnified
+                else -> minOf(52.0, rawUnified * 0.72)
+            }
 
             val pThr = (radarModel.metrics.pumpThreshold * 100.0).coerceIn(55.0, 68.0)
             val dThr = (radarModel.metrics.dumpThreshold * 100.0).coerceIn(54.0, 68.0)
@@ -354,9 +400,9 @@ class StormRadarEngine(
                 else -> "C"
             }
 
-            val targetPct = maxOf(1.8, tech.atrPct * 1.6)
-            // حد ضرر منطقی‌تر برای ارزهای کم‌حجم‌تر با نوسان بالاتر
-            val stopPct = maxOf(if (isMicroTier) 1.5 else 1.2, tech.atrPct * if (isMicroTier) 1.55 else 1.4)
+            val targetPct = if (atrValid && tech.atrPct.isFinite()) maxOf(1.8, tech.atrPct * 1.6) else Double.NaN
+            // حد ضرر منطقی‌تر برای ارزهای کم‌حجم‌تر با نوسان بالاتر (ناموجود اگر ATR نامعتبر باشد)
+            val stopPct = if (atrValid && tech.atrPct.isFinite()) maxOf(if (isMicroTier) 1.5 else 1.2, tech.atrPct * if (isMicroTier) 1.55 else 1.4) else Double.NaN
 
             val tierLabel = when (tier) {
                 "MICRO" -> "خُرد/کم‌حجم"
@@ -366,6 +412,8 @@ class StormRadarEngine(
             }
             val reasonFa = buildString {
                 append("[$tierLabel · $normInterval] ")
+                if (!radarModelValidated) append("مدل رادار اعتبارسنجی‌نشده (سهم ≤۱۰٪) | ")
+                if (!atrValid) append("ATR نامعتبر | ")
                 if (isLowLiquidity) append("کنترل ریسک حجم پایین | ")
                 if (!notClimaxOk) append("هشدار کشیدگی سریع | ")
                 else if (bosConfirmed) append("شکست ساختاری بدنه BOS | ")
@@ -378,10 +426,11 @@ class StormRadarEngine(
                     append("${tech.priceAction.patternNameFa} | ")
                 }
                 if (alignedMtfCount >= 2) append("هم‌راستایی MTF ($alignedMtfCount/5) | ")
-                if (abs(rsVsBtcPct) >= 1.5) append("RS=${"%+.1f".format(rsVsBtcPct)}% | ")
-                append("RVOL ${"%.1f".format(tech.rvol)}x | ")
-                append("تکنیکال ${"%.1f".format(tech.score0To10)}/10 | ")
+                if (rsVsBtcPct.isFinite() && abs(rsVsBtcPct) >= 1.5) append("RS=${"%+.1f".format(rsVsBtcPct)}% | ")
+                append("RVOL ${if (tech.rvol.isFinite()) "${"%.1f".format(tech.rvol)}x" else "—"} | ")
+                append("تکنیکال ${if (tech.score0To10.isFinite()) "${"%.1f".format(tech.score0To10)}/10" else "—"} | ")
                 when {
+                    !atrValid -> append("ATR نامعتبر")
                     !lowLiquidityRiskOk -> append("ریسک نقدینگی/حجم پایین")
                     !outsideKumoOk -> append("داخل ابر کومو")
                     !chikouOk -> append("چیکو مسدود")
@@ -425,6 +474,61 @@ class StormRadarEngine(
                 else -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
             }
 
+            val availableFactors = buildList {
+                if (techScoreValid) add("تکنیکال")
+                if (histModelValidated) add("تاریخی OOS")
+                if (rawMlProb != null) add("مدل رادار")
+                if (tech.rvol.isFinite()) add("RVOL")
+                if (atrValid) add("ATR")
+                if (rsVsBtcPct.isFinite()) add("RS vs BTC")
+                if (validHtf.isNotEmpty()) add("روند HTF")
+            }
+            val missingFactors = buildList {
+                if (!techScoreValid) add("تکنیکال")
+                if (!histModelValidated) add("تاریخی OOS")
+                if (rawMlProb == null) add("مدل رادار")
+                if (!tech.rvol.isFinite()) add("RVOL")
+                if (!atrValid) add("ATR")
+                if (!rsVsBtcPct.isFinite()) add("RS vs BTC")
+                if (validHtf.isEmpty()) add("روند HTF")
+            }
+            val positiveDrivers = buildList {
+                if (bosConfirmed) add("شکست ساختاری با بدنه (BOS)")
+                if (isBaseBreakout) add("شکست سقف/کف ۱۲ کندلی")
+                if (kumoAlignedBreakout) add("شکست هم‌جهت ابر کومو")
+                if (tech.squeezeRelease) add("رهاسازی فشردگی نوسان")
+                if (rsVsBtcPct.isFinite() && ((isLong && rsVsBtcPct >= 1.5) || (!isLong && rsVsBtcPct <= -1.5))) add("قدرت نسبی برتر نسبت به BTC")
+                if (alignedMtfCount >= 2) add("هم‌راستایی $alignedMtfCount تایم‌فریم")
+            }
+            val negativeDrivers = buildList {
+                if (!radarModelValidated) add("مدل رادار اعتبارسنجی‌نشده (${radarModel.metrics.validationStatus}) — وزن محدود به ${(mlWeight * 100).toInt()}٪")
+                if (!atrValid) add("ATR نامعتبر")
+                if (isLowLiquidity) add("نقدینگی پایین (${tierLabel})")
+                if (!notClimaxOk) add("هشدار کشیدگی سریع قیمت")
+                if (strongHtfConflict) add("تضاد با تایم‌فریم بالاتر")
+                if (opposingFakeout) add("هشدار فیک‌اوت خلاف جهت")
+            }
+            val factorScores = linkedMapOf<String, Double>(
+                "تکنیکال" to (if (techScoreValid) techSideScore else Double.NaN),
+                "تاریخی OOS" to (if (histModelValidated) histSideScore else Double.NaN),
+                "مدل رادار" to (rawMlProb ?: Double.NaN),
+                "نقدینگی" to IndicatorMath.clamp(ln((ticker.quoteVolume24h / MICRO_MIN_QUOTE_VOL).coerceAtLeast(1.0)) * 12.0, 0.0, 100.0),
+                "RVOL" to (if (tech.rvol.isFinite()) IndicatorMath.clamp(tech.rvol * 50.0, 0.0, 100.0) else Double.NaN),
+                "RS vs BTC" to (if (rsVsBtcPct.isFinite()) IndicatorMath.clamp(50.0 + rsVsBtcPct * 8.0, 0.0, 100.0) else Double.NaN)
+            )
+            val rankingRationaleFa = "امتیاز رتبه‌بندی ترکیبی رادار (نه احتمال سود): تکنیکال ${(wTech * 100).toInt()}٪ | تاریخی ${(wHist * 100).toInt()}٪ | مدل رادار ${(mlWeight * 100).toInt()}٪ (${if (radarModelValidated) "معتبر OOS" else "اعتبارسنجی‌نشده"})."
+            val breakdown = RadarFactorBreakdown(
+                factorScores0To100 = factorScores,
+                availableFactors = availableFactors,
+                missingFactors = missingFactors,
+                positiveDriversFa = positiveDrivers,
+                negativeDriversFa = negativeDrivers,
+                modelValidationStatus = radarModel.metrics.validationStatus,
+                modelWeightApplied = mlWeight,
+                rankingRationaleFa = rankingRationaleFa,
+                isProfitProbability = false
+            )
+
             return RadarCandidate(
                 symbol = ticker.symbol,
                 baseAsset = ticker.baseAsset,
@@ -452,7 +556,12 @@ class StormRadarEngine(
                 huntGrade = huntGrade,
                 isBaseBreakout = isBaseBreakout || bosConfirmed,
                 lifecycle = lifecycle,
-                genesisAudit = genesisAudit
+                genesisAudit = genesisAudit,
+                radarModelValidated = radarModelValidated,
+                radarModelWeightApplied = mlWeight,
+                radarModelVersion = radarModel.version,
+                radarValidationStatus = radarModel.metrics.validationStatus,
+                factorBreakdown = breakdown
             )
         }
 

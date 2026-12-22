@@ -39,16 +39,16 @@ object TriBrainConsensusEngine {
         marketTrend: MarketTrendPulse? = null
     ): Pair<UnifiedConsensus, TradePlan> {
 
-        val techValid = tech.score0To100.isFinite() && tech.score0To10.isFinite()
+        val techValid = !tech.insufficientData && tech.atrValid && tech.score0To100.isFinite() && tech.score0To10.isFinite()
         val genesisValid = genesis.directionalScore0To100.isFinite() && genesis.directionalScore0To10.isFinite()
 
         if (!techValid || !genesisValid) {
             val missingCodes = buildList {
-                if (!techValid) add("TECHNICAL_UNAVAILABLE")
+                if (!techValid) add(if (!tech.atrValid) "TECHNICAL_ATR_INVALID" else "TECHNICAL_UNAVAILABLE")
                 if (!genesisValid) add("GENESIS_UNAVAILABLE")
             }
             val missingVetoes = buildList {
-                if (!techValid) add("مغز تکنیکال داده معتبر ندارد؛ سیستم به حالت صبر (WAIT) منتقل شد.")
+                if (!techValid) add(if (!tech.atrValid) "ATR تکنیکال نامعتبر است؛ سیستم به حالت صبر (WAIT) منتقل شد." else "مغز تکنیکال داده معتبر ندارد؛ سیستم به حالت صبر (WAIT) منتقل شد.")
                 if (!genesisValid) add("مغز جنسیس داده معتبر ندارد؛ سیستم به حالت صبر (WAIT) منتقل شد.")
             }
             val waitPlan = TechnicalBrainEngine.buildStructuralTradePlan(SignalDirection.NEUTRAL, tech, 0.50).copy(
@@ -56,6 +56,15 @@ object TriBrainConsensusEngine {
                 evIsHeuristic = true,
                 evBasisFa = "مغز اصلی ناموجود — بدون بازتوزیع وزن (فقط نبود Historical مجاز به ۵۰/۵۰ است)"
             )
+            val participating = buildList {
+                if (techValid) add("TECHNICAL")
+                if (genesisValid) add("GENESIS")
+            }
+            val unavailable = buildList {
+                if (!techValid) add("TECHNICAL")
+                if (!genesisValid) add("GENESIS")
+                if (!historical.isParticipatingInConsensus) add("HISTORICAL")
+            }
             return UnifiedConsensus(
                 verdict = SignalVerdict.WAIT,
                 direction = SignalDirection.NEUTRAL,
@@ -77,7 +86,19 @@ object TriBrainConsensusEngine {
                 technicalQualityScore = if (techValid) (if (tech.ema200Valid) 10.0 else 7.0) else Double.NaN,
                 genesisQualityScore = if (genesisValid) genesis.qualityGateScore0To10 else Double.NaN,
                 historicalQualityScore = Double.NaN,
-                weightRationaleFa = "مغز اصلی ناموجود است؛ بدون بازتوزیع وزن (INSUFFICIENT_DATA)."
+                weightRationaleFa = "مغز اصلی ناموجود است؛ بدون بازتوزیع وزن (INSUFFICIENT_DATA).",
+                participatingBrains = participating,
+                unavailableBrains = unavailable,
+                brainDirections = mapOf(
+                    "TECHNICAL" to tech.direction,
+                    "GENESIS" to genesis.direction,
+                    "HISTORICAL" to historical.direction
+                ),
+                brainStatuses = mapOf(
+                    "TECHNICAL" to (if (techValid) "VALID" else if (!tech.atrValid) "INVALID_ATR" else "INSUFFICIENT_DATA"),
+                    "GENESIS" to (if (genesisValid) "VALID" else "INSUFFICIENT_DATA"),
+                    "HISTORICAL" to historical.validationStatus
+                )
             ) to waitPlan
         }
 
@@ -156,7 +177,7 @@ object TriBrainConsensusEngine {
                 (htf4h != null && htf4h.direction == candidateDir && htf1d != null && htf1d.direction == candidateDir)
             )
 
-        val atrSafe = tech.atr14.coerceAtLeast(tech.lastClose * 0.002)
+        val atrSafe = tech.atr14 // Strictly validated finite & > 0 above; zero fabricated multiplier!
         val signedEma20DistAtr = when (candidateDir) {
             SignalDirection.LONG -> (tech.lastClose - tech.ema20) / atrSafe
             SignalDirection.SHORT -> (tech.ema20 - tech.lastClose) / atrSafe
@@ -621,7 +642,25 @@ object TriBrainConsensusEngine {
             technicalQualityScore = techQualityScore,
             genesisQualityScore = genesisQualityScore,
             historicalQualityScore = histQualityScore,
-            weightRationaleFa = weightRationaleFa
+            weightRationaleFa = weightRationaleFa,
+            participatingBrains = buildList {
+                add("TECHNICAL")
+                add("GENESIS")
+                if (histActive) add("HISTORICAL")
+            },
+            unavailableBrains = buildList {
+                if (!histActive) add("HISTORICAL")
+            },
+            brainDirections = mapOf(
+                "TECHNICAL" to tech.direction,
+                "GENESIS" to genesis.direction,
+                "HISTORICAL" to historical.direction
+            ),
+            brainStatuses = mapOf(
+                "TECHNICAL" to "VALID",
+                "GENESIS" to "VALID",
+                "HISTORICAL" to (if (histActive) "VALIDATED_PURGED_OOS" else historical.validationStatus)
+            )
         )
         return consensus to finalPlan
     }

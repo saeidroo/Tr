@@ -40,6 +40,19 @@ class AppPreferencesRepository(private val context: Context) {
         private val KEY_ALERT_HISTORY_JSON = stringPreferencesKey("alert_history_json")
         private val KEY_CACHED_LIFECYCLES_JSON = stringPreferencesKey("cached_radar_lifecycles_json")
         private val KEY_TERMS_ACCEPTED = booleanPreferencesKey("terms_accepted_v1")
+        const val LIFECYCLE_CACHE_TTL_MS = 30L * 60L * 1000L
+
+        internal fun encodeLifecycleEntry(stage: String, timestampMs: Long): String = "${stage.trim().uppercase()}|$timestampMs"
+
+        internal fun decodeValidLifecycleEntry(raw: String?, nowMs: Long, ttlMs: Long = LIFECYCLE_CACHE_TTL_MS): String? {
+            if (raw.isNullOrBlank()) return null
+            val parts = raw.split("|")
+            if (parts.size != 2) return null // Reject legacy entries without timestamp!
+            val stage = parts[0].trim().uppercase()
+            val ts = parts[1].toLongOrNull() ?: return null
+            if (ts <= 0L || ts > nowMs + 60_000L || (nowMs - ts) > ttlMs) return null
+            return stage
+        }
 
         internal fun encodeStringMap(map: Map<String, String>): String {
             val obj = JSONObject()
@@ -128,9 +141,12 @@ class AppPreferencesRepository(private val context: Context) {
         context.stormPreferencesDataStore.edit { it[KEY_TERMS_ACCEPTED] = accepted }
     }
 
-    suspend fun saveCachedLifecycles(lifecyclesBySymbol: Map<String, String>) {
+    suspend fun saveCachedLifecycles(lifecyclesBySymbol: Map<String, String>, savedAtMs: Long = System.currentTimeMillis()) {
+        val timestamped = lifecyclesBySymbol.mapValues { (_, raw) ->
+            if (raw.contains("|")) raw else encodeLifecycleEntry(raw, savedAtMs)
+        }
         context.stormPreferencesDataStore.edit {
-            it[KEY_CACHED_LIFECYCLES_JSON] = encodeStringMap(lifecyclesBySymbol)
+            it[KEY_CACHED_LIFECYCLES_JSON] = encodeStringMap(timestamped)
         }
     }
 

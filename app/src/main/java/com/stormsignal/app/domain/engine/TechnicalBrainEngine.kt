@@ -3,6 +3,7 @@ package com.stormsignal.app.domain.engine
 import com.stormsignal.app.domain.model.BacktestResult
 import com.stormsignal.app.domain.model.BacktestTrade
 import com.stormsignal.app.domain.model.Candle
+import com.stormsignal.app.domain.model.EngineHealthStatus
 import com.stormsignal.app.domain.model.FairValueGap
 import com.stormsignal.app.domain.model.FutureProjectionPoint
 import com.stormsignal.app.domain.model.IndicatorValidityStatus
@@ -631,9 +632,18 @@ object TechnicalBrainEngine {
                 else -> neutralCount++
             }
         }
-        val avgSigned = if (totalWeight > 0.0) weightedSum / totalWeight else 0.0
+        val engineHealthStatuses = LinkedHashMap<String, EngineHealthStatus>(engines.size)
+        for (e in engines) {
+            engineHealthStatuses[e.id] = when {
+                e.confidence > 0.0 && e.signedSignal.isFinite() && e.score0To10.isFinite() -> EngineHealthStatus.ACTIVE_VALID
+                e.detailFa.contains("نامعتبر") -> EngineHealthStatus.INVALID_DATA
+                else -> EngineHealthStatus.DISABLED
+            }
+        }
+        val insufficientData = activeEngineCount == 0 || totalWeight <= 0.0
+        val avgSigned = if (!insufficientData) weightedSum / totalWeight else Double.NaN
 
-        // Compute 5-Pillar Category Scores (0..10) from the active engines
+        // Compute 5-Pillar Category Scores (0..10) from ACTIVE engines only; empty pillar -> NaN (never fake 5.0)
         val pillarOrder = listOf("روند", "ساختار", "SMC", "مومنتوم", "حجم")
         val pillarSignedMap = LinkedHashMap<String, Double>()
         val pillarScores = LinkedHashMap<String, Double>()
@@ -643,20 +653,28 @@ object TechnicalBrainEngine {
             } else {
                 engines.filter { it.confidence > 0.0 && it.signedSignal.isFinite() && it.category == p }
             }
-            val pSigned = if (group.isNotEmpty()) group.map { it.signedSignal }.average() else 0.0
-            pillarSignedMap[p] = pSigned
-            pillarScores[p] = IndicatorMath.clamp(5.0 + pSigned * 4.8, 0.2, 9.8)
+            if (group.isNotEmpty()) {
+                val pSigned = group.map { it.signedSignal }.average()
+                pillarSignedMap[p] = pSigned
+                pillarScores[p] = IndicatorMath.clamp(5.0 + pSigned * 4.8, 0.2, 9.8)
+            } else {
+                pillarSignedMap[p] = Double.NaN
+                pillarScores[p] = Double.NaN
+            }
         }
 
-        // Multi-Pillar Confluence Boost & Low-Volume Trap Damping
-        val pTrend = pillarSignedMap["روند"] ?: 0.0
-        val pStruct = pillarSignedMap["ساختار"] ?: 0.0
-        val pMom = pillarSignedMap["مومنتوم"] ?: 0.0
-        val pVol = pillarSignedMap["حجم"] ?: 0.0
-        val allCoreBull = pTrend >= 0.22 && pStruct >= 0.18 && pMom >= 0.18 && pVol >= 0.15
-        val allCoreBear = pTrend <= -0.22 && pStruct <= -0.18 && pMom <= -0.18 && pVol <= -0.15
-        val priceDir = (pTrend + pStruct) * 0.5
-        val volumeTrap = (priceDir >= 0.28 && pVol <= -0.18) || (priceDir <= -0.28 && pVol >= 0.18)
+        // Multi-Pillar Confluence Boost & Low-Volume Trap Damping (strictly finite checks)
+        val pTrend = pillarSignedMap["روند"]?.takeIf { it.isFinite() }
+        val pStruct = pillarSignedMap["ساختار"]?.takeIf { it.isFinite() }
+        val pMom = pillarSignedMap["مومنتوم"]?.takeIf { it.isFinite() }
+        val pVol = pillarSignedMap["حجم"]?.takeIf { it.isFinite() }
+        val allCoreBull = pTrend != null && pStruct != null && pMom != null && pVol != null &&
+            pTrend >= 0.22 && pStruct >= 0.18 && pMom >= 0.18 && pVol >= 0.15
+        val allCoreBear = pTrend != null && pStruct != null && pMom != null && pVol != null &&
+            pTrend <= -0.22 && pStruct <= -0.18 && pMom <= -0.18 && pVol <= -0.15
+        val priceDir = if (pTrend != null && pStruct != null) (pTrend + pStruct) * 0.5 else Double.NaN
+        val volumeTrap = priceDir.isFinite() && pVol != null &&
+            ((priceDir >= 0.28 && pVol <= -0.18) || (priceDir <= -0.28 && pVol >= 0.18))
 
         val pillarFactor = when {
             allCoreBull || allCoreBear -> 1.07
@@ -795,16 +813,25 @@ object TechnicalBrainEngine {
         val powerConflict = if (powerConflictRatio > 0.28) ((powerConflictRatio - 0.28) * 0.55).coerceAtMost(0.16) else 0.0
         val contradictionPenalty = (countConflict + powerConflict).coerceAtMost(0.32)
 
-        val adjustedSigned = StrictIndicatorMath.clampOrNull(
-            avgSigned * pillarFactor * tradeGradeFactor * (1.0 - contradictionPenalty),
-            -1.0,
-            1.0
-        ) ?: 0.0
+        val adjustedSigned = if (insufficientData || !avgSigned.isFinite()) {
+            Double.NaN
+        } else {
+            StrictIndicatorMath.clampOrNull(
+                avgSigned * pillarFactor * tradeGradeFactor * (1.0 - contradictionPenalty),
+                -1.0,
+                1.0
+            ) ?: Double.NaN
+        }
 
-        val score10 = StrictIndicatorMath.clampOrNull(5.0 + adjustedSigned * 4.8, 0.2, 9.8) ?: 5.0
-        val score100 = score10 * 10.0
+        val score10 = if (!insufficientData && adjustedSigned.isFinite()) {
+            StrictIndicatorMath.clampOrNull(5.0 + adjustedSigned * 4.8, 0.2, 9.8) ?: Double.NaN
+        } else {
+            Double.NaN
+        }
+        val score100 = if (score10.isFinite()) score10 * 10.0 else Double.NaN
 
-        val techCleanRegime = atrValid &&
+        val techCleanRegime = !insufficientData &&
+            atrValid &&
             ichiValid &&
             erValid && priceActionSnap.efficiencyRatio >= 0.32 &&
             chopValid && priceActionSnap.choppinessIndex <= 48.0 &&
@@ -828,19 +855,23 @@ object TechnicalBrainEngine {
             !fakeoutOpposesSignal
 
         val direction = when {
-            techCleanRegime && adjustedSigned >= 0.14 && bullCount >= bearCount + 2 -> SignalDirection.LONG
-            techCleanRegime && adjustedSigned <= -0.14 && bearCount >= bullCount + 2 -> SignalDirection.SHORT
+            techCleanRegime && adjustedSigned.isFinite() && adjustedSigned >= 0.14 && bullCount >= bearCount + 2 -> SignalDirection.LONG
+            techCleanRegime && adjustedSigned.isFinite() && adjustedSigned <= -0.14 && bearCount >= bullCount + 2 -> SignalDirection.SHORT
             else -> SignalDirection.NEUTRAL
         }
 
         val agreement = if (activeEngineCount > 0) max(bullCount, bearCount).toDouble() / activeEngineCount.toDouble() else 0.0
-        val powerDominance = abs(bullPower - bearPower) / totalPower
-        val confidence = IndicatorMath.clamp(
-            (agreement * 0.45 + powerDominance * 0.25 + abs(adjustedSigned) * 0.30 - contradictionPenalty * 0.45) * 100.0 *
-                (if (ichiValid && ichimokuSnap.priceVsCloud == "INSIDE" && chopValid && priceActionSnap.choppinessIndex > 60.0) 0.85 else 1.0),
-            15.0,
-            96.0
-        )
+        val powerDominance = if (!insufficientData) abs(bullPower - bearPower) / totalPower else 0.0
+        val confidence = if (insufficientData || !adjustedSigned.isFinite()) {
+            0.0
+        } else {
+            IndicatorMath.clamp(
+                (agreement * 0.45 + powerDominance * 0.25 + abs(adjustedSigned) * 0.30 - contradictionPenalty * 0.45) * 100.0 *
+                    (if (ichiValid && ichimokuSnap.priceVsCloud == "INSIDE" && chopValid && priceActionSnap.choppinessIndex > 60.0) 0.85 else 1.0),
+                0.0,
+                96.0
+            )
+        }
 
         return TechnicalBrainResult(
             direction = direction,
@@ -917,7 +948,11 @@ object TechnicalBrainEngine {
             ),
             atrValid = atrValid,
             volumeConfirmationStatus = volConfirmStatus,
-            dataCoveragePct = (activeEngineCount.toDouble() / engines.size.coerceAtLeast(1).toDouble()) * 100.0
+            dataCoveragePct = (activeEngineCount.toDouble() / engines.size.coerceAtLeast(1).toDouble()) * 100.0,
+            insufficientData = insufficientData,
+            activeEngineCount = activeEngineCount,
+            disabledEngineCount = engines.size - activeEngineCount,
+            engineHealthStatuses = engineHealthStatuses
         )
     }
 

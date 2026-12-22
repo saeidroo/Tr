@@ -122,17 +122,28 @@ object Genesis64Engine {
             if (scale > 1e-9) tanh(diff / scale) else Double.NaN
         } else Double.NaN
 
-        // Relative strength vs BTC (both 5-bar short impulse and 20-bar medium trend)
-        val hasBtc5 = btcBars != null && btcBars.size > 6
-        val hasBtc20 = btcBars != null && btcBars.size > 21
-        val btcRet5 = if (hasBtc5) {
-            (btcBars.last().close - btcBars[btcBars.size - 6].close) / btcBars[btcBars.size - 6].close.coerceAtLeast(1e-9)
+        // Relative strength vs BTC — STRICT exact UTC timestamp alignment (zero raw index comparison!)
+        val btcCloseByTime = if (!btcBars.isNullOrEmpty()) {
+            val map = HashMap<Long, Double>(btcBars.size)
+            for (b in btcBars) {
+                if (b.timeSec > 0L && b.close.isFinite() && b.close > 0.0) {
+                    map[b.timeSec] = b.close
+                }
+            }
+            map
+        } else emptyMap()
+        val lastBarTime = closedBars.last().timeSec
+        val btcNowClose = btcCloseByTime[lastBarTime]
+        val btcPrev5Close = if (hasRet5) btcCloseByTime[closedBars[closedBars.size - 6].timeSec] else null
+        val btcPrev20Close = if (hasRet20) btcCloseByTime[closedBars[closedBars.size - 21].timeSec] else null
+        val btcRet5 = if (btcNowClose != null && btcPrev5Close != null && btcPrev5Close > 0.0) {
+            (btcNowClose - btcPrev5Close) / btcPrev5Close
         } else Double.NaN
-        val btcRet20 = if (hasBtc20) {
-            (btcBars.last().close - btcBars[btcBars.size - 21].close) / btcBars[btcBars.size - 21].close.coerceAtLeast(1e-9)
+        val btcRet20 = if (btcNowClose != null && btcPrev20Close != null && btcPrev20Close > 0.0) {
+            (btcNowClose - btcPrev20Close) / btcPrev20Close
         } else Double.NaN
-        val rs5VsBtc = if (hasRet5 && hasBtc5) ret5 - btcRet5 else Double.NaN
-        val rsVsBtc = if (hasRet20 && hasBtc20) ret20 - btcRet20 else Double.NaN
+        val rs5VsBtc = if (hasRet5 && btcRet5.isFinite()) ret5 - btcRet5 else Double.NaN
+        val rsVsBtc = if (hasRet20 && btcRet20.isFinite()) ret20 - btcRet20 else Double.NaN
 
         // Real MTF ratio
         val mtfBull = mtfAlignments.count { it.available && it.direction == SignalDirection.LONG }

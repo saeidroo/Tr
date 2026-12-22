@@ -90,19 +90,25 @@ class OpportunityAlertWorker(
                         mtfAlignments = emptyList(),
                         news = unavailableNews
                     )
-                    val cachedStage = prefs.cachedLifecycles[batch.canonicalSymbol]
-                        ?.let { raw -> runCatching { OpportunityLifecycle.valueOf(raw) }.getOrNull() }
-                        ?: OpportunityLifecycle.INSUFFICIENT_EVIDENCE
-                    val lifecycle = if (consensus.rejectionCodes.isNotEmpty()) {
-                        OpportunityLifecycle.FAILED
-                    } else {
-                        cachedStage
+                    val freshCachedStage = AppPreferencesRepository.decodeValidLifecycleEntry(
+                        raw = prefs.cachedLifecycles[batch.canonicalSymbol],
+                        nowMs = nowMs
+                    )?.let { raw -> runCatching { OpportunityLifecycle.valueOf(raw) }.getOrNull() }
+
+                    val hasFreshData = batch.closedBars.size >= 60 && tech.atrValid && !tech.insufficientData
+                    val liveLifecycle = when {
+                        !hasFreshData -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
+                        consensus.rejectionCodes.isNotEmpty() -> OpportunityLifecycle.FAILED
+                        consensus.direction == com.stormsignal.app.domain.model.SignalDirection.NEUTRAL -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
+                        tech.priceAction.bosBodyConfirmed && consensus.confidence0To100 >= 60.0 -> OpportunityLifecycle.CONFIRMED
+                        consensus.confidence0To100 >= 52.0 && freshCachedStage != OpportunityLifecycle.FAILED -> OpportunityLifecycle.EARLY
+                        else -> freshCachedStage ?: OpportunityLifecycle.INSUFFICIENT_EVIDENCE
                     }
                     evaluatedInputs.add(
                         OpportunityAlertPolicy.OpportunityAlertInput(
                             symbol = batch.canonicalSymbol,
                             direction = consensus.direction,
-                            lifecycle = lifecycle,
+                            lifecycle = liveLifecycle,
                             confidence0To100 = consensus.confidence0To100,
                             verdict = consensus.verdict,
                             rejectionCodes = consensus.rejectionCodes,
@@ -112,6 +118,10 @@ class OpportunityAlertWorker(
                         )
                     )
                 }
+            }
+            if (evaluatedInputs.isNotEmpty()) {
+                val freshMap = evaluatedInputs.associate { it.symbol to it.lifecycle.name }
+                prefsRepo.saveCachedLifecycles(freshMap, savedAtMs = nowMs)
             }
         }
 

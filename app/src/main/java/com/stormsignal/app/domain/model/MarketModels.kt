@@ -310,7 +310,11 @@ data class TechnicalBrainResult(
     val indicatorValidity: Map<String, IndicatorValidityStatus> = emptyMap(),
     val atrValid: Boolean = atr14.isFinite() && atr14 > 0.0,
     val volumeConfirmationStatus: VolumeConfirmationStatus = VolumeConfirmationStatus.VOLUME_UNAVAILABLE,
-    val dataCoveragePct: Double = 100.0
+    val dataCoveragePct: Double = 100.0,
+    val insufficientData: Boolean = false,
+    val activeEngineCount: Int = engines.count { it.confidence > 0.0 && it.signedSignal.isFinite() },
+    val disabledEngineCount: Int = engines.count { it.confidence <= 0.0 || !it.signedSignal.isFinite() },
+    val engineHealthStatuses: Map<String, EngineHealthStatus> = emptyMap()
 ) {
     fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
 }
@@ -652,7 +656,12 @@ data class RadarCandidate(
     val huntGrade: String = "B", // S, A, B, C
     val isBaseBreakout: Boolean = false,
     val lifecycle: OpportunityLifecycle = OpportunityLifecycle.INSUFFICIENT_EVIDENCE,
-    val genesisAudit: GenesisCandidateAudit? = null
+    val genesisAudit: GenesisCandidateAudit? = null,
+    val radarModelValidated: Boolean = false,
+    val radarModelWeightApplied: Double = 0.0,
+    val radarModelVersion: String = "",
+    val radarValidationStatus: String = "UNVALIDATED_BASELINE",
+    val factorBreakdown: RadarFactorBreakdown? = null
 )
 
 data class MarketTrendPulse(
@@ -749,7 +758,11 @@ data class UnifiedConsensus(
     val technicalQualityScore: Double = Double.NaN,
     val genesisQualityScore: Double = Double.NaN,
     val historicalQualityScore: Double = Double.NaN,
-    val weightRationaleFa: String = ""
+    val weightRationaleFa: String = "",
+    val participatingBrains: List<String> = emptyList(),
+    val unavailableBrains: List<String> = emptyList(),
+    val brainDirections: Map<String, SignalDirection> = emptyMap(),
+    val brainStatuses: Map<String, String> = emptyMap()
 )
 
 data class ForecastScenario(
