@@ -151,13 +151,17 @@ fun StormCard(
 ) {
     val cardShape = RoundedCornerShape(20.dp)
     val effectiveBg = if (containerColor == StormSurface) MaterialTheme.colorScheme.surface else containerColor
-    val effectiveBorder = if (borderColor == StormBorder) MaterialTheme.colorScheme.outlineVariant else borderColor.copy(alpha = 0.55f)
+    val effectiveBorder = when {
+        borderColor == StormBorder -> MaterialTheme.colorScheme.outline
+        borderColor == MaterialTheme.colorScheme.outlineVariant -> MaterialTheme.colorScheme.outline.copy(alpha = 0.72f)
+        else -> borderColor.copy(alpha = 0.65f)
+    }
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = cardShape,
         colors = CardDefaults.cardColors(containerColor = effectiveBg),
         border = BorderStroke(1.dp, effectiveBorder),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         content()
     }

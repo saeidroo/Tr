@@ -61,6 +61,7 @@ import com.stormsignal.app.domain.engine.TechnicalBrainEngine
 import com.stormsignal.app.domain.model.RadarEpisode
 import com.stormsignal.app.domain.model.SignalDirection
 import com.stormsignal.app.ui.StormUiState
+import com.stormsignal.app.ui.theme.StormTheme
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.material3.HorizontalDivider
@@ -220,9 +221,14 @@ fun LabToolsScreen(
                         }
                     }
                     Spacer(Modifier.height(6.dp))
-                    StormCard {
+                    val tfValidated = com.stormsignal.app.domain.engine.HistoricalBrainEngine.isValidatedForTimeframe(h, selectedTf)
+                    val histCardBorder = when {
+                        tfValidated -> StormTheme.colors.bull
+                        h.metrics.validationStatus == "INSUFFICIENT_VALIDATION" -> StormTheme.colors.bear
+                        else -> StormTheme.colors.warn
+                    }
+                    StormCard(borderColor = histCardBorder) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val tfValidated = com.stormsignal.app.domain.engine.HistoricalBrainEngine.isValidatedForTimeframe(h, selectedTf)
                             val valPillText = when {
                                 tfValidated -> "[$selectedTf] اعتبارسنجی Purged OOS معتبر"
                                 h.metrics.validationStatus == "INSUFFICIENT_VALIDATION" -> "[$selectedTf] INSUFFICIENT_VALIDATION (بدون رأی)"
@@ -436,10 +442,10 @@ fun LabToolsScreen(
                         subtitle = "تمام آستانه‌ها نرمال‌شده با ATR برای دقت یکسان در 15m تا 1w"
                     )
                     Spacer(Modifier.height(4.dp))
-                    StormCard {
+                    val radarValidated = rm.metrics.validationStatus == "VALIDATED_PURGED_OOS"
+                    val radarStatusCol = if (radarValidated) BullEmeraldGlow else WarnAmber
+                    StormCard(borderColor = if (radarValidated) StormTheme.colors.bull else StormTheme.colors.warn) {
                         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            val radarValidated = rm.metrics.validationStatus == "VALIDATED_PURGED_OOS"
-                            val radarStatusCol = if (radarValidated) BullEmeraldGlow else WarnAmber
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,

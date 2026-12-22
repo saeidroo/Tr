@@ -1,23 +1,45 @@
 package com.stormsignal.app.ui.components
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.stormsignal.app.domain.engine.TechnicalBrainEngine
 import com.stormsignal.app.domain.model.DataQualityStatus
@@ -39,10 +61,12 @@ import com.stormsignal.app.ui.theme.StormSurfaceHighest
 import com.stormsignal.app.ui.theme.StormTextMuted
 import com.stormsignal.app.ui.theme.StormTextPrimary
 import com.stormsignal.app.ui.theme.StormTextSecondary
+import com.stormsignal.app.ui.theme.StormTheme
 import com.stormsignal.app.ui.theme.WarnAmber
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 private fun techDirColor(dir: TechnicalDirection): Color = when (dir) {
     TechnicalDirection.LONG -> BullEmerald
@@ -286,15 +310,50 @@ fun MultiTimeframeMatrixCard(decision: MultiTimeframeDecision) {
     }
 }
 
+private fun formatUtcShortDate(timeSec: Long): String {
+    if (timeSec <= 0L) return "—"
+    return SimpleDateFormat("yyyy-MM-dd HH:mm'Z'", Locale.US).apply {
+        timeZone = TimeZone.getTimeZone("UTC")
+    }.format(Date(timeSec * 1000L))
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BacktestValidationCard(report: FullBacktestReport) {
+fun BacktestValidationCard(
+    report: FullBacktestReport,
+    isProMode: Boolean = true
+) {
+    val c = StormTheme.colors
+    val context = LocalContext.current
+    var expanded by remember(isProMode) { mutableStateOf(isProMode) }
+    var copiedHash by remember(report.datasetSha256) { mutableStateOf(false) }
+
     val isValid = report.validationStatus == ValidationGateStatus.VALIDATED
-    val badgeCol = if (isValid) BullEmerald else WarnAmber
+    val badgeCol = when (report.validationStatus) {
+        ValidationGateStatus.VALIDATED -> c.bull
+        ValidationGateStatus.INSUFFICIENT_VALIDATION -> c.warn
+        ValidationGateStatus.MISSING_DATASET,
+        ValidationGateStatus.INVALID_DATASET,
+        ValidationGateStatus.DATA_LEAKAGE_DETECTED,
+        ValidationGateStatus.PURGE_FAILED,
+        ValidationGateStatus.VALIDATION_FAILED -> c.bear
+    }
+    val statusBg = when (report.validationStatus) {
+        ValidationGateStatus.VALIDATED -> c.bullSoft
+        ValidationGateStatus.INSUFFICIENT_VALIDATION -> c.warnSoft
+        else -> c.bearSoft
+    }
+    val statusTextCol = when (report.validationStatus) {
+        ValidationGateStatus.VALIDATED -> c.bullOnSoft
+        ValidationGateStatus.INSUFFICIENT_VALIDATION -> c.warnOnSoft
+        else -> c.bearOnSoft
+    }
+
     StormCard(
         modifier = Modifier.testTag("full_backtest_validation_card"),
-        borderColor = badgeCol.copy(alpha = 0.4f)
+        borderColor = badgeCol
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -303,38 +362,228 @@ fun BacktestValidationCard(report: FullBacktestReport) {
                 Text(
                     text = "بکتست هم‌موتور ضدبازترسیم (Walk-Forward)",
                     style = MaterialTheme.typography.titleSmall,
-                    color = StormTextPrimary,
-                    fontWeight = FontWeight.Bold
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
                 )
-                StatusChip(report.validationStatus.name, badgeCol)
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = statusBg,
+                    border = BorderStroke(1.dp, badgeCol.copy(alpha = 0.5f)),
+                    modifier = Modifier.testTag("backtest_status_badge")
+                ) {
+                    Text(
+                        text = report.validationStatus.name,
+                        style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize, fontWeight = FontWeight.Bold),
+                        color = statusTextCol,
+                        maxLines = 1,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
             }
             Text(
                 text = report.engineScopeFa,
                 style = MaterialTheme.typography.labelSmall,
-                color = AccentCyan
+                color = c.infoOnSoft
             )
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricCell("معاملات OOS", "${report.oosTrades}", StormTextPrimary, Modifier.weight(1f))
+                MetricCell("معاملات OOS", "${report.oosTrades}", MaterialTheme.colorScheme.onSurface, Modifier.weight(1f))
                 val oosPfText = if (report.oosProfitFactor.isFinite()) "%.2f".format(report.oosProfitFactor) else "—"
-                val oosPfCol = if (report.oosProfitFactor.isFinite() && report.oosProfitFactor >= 1.5) BullEmerald else WarnAmber
+                val oosPfCol = if (report.oosProfitFactor.isFinite() && report.oosProfitFactor >= 1.5) c.bullOnSoft else c.warnOnSoft
                 MetricCell("PF (OOS)", oosPfText, oosPfCol, Modifier.weight(1f))
-                MetricCell("برد", "${"%.1f".format(report.winRatePct)}%", AccentCyan, Modifier.weight(1f))
-                MetricCell("Max DD", "${"%.1f".format(report.maxDrawdownPct)}%", BearCrimson, Modifier.weight(1f))
+                MetricCell("برد", "${"%.1f".format(report.winRatePct)}%", c.infoOnSoft, Modifier.weight(1f))
+                MetricCell("Max DD", "${"%.1f".format(report.maxDrawdownPct)}%", c.bearOnSoft, Modifier.weight(1f))
             }
-            Text(
-                text = "فولدها: ${report.walkForwardFolds} · Sharpe: ${"%.2f".format(report.sharpeRatio)} · Sortino: ${"%.2f".format(report.sortinoRatio)} · Avg R: ${"%+.2f".format(report.avgRMultiple)} · MAE/MFE: ${"%.2f".format(report.avgMaePct)}%/${"%.2f".format(report.avgMfePct)}% · Purge: ${report.purgeBars} کندل",
-                style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
-                color = StormTextSecondary
-            )
-            if (report.missingContextFa.isNotBlank()) {
-                Text(
-                    text = "محدودیت بازپخش: ${report.missingContextFa}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = StormTextMuted
-                )
+
+            if (!isProMode) {
+                OutlinedButton(
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("backtest_toggle_details_button"),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Icon(
+                        if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (expanded) "بستن جزئیات ممیزی OOS" else "نمایش جزئیات کامل OOS و SHA-256")
+                }
             }
+
+            AnimatedVisibility(visible = isProMode || expanded) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("backtest_pro_details"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    // Independent LONG / SHORT resolved trade counts vs >= 200 gate
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val longOk = report.longResolvedTrades >= 200
+                        val shortOk = report.shortResolvedTrades >= 200
+                        MetricCell(
+                            "LONG OOS (≥200)",
+                            "${report.longResolvedTrades}",
+                            if (longOk) c.bullOnSoft else c.warnOnSoft,
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "SHORT OOS (≥200)",
+                            "${report.shortResolvedTrades}",
+                            if (shortOk) c.bullOnSoft else c.warnOnSoft,
+                            Modifier.weight(1f)
+                        )
+                        MetricCell(
+                            "کارمزد/اسلیپیج",
+                            "${"%.2f".format(report.feeSlippagePctPerTrade)}%",
+                            c.textMuted,
+                            Modifier.weight(1f)
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val purgeCol = if (report.purgedSplitVerified) c.bullOnSoft else c.bearOnSoft
+                        val purgeBg = if (report.purgedSplitVerified) c.bullSoft else c.bearSoft
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = purgeBg,
+                            border = BorderStroke(1.dp, purgeCol.copy(alpha = 0.4f))
+                        ) {
+                            Text(
+                                text = if (report.purgedSplitVerified) "Purge تأییدشده (${report.purgeBars} کندل)" else "Purge تأییدنشده",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = purgeCol,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        if (report.datasetVersion.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = c.neutralSoft,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Text(
+                                    text = "دیتاست: ${report.datasetVersion}",
+                                    style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // Dataset SHA-256 fingerprint panel
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val hashText = if (report.datasetSha256.isNotBlank()) {
+                                if (report.datasetSha256.length > 24) {
+                                    "${report.datasetSha256.take(16)}…${report.datasetSha256.takeLast(8)}"
+                                } else {
+                                    report.datasetSha256
+                                }
+                            } else {
+                                "ناموجود"
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (copiedHash) "اثرانگشت SHA-256 کپی شد" else "اثرانگشت دیتاست (SHA-256)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (copiedHash) c.bullOnSoft else c.textMuted
+                                )
+                                Text(
+                                    text = hashText,
+                                    style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.testTag("backtest_sha256_text")
+                                )
+                            }
+                            if (report.datasetSha256.isNotBlank()) {
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.setPrimaryClip(ClipData.newPlainText("dataset_sha256", report.datasetSha256))
+                                        copiedHash = true
+                                    },
+                                    modifier = Modifier.testTag("backtest_copy_sha256_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "کپی SHA-256",
+                                        tint = c.infoOnSoft,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "فولدها: ${report.walkForwardFolds} · Sharpe: ${"%.2f".format(report.sharpeRatio)} · Sortino: ${"%.2f".format(report.sortinoRatio)} · Avg R: ${"%+.2f".format(report.avgRMultiple)} · MAE/MFE: ${"%.2f".format(report.avgMaePct)}%/${"%.2f".format(report.avgMfePct)}%",
+                        style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    if (report.folds.isNotEmpty()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "بازه‌های زمانی UTC فولدهای OOS:",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                report.folds.forEachIndexed { idx, fold ->
+                                    val purgeLabel = if (fold.purgeVerified) "Purge OK" else "Purge FAIL"
+                                    val foldCol = if (fold.purgeVerified) c.textMuted else c.bearOnSoft
+                                    Text(
+                                        text = "#${idx + 1}: OOS ${formatUtcShortDate(fold.oosStartTimeSec)} → ${formatUtcShortDate(fold.oosEndTimeSec)} · $purgeLabel",
+                                        style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelSmall.fontSize),
+                                        color = foldCol
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (report.missingContextFa.isNotBlank()) {
+                        Text(
+                            text = "محدودیت بازپخش: ${report.missingContextFa}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.textMuted
+                        )
+                    }
+                }
+            }
+
             if (!isValid && report.insufficientReasonFa.isNotBlank()) {
-                Text(report.insufficientReasonFa, style = MaterialTheme.typography.labelSmall, color = WarnAmber)
+                Text(report.insufficientReasonFa, style = MaterialTheme.typography.labelSmall, color = statusTextCol)
             }
         }
     }
@@ -391,20 +640,22 @@ private fun rememberTimeStr(tsMs: Long): String {
 @Composable
 private fun MetricCell(title: String, value: String, color: Color, modifier: Modifier = Modifier) {
     Surface(
-        color = StormSurfaceHighest.copy(alpha = 0.55f),
-        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.7f)),
+        shape = RoundedCornerShape(10.dp),
         modifier = modifier
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Text(text = title, style = MaterialTheme.typography.labelSmall, color = StormTextMuted)
+            Text(text = title, style = MaterialTheme.typography.labelSmall, color = StormTheme.colors.textMuted, maxLines = 1)
             Text(
                 text = value,
                 style = MonoNumberStyle.copy(fontSize = MaterialTheme.typography.labelMedium.fontSize),
                 color = color,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
             )
         }
     }

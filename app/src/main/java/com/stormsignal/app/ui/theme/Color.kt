@@ -3,31 +3,31 @@ package com.stormsignal.app.ui.theme
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
-// Matte Institutional Dark Palette (Default — high contrast, zero neon glare)
-val StormBgDeep = Color(0xFF0B1018)
-val StormBgAuroraTop = Color(0xFF0E1520)
-val StormBgAuroraMid = Color(0xFF0B1018)
-val StormSurface = Color(0xFF121A26)
-val StormSurfaceElevated = Color(0xFF182233)
-val StormSurfaceHighest = Color(0xFF1F2B3F)
-val StormBorder = Color(0xFF283548)
-val StormBorderSubtle = Color(0xFF1C2738)
+// Matte Institutional Dark Palette (High-contrast card separation, zero neon glare)
+val StormBgDeep = Color(0xFF070B11)
+val StormBgAuroraTop = Color(0xFF0A101A)
+val StormBgAuroraMid = Color(0xFF070B11)
+val StormSurface = Color(0xFF151E2E)
+val StormSurfaceElevated = Color(0xFF1D293D)
+val StormSurfaceHighest = Color(0xFF26354E)
+val StormBorder = Color(0xFF344662)
+val StormBorderSubtle = Color(0xFF25344B)
 
-val StormTextPrimary = Color(0xFFEDF2F8)
-val StormTextSecondary = Color(0xFFA7B6CA)
-val StormTextMuted = Color(0xFF7D90AA) // >= 4.8:1 on #121A26
+val StormTextPrimary = Color(0xFFF0F5FA)
+val StormTextSecondary = Color(0xFFB3C2D6)
+val StormTextMuted = Color(0xFF889BB6) // >= 5.2:1 on #151E2E
 
-// Matte Institutional Light Palette
-val LightBg = Color(0xFFF3F6FA)
+// Matte Institutional Light Palette (Strong white-on-cool-slate separation)
+val LightBg = Color(0xFFE9EEF5)
 val LightSurface = Color(0xFFFFFFFF)
-val LightSurfaceElevated = Color(0xFFF8FAFD)
-val LightSurfaceHighest = Color(0xFFEBF0F6)
-val LightBorder = Color(0xFFD0D9E6)
-val LightBorderSubtle = Color(0xFFE3E9F2)
+val LightSurfaceElevated = Color(0xFFF3F6FB)
+val LightSurfaceHighest = Color(0xFFE2E8F2)
+val LightBorder = Color(0xFFBAC6D9)
+val LightBorderSubtle = Color(0xFFCDD6E4)
 
-val LightTextPrimary = Color(0xFF101828)
-val LightTextSecondary = Color(0xFF475467)
-val LightTextMuted = Color(0xFF667085) // >= 4.7:1 on #FFFFFF
+val LightTextPrimary = Color(0xFF0D1524)
+val LightTextSecondary = Color(0xFF3B485B)
+val LightTextMuted = Color(0xFF56657A) // >= 5.5:1 on #FFFFFF
 
 // Semantic Colors — Dark Mode
 val BullEmerald = Color(0xFF22B086)

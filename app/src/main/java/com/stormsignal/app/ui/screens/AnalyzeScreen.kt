@@ -72,6 +72,9 @@ import com.stormsignal.app.R
 import com.stormsignal.app.data.ai.DeepAuditUiState
 import com.stormsignal.app.data.network.MarketDataRepository
 import com.stormsignal.app.domain.engine.TechnicalBrainEngine
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import com.stormsignal.app.domain.model.EngineHealthStatus
 import com.stormsignal.app.domain.model.SignalDirection
 import com.stormsignal.app.ui.StormUiState
 import com.stormsignal.app.ui.components.CarbonMasterForecastCard
@@ -655,6 +658,54 @@ fun AnalyzeScreen(
                         }
                     }
 
+                    // Compact transparency strip (visible in both Simple & Pro modes)
+                    val techHealthyCount = analysis.technical.activeEngineCount
+                    val techDisabledCount = analysis.technical.disabledEngineCount
+                    val techHealthSummaryText = if (analysis.technical.insufficientData) {
+                        "تکنیکال: INSUFFICIENT_DATA"
+                    } else {
+                        "تکنیکال: $techHealthyCount فعال / $techDisabledCount غیرفعال"
+                    }
+                    val techHealthSummaryCol = if (analysis.technical.insufficientData) cTheme.bearOnSoft else if (techDisabledCount > 0) cTheme.warnOnSoft else cTheme.bullOnSoft
+                    val techHealthSummaryBg = if (analysis.technical.insufficientData) cTheme.bearSoft else if (techDisabledCount > 0) cTheme.warnSoft else cTheme.bullSoft
+                    val partCount = c.participatingBrains.size
+                    val unavailCount = c.unavailableBrains.size
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("analyze_transparency_summary_strip"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = cTheme.infoSoft,
+                            border = BorderStroke(1.dp, cTheme.info.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("consensus_participation_chip")
+                        ) {
+                            Text(
+                                text = if (unavailCount > 0) "مغزهای فعال: $partCount · ناموجود: $unavailCount" else "مغزهای فعال: $partCount/3",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = cTheme.infoOnSoft,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = techHealthSummaryBg,
+                            border = BorderStroke(1.dp, techHealthSummaryCol.copy(alpha = 0.45f)),
+                            modifier = Modifier.testTag("tech_health_summary_chip")
+                        ) {
+                            Text(
+                                text = techHealthSummaryText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                color = techHealthSummaryCol,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
                     // Progressive Disclosure toggle for brain shares, raw bars & Genesis link
                     if (!isProMode) {
                         OutlinedButton(
@@ -715,6 +766,55 @@ fun AnalyzeScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = WarnAmberGlow
                                 )
+                            }
+
+                            if (c.brainDirections.isNotEmpty() || c.brainStatuses.isNotEmpty() || c.unavailableBrains.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("consensus_brains_detail_panel")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "وضعیت مشارکت مغزها در اجماع:",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        @OptIn(ExperimentalLayoutApi::class)
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val allBrains = listOf("TECHNICAL", "GENESIS", "HISTORICAL")
+                                            allBrains.forEach { brain ->
+                                                val active = brain in c.participatingBrains
+                                                val bDir = c.brainDirections[brain]
+                                                val bStatus = c.brainStatuses[brain] ?: if (active) "ACTIVE" else "UNAVAILABLE"
+                                                val bg = if (active) cTheme.bullSoft else cTheme.warnSoft
+                                                val fg = if (active) cTheme.bullOnSoft else cTheme.warnOnSoft
+                                                Surface(
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = bg,
+                                                    border = BorderStroke(1.dp, fg.copy(alpha = 0.4f))
+                                                ) {
+                                                    val dirLabel = bDir?.let { " (${it.labelFa})" } ?: ""
+                                                    Text(
+                                                        text = "$brain: $bStatus$dirLabel",
+                                                        style = MonoNumberStyle.copy(fontSize = 10.sp),
+                                                        color = fg,
+                                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if (c.vetoReasonsFa.isNotEmpty()) {
@@ -961,7 +1061,7 @@ fun AnalyzeScreen(
 
             state.fullBacktestReport?.let { bt ->
                 item {
-                    com.stormsignal.app.ui.components.BacktestValidationCard(report = bt)
+                    com.stormsignal.app.ui.components.BacktestValidationCard(report = bt, isProMode = isProMode)
                 }
             }
 
@@ -1007,6 +1107,43 @@ fun AnalyzeScreen(
                     }
                     Spacer(Modifier.height(6.dp))
                 }
+                if (analysis.technical.engineHealthStatuses.isNotEmpty()) {
+                    val grouped = analysis.technical.engineHealthStatuses.values.groupingBy { it }.eachCount()
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp)
+                            .testTag("tech_engine_health_breakdown"),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        EngineHealthStatus.entries.forEach { st ->
+                            val cnt = grouped[st] ?: 0
+                            if (cnt > 0) {
+                                val (bg, fg) = when (st) {
+                                    EngineHealthStatus.ACTIVE_VALID -> cTheme.bullSoft to cTheme.bullOnSoft
+                                    EngineHealthStatus.ACTIVE_PARTIAL -> cTheme.warnSoft to cTheme.warnOnSoft
+                                    EngineHealthStatus.DISABLED -> cTheme.neutralSoft to cTheme.textMuted
+                                    EngineHealthStatus.INVALID_DATA,
+                                    EngineHealthStatus.COMPUTATION_ERROR -> cTheme.bearSoft to cTheme.bearOnSoft
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = bg,
+                                    border = BorderStroke(1.dp, fg.copy(alpha = 0.4f))
+                                ) {
+                                    Text(
+                                        text = "${st.name}: $cnt",
+                                        style = MonoNumberStyle.copy(fontSize = 10.sp),
+                                        color = fg,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 val displayed = if (showAllEngines) analysis.technical.engines else analysis.technical.engines.take(6)
                 NeonTableContainer(accentColor = NeonCyan) {
                     NeonTableHeader(
@@ -1015,6 +1152,7 @@ fun AnalyzeScreen(
                     )
                     displayed.forEachIndexed { idx, eng ->
                         val engValid = eng.score0To10.isFinite()
+                        val engHealth = analysis.technical.engineHealthStatuses[eng.id]
                         val col = when {
                             !engValid -> StormTextSecondary
                             eng.score0To10 >= 5.6 -> NeonEmerald
@@ -1030,7 +1168,34 @@ fun AnalyzeScreen(
                         }
                         NeonTableRow(index = idx, accentColor = catCol) {
                             Column(modifier = Modifier.weight(2.5f)) {
-                                Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        eng.nameFa,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = StormTextPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    engHealth?.let { st ->
+                                        val hCol = when (st) {
+                                            EngineHealthStatus.ACTIVE_VALID -> cTheme.bullOnSoft
+                                            EngineHealthStatus.ACTIVE_PARTIAL -> cTheme.warnOnSoft
+                                            EngineHealthStatus.DISABLED -> cTheme.textMuted
+                                            EngineHealthStatus.INVALID_DATA,
+                                            EngineHealthStatus.COMPUTATION_ERROR -> cTheme.bearOnSoft
+                                        }
+                                        Text(
+                                            text = st.name,
+                                            style = MonoNumberStyle.copy(fontSize = 9.sp),
+                                            color = hCol,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                                 Text(eng.detailFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
                             Box(modifier = Modifier.weight(0.85f), contentAlignment = Alignment.Center) {
@@ -1040,7 +1205,7 @@ fun AnalyzeScreen(
                                 NeonColorPill(text = if (engValid) "${"%.1f".format(eng.score0To10)}" else "ناموجود", color = col)
                             }
                         }
-                        if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
+                        if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.5f))
                     }
                 }
             }
