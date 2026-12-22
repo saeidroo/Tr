@@ -243,10 +243,10 @@ class IndicatorMathAndLookaheadTest {
             if (t >= 77) {
                 val pIchi = StrictPriceActionIchimoku.buildChartSeriesStrict(prefix)
                 for (i in 0..t) {
-                    assertEquals("Tenkan mismatch at cut=$t i=$i", fullIchiSeries.tenkanSeries[i] ?: Double.NaN, pIchi.tenkanSeries[i] ?: Double.NaN, 0.0)
-                    assertEquals("Kijun mismatch at cut=$t i=$i", fullIchiSeries.kijunSeries[i] ?: Double.NaN, pIchi.kijunSeries[i] ?: Double.NaN, 0.0)
-                    assertEquals("SpanA mismatch at cut=$t i=$i", fullIchiSeries.spanASeries[i] ?: Double.NaN, pIchi.spanASeries[i] ?: Double.NaN, 0.0)
-                    assertEquals("SpanB mismatch at cut=$t i=$i", fullIchiSeries.spanBSeries[i] ?: Double.NaN, pIchi.spanBSeries[i] ?: Double.NaN, 0.0)
+                    assertEquals("Tenkan mismatch at cut=$t i=$i", fullIchiSeries.tenkanSeries[i], pIchi.tenkanSeries[i], 0.0)
+                    assertEquals("Kijun mismatch at cut=$t i=$i", fullIchiSeries.kijunSeries[i], pIchi.kijunSeries[i], 0.0)
+                    assertEquals("SpanA mismatch at cut=$t i=$i", fullIchiSeries.spanASeries[i], pIchi.spanASeries[i], 0.0)
+                    assertEquals("SpanB mismatch at cut=$t i=$i", fullIchiSeries.spanBSeries[i], pIchi.spanBSeries[i], 0.0)
                 }
             }
 

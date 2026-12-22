@@ -196,9 +196,9 @@ class MasterPromptIntegrityTest {
             "Unvalidated radar model weight must be <= 0.10, was ${candidate.radarModelWeightApplied}",
             candidate.radarModelWeightApplied <= StormRadarEngine.UNVALIDATED_RADAR_MAX_WEIGHT + 1e-9
         )
-        assertNotNull(candidate.factorBreakdown)
-        assertFalse(candidate.factorBreakdown!!.isProfitProbability)
-        assertTrue(candidate.factorBreakdown!!.rankingRationaleFa.isNotBlank())
+        val breakdown = requireNotNull(candidate.factorBreakdown)
+        assertFalse(breakdown.isProfitProbability)
+        assertTrue(breakdown.rankingRationaleFa.isNotBlank())
         assertTrue(candidate.reasonFa.contains("اعتبارسنجی"))
     }
 

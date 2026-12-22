@@ -52,13 +52,9 @@ object OpportunityAlertNotifier {
 
     fun cancelAllAlerts(context: Context) {
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            nm.activeNotifications
-                .filter { it.groupKey?.contains(GROUP_KEY) == true || it.id in 9000..9999 }
-                .forEach { nm.cancel(it.id) }
-        } else {
-            nm.cancelAll()
-        }
+        nm.activeNotifications
+            .filter { it.groupKey?.contains(GROUP_KEY) == true || it.id in 9000..9999 }
+            .forEach { nm.cancel(it.id) }
     }
 
     fun postAlerts(

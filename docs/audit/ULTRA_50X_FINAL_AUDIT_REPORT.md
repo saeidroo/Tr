@@ -62,7 +62,8 @@
   - اجرای ۱: `BUILD SUCCESSFUL in 46s`
   - اجرای ۲ (`--rerun-tasks`): `BUILD SUCCESSFUL in 1m 39s`
   - شمارش دقیق XML: **`TOTAL: 142 tests, 0 failures, 0 errors, 0 skipped`**
-  - Android Lint: **`0 errors, 67 warnings`**
+  - Android Lint: **`0 errors, 41 warnings`** (کاهش از ۶۷ به ۴۱ پس از حذف ۲۲ منبع بلااستفاده، حذف برچسب تکراری `MainActivity`، حذف شرط منسوخ `SDK_INT >= M` و افزودن لایه `monochrome` آیکون‌ها؛ ۴۱ مورد باقی‌مانده فقط اعلان‌های نسخه پین‌شده و شکل آیکون است)
+  - هشدارهای کامپایلر تست: **۰ هشدار** (حذف `!!` و `?:` اضافی در `MasterPromptIntegrityTest` و `IndicatorMathAndLookaheadTest`)
   - Debug APK: `app/build/outputs/apk/debug/app-debug.apk` (`20M`)
 - **تست‌های باقی‌مانده:** اجرای CI روی GitHub Actions واقعی پس از push.
 - **ریسک‌های باقی‌مانده:** وابستگی CI آنلاین به در دسترس بودن Maven Central برای دانلود اولیه Robolectric.
@@ -121,6 +122,8 @@
 - **مشکلات اصلاح‌شده:**
   - حذف ۳ قانون منقضی Firebase / Play Integrity از `app/proguard-rules.pro`.
   - ارتقای نسخه برنامه به `versionName = "1.1.0"` و `versionCode = 2`.
+  - حذف ۲۲ منبع بلااستفاده (`colors.xml` و `strings.xml`)، حذف برچسب تکراری `MainActivity` در Manifest، حذف شرط منسوخ `SDK_INT >= M` و افزودن `<monochrome>` به آیکون‌های تطبیقی (`ic_launcher.xml` و `ic_launcher_round.xml`).
+  - حفظ `section_gemini_audit` و `testTag("gemini_deep_audit_button")` با متن فارسی «گزارش ممیزی محلی» برای جلوگیری از شکستن تست‌ها.
   - افزودن توضیح بایگانی به `docs/audit/20-phase-status.md` و همگام‌سازی `README.md`.
 - **موارد سالم تأییدشده:** مجوزهای حداقلی در Manifest (`INTERNET`, `ACCESS_NETWORK_STATE`, `POST_NOTIFICATIONS`)، `DisableAlertsReceiver` با `exported="false"`، عدم تغییر `signingConfigs` و `validateReleaseSigningEnv`.
 - **علت `BLOCKED`:** ساخت و امضای Release APK و نصب آن روی دستگاه واقعی نیازمند ارائه متغیرهای محیطی `KEYSTORE_PATH`، `STORE_PASSWORD` و `KEY_PASSWORD` توسط مالک پروژه است.
