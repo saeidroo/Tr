@@ -439,7 +439,16 @@ data class HistoricalMetrics(
     val datasetProvenance: String = "UNVERIFIED_NONE",
     val purgedSplitVerified: Boolean = false,
     val oosLongTradeCount: Int = 0,
-    val oosShortTradeCount: Int = 0
+    val oosShortTradeCount: Int = 0,
+    val validationBrier: Double = Double.NaN,
+    val validationBalancedAccuracy: Double = Double.NaN,
+    val validationLongProfitFactor: Double = Double.NaN,
+    val validationShortProfitFactor: Double = Double.NaN,
+    val validationNetExpectancyPct: Double = Double.NaN,
+    val validationTradeCount: Int = 0,
+    val waitBaselineReturnPct: Double = 0.0,
+    val buyAndHoldReturnPct: Double = Double.NaN,
+    val holdoutEvaluationCount: Int = 0
 )
 
 data class HistoricalModelState(
@@ -505,7 +514,9 @@ data class RadarMetrics(
     val oosDumpTradeCount: Int = 0,
     val rejectionReasonsFa: List<String> = emptyList(),
     val lastSelfLearnStatusFa: String = "",
-    val lastSelfLearnRejectedCount: Int = 0
+    val lastSelfLearnRejectedCount: Int = 0,
+    val lastAppliedMaxWeightDeltaPct: Double = 0.0,
+    val lastOosBrierDelta: Double = Double.NaN
 )
 
 data class RadarSelfLearnReport(
@@ -530,7 +541,9 @@ data class RadarModelState(
     val metrics: RadarMetrics,
     val featureMeans: List<Double> = emptyList(),
     val featureStds: List<Double> = emptyList(),
-    val isChampion: Boolean = false
+    val isChampion: Boolean = false,
+    val previousPumpWeights: LogisticWeights? = null,
+    val previousDumpWeights: LogisticWeights? = null
 )
 
 data class FutureProjectionPoint(

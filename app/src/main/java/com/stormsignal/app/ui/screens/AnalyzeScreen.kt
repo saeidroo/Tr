@@ -50,6 +50,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -119,8 +120,12 @@ fun AnalyzeScreen(
     onSearchQueryChange: (String) -> Unit,
     onRunDeepAudit: () -> Unit,
     onOpenGenesis: () -> Unit,
-    onTrackSignal: () -> Unit
+    onTrackSignal: () -> Unit,
+    onCancelDeepAudit: () -> Unit = {}
 ) {
+    DisposableEffect(Unit) {
+        onDispose { onCancelDeepAudit() }
+    }
     var symbolInput by remember(state.selectedSymbol) { mutableStateOf(state.selectedSymbol) }
     var showSuggestions by remember { mutableStateOf(false) }
     var showAllEngines by remember { mutableStateOf(false) }

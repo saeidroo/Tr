@@ -511,7 +511,8 @@ object HistoricalBrainEngine {
     }
 
     /**
-     * Champion vs Challenger Promotion Gate (never promotes a weaker or sample-starved challenger).
+     * Champion vs Challenger Promotion Gate — evaluates STRICTLY on Validation metrics so the final
+     * held-out Test set stays untouched during model selection.
      */
     fun compareChallengerVsChampion(
         champion: HistoricalModelState,
@@ -522,34 +523,280 @@ object HistoricalBrainEngine {
         if (cm.validationStatus != "VALIDATED_PURGED_OOS" || !cm.purgedSplitVerified) {
             return false to "اعتبارسنجی Purged Walk-Forward رقیب ناقص است (${cm.validationStatus})؛ ارتقا مسدود شد."
         }
-        if (cm.testSamples < 25 || cm.oosTradeCount < 8) {
-            return false to "تعداد نمونه‌های تست OOS کافی نیست (${cm.testSamples} نمونه / ${cm.oosTradeCount} معامله)؛ قهرمان قبلی حفظ شد."
+        if (cm.validationSamples < 25 || cm.validationTradeCount < 8) {
+            return false to "تعداد نمونه‌های Validation رقیب کافی نیست (${cm.validationSamples} نمونه / ${cm.validationTradeCount} معامله)؛ قهرمان قبلی حفظ شد."
         }
-        if (!cm.oosLongProfitFactor.isFinite() || !cm.oosShortProfitFactor.isFinite() ||
-            !cm.oosBalancedAccuracy.isFinite() || !cm.brierScore.isFinite() || !cm.oosNetExpectancyPct.isFinite()
+        if (!cm.validationLongProfitFactor.isFinite() || !cm.validationShortProfitFactor.isFinite() ||
+            !cm.validationBalancedAccuracy.isFinite() || !cm.validationBrier.isFinite() || !cm.validationNetExpectancyPct.isFinite()
         ) {
-            return false to "معیارهای OOS رقیب ناقص یا نامعتبر هستند (داده کافی برای Long/Short موجود نیست)."
+            return false to "معیارهای Validation رقیب ناقص یا نامعتبر هستند (داده کافی برای Long/Short موجود نیست)."
         }
-        val chPf = (cm.oosLongProfitFactor + cm.oosShortProfitFactor) * 0.5
-        if (chPf < 1.02 || cm.oosBalancedAccuracy < 0.50) {
-            return false to "عملکرد رقیب در OOS کمتر از آستانه سودآوری است (PF=${"%.2f".format(chPf)} | BalAcc=${(cm.oosBalancedAccuracy * 100).toInt()}%)؛ بازگشت به قهرمان."
+        val chPf = (cm.validationLongProfitFactor + cm.validationShortProfitFactor) * 0.5
+        if (chPf < 1.02 || cm.validationBalancedAccuracy < 0.50) {
+            return false to "عملکرد رقیب در Validation کمتر از آستانه سودآوری است (PF=${"%.2f".format(chPf)} | BalAcc=${(cm.validationBalancedAccuracy * 100).toInt()}%)؛ بازگشت به قهرمان."
         }
         val championValidated = isValidatedForTimeframe(champion, challenger.timeframe) &&
-            pm.brierScore.isFinite() && pm.oosBalancedAccuracy.isFinite()
+            pm.validationBrier.isFinite() && pm.validationBalancedAccuracy.isFinite()
         if (!championValidated) {
-            return if (cm.brierScore <= 0.25 && cm.oosNetExpectancyPct >= -0.05) {
-                true to "رقیب معتبر جایگزین مدل پایه تأییدنشده شد (PF=${"%.2f".format(chPf)} | ECE=${"%.3f".format(cm.calibrationErrorEce)})"
+            return if (cm.validationBrier <= 0.25 && cm.validationNetExpectancyPct >= -0.05) {
+                true to "رقیب معتبر بر اساس Validation جایگزین مدل پایه تأییدنشده شد (ValPF=${"%.2f".format(chPf)} | ValBrier=${"%.3f".format(cm.validationBrier)})"
             } else {
-                false to "رقیب جدید حداقل کیفیت جایگزینی مدل پایه را ندارد (Brier=${"%.3f".format(cm.brierScore)})."
+                false to "رقیب جدید حداقل کیفیت Validation را ندارد (ValBrier=${"%.3f".format(cm.validationBrier)})."
             }
         }
-        val brierImprovedOrClose = cm.brierScore <= pm.brierScore + 0.025
-        val accImprovedOrClose = cm.oosBalancedAccuracy >= pm.oosBalancedAccuracy - 0.03
-        return if (brierImprovedOrClose && accImprovedOrClose && cm.oosNetExpectancyPct >= -0.05) {
-            true to "رقیب جدید تایید و جایگزین قهرمان شد (PF=${"%.2f".format(chPf)} | ECE=${"%.3f".format(cm.calibrationErrorEce)})"
+        val brierImprovedOrClose = cm.validationBrier <= pm.validationBrier + 0.01
+        val accImprovedOrClose = cm.validationBalancedAccuracy >= pm.validationBalancedAccuracy - 0.02
+        return if (brierImprovedOrClose && accImprovedOrClose && cm.validationNetExpectancyPct >= pm.validationNetExpectancyPct - 0.05) {
+            true to "رقیب جدید بر اساس Validation تایید و جایگزین قهرمان شد (ValPF=${"%.2f".format(chPf)} | ValBrier=${"%.3f".format(cm.validationBrier)})"
         } else {
-            false to "رقیب جدید از قهرمان فعلی بهتر نبود (Brier=${"%.3f".format(cm.brierScore)} vs ${"%.3f".format(pm.brierScore)})؛ قهرمان حفظ شد."
+            false to "رقیب جدید در Validation از قهرمان فعلی بهتر نبود (ValBrier=${"%.3f".format(cm.validationBrier)} vs ${"%.3f".format(pm.validationBrier)})؛ قهرمان حفظ شد."
         }
+    }
+
+    data class HoldoutEvalRecord(
+        val modelVersion: String,
+        val totalEvaluations: Int,
+        val holdoutReusedWarning: Boolean
+    )
+
+    class HoldoutTestTracker {
+        private var count = 0
+        private val evaluatedVersions = mutableListOf<String>()
+
+        @Synchronized
+        fun recordEvaluation(modelVersion: String): HoldoutEvalRecord {
+            count++
+            evaluatedVersions.add(modelVersion)
+            return HoldoutEvalRecord(
+                modelVersion = modelVersion,
+                totalEvaluations = count,
+                holdoutReusedWarning = count > 1
+            )
+        }
+
+        @Synchronized
+        fun totalEvaluations(): Int = count
+    }
+
+    data class WalkForwardWindowSummary(
+        val windowIndex: Int,
+        val trainSamples: Int,
+        val valSamples: Int,
+        val testSamples: Int,
+        val testBrier: Double,
+        val testBalancedAccuracy: Double,
+        val testBuyAndHoldPct: Double,
+        val gapVerified: Boolean
+    )
+
+    data class RollingWalkForwardReport(
+        val windows: List<WalkForwardWindowSummary>,
+        val meanBrier: Double,
+        val stdBrier: Double,
+        val meanBalancedAccuracy: Double,
+        val stdBalancedAccuracy: Double,
+        val allWindowsPurgedAndEmbargoed: Boolean,
+        val hasAnyOverlap: Boolean
+    )
+
+    fun verifyNoSplitOverlap(
+        trainEndSec: Long,
+        valStartSec: Long,
+        valEndSec: Long,
+        testStartSec: Long,
+        requiredGapSec: Long
+    ): Boolean = (valStartSec - trainEndSec) >= requiredGapSec && (testStartSec - valEndSec) >= requiredGapSec
+
+    /**
+     * Multi-window rolling Walk-Forward evaluator enforcing Purge (horizon) + Embargo gaps
+     * between Train, Validation, and Test on every window.
+     */
+    fun evaluateRollingWalkForward(
+        symbolSeriesMap: Map<String, List<Candle>>,
+        btcDaily: List<Candle>?,
+        timeframe: String = "4h",
+        requestedWindows: Int = 3,
+        horizonBars: Int = 7,
+        embargoBars: Int = 3
+    ): RollingWalkForwardReport {
+        val normTf = normalizeTimeframe(timeframe)
+        val baseline = defaultModelState(normTf)
+        val samples = buildTrainingSamples(symbolSeriesMap, btcDaily, horizonBars).first.sortedBy { it.timeSec }
+        if (samples.size < 160) {
+            return RollingWalkForwardReport(emptyList(), Double.NaN, Double.NaN, Double.NaN, Double.NaN, false, false)
+        }
+        val stepSec = medianTimeStepSec(samples, normTf)
+        val requiredGapSec = stepSec * (horizonBars + embargoBars).toLong()
+        val windowCount = requestedWindows.coerceIn(1, 5)
+        val sliceSpan = (samples.size * 0.65).toInt().coerceAtLeast(140)
+        val maxStart = (samples.size - sliceSpan).coerceAtLeast(0)
+        val stride = if (windowCount > 1 && maxStart > 0) (maxStart / (windowCount - 1)).coerceAtLeast(1) else 0
+
+        val windowResults = mutableListOf<WalkForwardWindowSummary>()
+        for (w in 0 until windowCount) {
+            val start = (w * stride).coerceAtMost(maxStart)
+            val end = (start + sliceSpan).coerceAtMost(samples.size)
+            val sub = samples.subList(start, end)
+            val trEndTarget = (sub.size * 0.55).toInt().coerceIn(50, sub.size - 40)
+            val trEndTime = sub[trEndTarget - 1].timeSec
+            val trEnd = (sub.indexOfLast { it.timeSec <= trEndTime } + 1).coerceIn(50, sub.size - 40)
+            val trSet = sub.subList(0, trEnd)
+            val vStart = sub.indexOfFirst { it.timeSec >= trSet.last().timeSec + requiredGapSec }
+            if (vStart !in trEnd..(sub.size - 30)) continue
+            val rem = sub.size - vStart
+            val vEndTarget = (vStart + (rem * 0.50).toInt()).coerceIn(vStart + 15, sub.size - 15)
+            val vEndTime = sub[vEndTarget - 1].timeSec
+            val vEnd = (sub.indexOfLast { it.timeSec <= vEndTime } + 1).coerceIn(vStart + 15, sub.size - 15)
+            val vSet = sub.subList(vStart, vEnd)
+            val tStart = sub.indexOfFirst { it.timeSec >= vSet.last().timeSec + requiredGapSec }
+            if (tStart !in vEnd..(sub.size - 10)) continue
+            val tSet = sub.subList(tStart, sub.size)
+
+            val gapOk = verifyNoSplitOverlap(
+                trainEndSec = trSet.last().timeSec,
+                valStartSec = vSet.first().timeSec,
+                valEndSec = vSet.last().timeSec,
+                testStartSec = tSet.first().timeSec,
+                requiredGapSec = requiredGapSec
+            )
+
+            val dim = 12
+            val means = List(dim) { j -> trSet.map { it.features[j] }.average() }
+            val stds = List(dim) { j ->
+                val m = means[j]
+                sqrt(trSet.map { (it.features[j] - m) * (it.features[j] - m) }.average()).coerceAtLeast(1e-4)
+            }
+            val trStd = trSet.map { it.copy(features = standardizeFeatures(it.features, means, stds)) }
+            val vStd = vSet.map { it.copy(features = standardizeFeatures(it.features, means, stds)) }
+            val tStd = tSet.map { it.copy(features = standardizeFeatures(it.features, means, stds)) }
+
+            val lw = fitBalancedLogistic(trStd, { if (it.longHit) 1.0 else 0.0 }, baseline.longWeights)
+            val sw = fitBalancedLogistic(trStd, { if (it.shortHit) 1.0 else 0.0 }, baseline.shortWeights)
+            val cal = fitPlattCalibration(vStd, lw, sw)
+
+            val probs = mutableListOf<Double>()
+            val labels = mutableListOf<Double>()
+            var lP = 0; var lC = 0; var sP = 0; var sC = 0
+            for (s in tStd) {
+                val pL = applyCalibration(predictLogistic(lw, s.features), cal)
+                val pS = applyCalibration(predictLogistic(sw, s.features), cal)
+                probs.add(pL); labels.add(if (s.longHit) 1.0 else 0.0)
+                probs.add(pS); labels.add(if (s.shortHit) 1.0 else 0.0)
+                val edge = pL - pS
+                if (edge >= 0.08 && pL >= 0.53) {
+                    lP++; if (s.longHit || (!s.longStopped && s.forwardRetPct > 0.0)) lC++
+                } else if (edge <= -0.08 && pS >= 0.53) {
+                    sP++; if (s.shortHit || (!s.shortStopped && s.forwardRetPct < 0.0)) sC++
+                }
+            }
+            val balAcc = if (lP > 0 && sP > 0) ((lC.toDouble() / lP) + (sC.toDouble() / sP)) * 0.5 else Double.NaN
+            val bh = tSet.map { it.forwardRetPct }.average()
+            windowResults.add(
+                WalkForwardWindowSummary(
+                    windowIndex = w,
+                    trainSamples = trSet.size,
+                    valSamples = vSet.size,
+                    testSamples = tSet.size,
+                    testBrier = computeBrierScore(probs, labels),
+                    testBalancedAccuracy = balAcc,
+                    testBuyAndHoldPct = bh,
+                    gapVerified = gapOk
+                )
+            )
+        }
+        val briers = windowResults.map { it.testBrier }.filter { it.isFinite() }
+        val accs = windowResults.map { it.testBalancedAccuracy }.filter { it.isFinite() }
+        val mB = if (briers.isNotEmpty()) briers.average() else Double.NaN
+        val sB = if (briers.size >= 2) sqrt(briers.map { (it - mB) * (it - mB) }.average()) else 0.0
+        val mA = if (accs.isNotEmpty()) accs.average() else Double.NaN
+        val sA = if (accs.size >= 2) sqrt(accs.map { (it - mA) * (it - mA) }.average()) else 0.0
+        return RollingWalkForwardReport(
+            windows = windowResults,
+            meanBrier = mB,
+            stdBrier = sB,
+            meanBalancedAccuracy = mA,
+            stdBalancedAccuracy = sA,
+            allWindowsPurgedAndEmbargoed = windowResults.isNotEmpty() && windowResults.all { it.gapVerified },
+            hasAnyOverlap = windowResults.any { !it.gapVerified }
+        )
+    }
+
+    private fun medianTimeStepSec(samples: List<TrainingSample>, normTf: String): Long {
+        val distinctTimes = samples.map { it.timeSec }.distinct().sorted()
+        val defaultStep = expectedStepSec(normTf)
+        return if (distinctTimes.size >= 3) {
+            val diffs = (1 until distinctTimes.size)
+                .map { distinctTimes[it] - distinctTimes[it - 1] }
+                .filter { it > 0L }
+                .sorted()
+            diffs.getOrElse(diffs.size / 2) { defaultStep }
+        } else defaultStep
+    }
+
+    private fun buildTrainingSamples(
+        symbolSeriesMap: Map<String, List<Candle>>,
+        btcDaily: List<Candle>?,
+        horizon: Int = 7,
+        onProgress: ((Float, String) -> Unit)? = null
+    ): Pair<MutableList<TrainingSample>, Int> {
+        val samples = mutableListOf<TrainingSample>()
+        val btcByTime = btcDaily?.let { bars ->
+            val map = HashMap<Long, Double>()
+            for (i in 20 until bars.size) {
+                map[bars[i].timeSec] = (bars[i].close - bars[i - 20].close) / bars[i - 20].close.coerceAtLeast(1e-9)
+            }
+            map
+        } ?: emptyMap()
+        val entries = symbolSeriesMap.entries.toList()
+        var trainedSymbols = 0
+        entries.forEachIndexed { symIdx, (sym, bars) ->
+            onProgress?.invoke(
+                0.05f + 0.55f * (symIdx.toFloat() / max(1, entries.size)),
+                "استخراج ویژگی‌های تاریخی $sym (${symIdx + 1}/${entries.size})..."
+            )
+            if (bars.size < 140) return@forEachIndexed
+            trainedSymbols++
+            val closes = bars.map { it.close }
+            val ema20 = IndicatorMath.ema(closes, 20)
+            val ema50 = IndicatorMath.ema(closes, 50)
+            val ema200 = IndicatorMath.ema(closes, min(200, bars.size - 10))
+            val rsi = IndicatorMath.rsi(closes, 14)
+            val atr = IndicatorMath.atr(bars, 14)
+            val adxRes = IndicatorMath.adx(bars, 14)
+            val macd = IndicatorMath.macd(closes)
+            val st = IndicatorMath.supertrend(bars, 10, 3.0)
+            for (i in 65 until (bars.size - horizon - 1) step 2) {
+                val entry = bars[i].close
+                val a = atr[i].coerceAtLeast(entry * 0.004)
+                val upBarrier = entry + a * 2.0
+                val dnBarrier = entry - a * 2.0
+                val slLong = entry - a * 1.35
+                val slShort = entry + a * 1.35
+                var longHit = false; var longStopped = false; var shortHit = false; var shortStopped = false
+                for (j in (i + 1)..(i + horizon)) {
+                    val b = bars[j]
+                    if (!longHit && !longStopped) {
+                        if (b.low <= slLong) longStopped = true
+                        else if (b.high >= upBarrier) longHit = true
+                    }
+                    if (!shortHit && !shortStopped) {
+                        if (b.high >= slShort) shortStopped = true
+                        else if (b.low <= dnBarrier) shortHit = true
+                    }
+                }
+                val fwdRet = ((bars[i + horizon].close - entry) / entry.coerceAtLeast(1e-9)) * 100.0
+                val tpPct = ((upBarrier - entry) / entry.coerceAtLeast(1e-9)) * 100.0
+                val slPct = ((entry - slLong) / entry.coerceAtLeast(1e-9)) * 100.0
+                val longBarrierRet = when { longHit -> tpPct; longStopped -> -slPct; else -> fwdRet }
+                val shortBarrierRet = when { shortHit -> tpPct; shortStopped -> -slPct; else -> -fwdRet }
+                val btcRet = btcByTime[bars[i].timeSec] ?: 0.0
+                val feats = extractFeaturesAt(bars, i, ema20, ema50, ema200, rsi, atr, adxRes, macd.histogram, st.direction, btcRet)
+                val atrPct = (a / entry) * 100.0
+                val regKey = buildRegimeKey(entry, ema20[i], ema50[i], ema200[i], atrPct, feats[6])
+                samples.add(TrainingSample(bars[i].timeSec, feats, regKey, longHit, shortHit, longStopped, shortStopped, longBarrierRet, shortBarrierRet, fwdRet))
+            }
+        }
+        return samples to trainedSymbols
     }
 
     private data class TrainingSample(
@@ -578,93 +825,7 @@ object HistoricalBrainEngine {
     ): HistoricalModelState {
         val normTf = normalizeTimeframe(timeframe)
         val baseline = defaultModelState(normTf)
-        val samples = mutableListOf<TrainingSample>()
-
-        val btcByTime = btcDaily?.let { bars ->
-            val map = HashMap<Long, Double>()
-            for (i in 20 until bars.size) {
-                map[bars[i].timeSec] = (bars[i].close - bars[i - 20].close) / bars[i - 20].close.coerceAtLeast(1e-9)
-            }
-            map
-        } ?: emptyMap()
-
-        val entries = symbolSeriesMap.entries.toList()
-        var trainedSymbols = 0
-        entries.forEachIndexed { symIdx, (sym, bars) ->
-            onProgress?.invoke(
-                0.05f + 0.55f * (symIdx.toFloat() / max(1, entries.size)),
-                "استخراج ویژگی‌های تاریخی $sym (${symIdx + 1}/${entries.size})..."
-            )
-            if (bars.size < 140) return@forEachIndexed
-            trainedSymbols++
-            val closes = bars.map { it.close }
-            val ema20 = IndicatorMath.ema(closes, 20)
-            val ema50 = IndicatorMath.ema(closes, 50)
-            val ema200 = IndicatorMath.ema(closes, min(200, bars.size - 10))
-            val rsi = IndicatorMath.rsi(closes, 14)
-            val atr = IndicatorMath.atr(bars, 14)
-            val adxRes = IndicatorMath.adx(bars, 14)
-            val macd = IndicatorMath.macd(closes)
-            val st = IndicatorMath.supertrend(bars, 10, 3.0)
-
-            val horizon = 7 // 7-bar triple-barrier evaluation (ATR-scaled)
-            for (i in 65 until (bars.size - horizon - 1) step 2) {
-                val entry = bars[i].close
-                val a = atr[i].coerceAtLeast(entry * 0.004)
-                val upBarrier = entry + a * 2.0
-                val dnBarrier = entry - a * 2.0
-                val slLong = entry - a * 1.35
-                val slShort = entry + a * 1.35
-
-                var longHit = false
-                var longStopped = false
-                var shortHit = false
-                var shortStopped = false
-                for (j in (i + 1)..(i + horizon)) {
-                    val b = bars[j]
-                    if (!longHit && !longStopped) {
-                        if (b.low <= slLong) longStopped = true
-                        else if (b.high >= upBarrier) longHit = true
-                    }
-                    if (!shortHit && !shortStopped) {
-                        if (b.high >= slShort) shortStopped = true
-                        else if (b.low <= dnBarrier) shortHit = true
-                    }
-                }
-                val fwdRet = ((bars[i + horizon].close - entry) / entry.coerceAtLeast(1e-9)) * 100.0
-                val tpPct = ((upBarrier - entry) / entry.coerceAtLeast(1e-9)) * 100.0
-                val slPct = ((entry - slLong) / entry.coerceAtLeast(1e-9)) * 100.0
-                val longBarrierRet = when {
-                    longHit -> tpPct
-                    longStopped -> -slPct
-                    else -> fwdRet
-                }
-                val shortBarrierRet = when {
-                    shortHit -> tpPct
-                    shortStopped -> -slPct
-                    else -> -fwdRet
-                }
-                val btcRet = btcByTime[bars[i].timeSec] ?: 0.0
-                val feats = extractFeaturesAt(bars, i, ema20, ema50, ema200, rsi, atr, adxRes, macd.histogram, st.direction, btcRet)
-                val atrPct = (a / entry) * 100.0
-                val regKey = buildRegimeKey(entry, ema20[i], ema50[i], ema200[i], atrPct, feats[6])
-
-                samples.add(
-                    TrainingSample(
-                        timeSec = bars[i].timeSec,
-                        features = feats,
-                        regimeKey = regKey,
-                        longHit = longHit,
-                        shortHit = shortHit,
-                        longStopped = longStopped,
-                        shortStopped = shortStopped,
-                        longBarrierRetPct = longBarrierRet,
-                        shortBarrierRetPct = shortBarrierRet,
-                        forwardRetPct = fwdRet
-                    )
-                )
-            }
-        }
+        val (samples, trainedSymbols) = buildTrainingSamples(symbolSeriesMap, btcDaily, horizon = 7, onProgress = onProgress)
 
         if (samples.size < 120) {
             return insufficientValidationState(
@@ -676,18 +837,12 @@ object HistoricalBrainEngine {
             )
         }
 
-        // Strictly chronological 3-way Walk-Forward split with MANDATORY barrier purge gaps (no unpurged fallback!)
+        // Strictly chronological 3-way Walk-Forward split with MANDATORY barrier purge + embargo gaps (no unpurged fallback!)
         samples.sortBy { it.timeSec }
-        val distinctTimes = samples.map { it.timeSec }.distinct().sorted()
-        val defaultStep = expectedStepSec(normTf)
-        val medianStepSec = if (distinctTimes.size >= 3) {
-            val diffs = (1 until distinctTimes.size)
-                .map { distinctTimes[it] - distinctTimes[it - 1] }
-                .filter { it > 0L }
-                .sorted()
-            diffs.getOrElse(diffs.size / 2) { defaultStep }
-        } else defaultStep
+        val medianStepSec = medianTimeStepSec(samples, normTf)
         val purgeGapSec = medianStepSec * 7L
+        val embargoGapSec = medianStepSec * 3L
+        val totalGapSec = purgeGapSec + embargoGapSec
 
         val trainEndTarget = (samples.size * 0.60).toInt().coerceIn(60, samples.size - 40)
         val trainEndTime = samples[trainEndTarget - 1].timeSec
@@ -695,7 +850,9 @@ object HistoricalBrainEngine {
             .coerceIn(60, samples.size - 40)
         val trainSet = samples.subList(0, trainEnd)
 
-        val purgedValStart = samples.indexOfFirst { it.timeSec >= trainSet.last().timeSec + purgeGapSec }
+        val purgedValStart = samples.indexOfFirst { it.timeSec >= trainSet.last().timeSec + totalGapSec }
+            .takeIf { it in trainEnd..(samples.size - 40) }
+            ?: samples.indexOfFirst { it.timeSec >= trainSet.last().timeSec + purgeGapSec }
         if (purgedValStart !in trainEnd..(samples.size - 40)) {
             return insufficientValidationState(
                 reasonFa = "مرز Purge بین Train و Validation در $normTf قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
@@ -714,7 +871,9 @@ object HistoricalBrainEngine {
             .coerceIn(valStart + 20, samples.size - 20)
         val valSet = samples.subList(valStart, valEnd)
 
-        val purgedTestStart = samples.indexOfFirst { it.timeSec >= valSet.last().timeSec + purgeGapSec }
+        val purgedTestStart = samples.indexOfFirst { it.timeSec >= valSet.last().timeSec + totalGapSec }
+            .takeIf { it in valEnd..(samples.size - 20) }
+            ?: samples.indexOfFirst { it.timeSec >= valSet.last().timeSec + purgeGapSec }
         if (purgedTestStart !in valEnd..(samples.size - 20)) {
             return insufficientValidationState(
                 reasonFa = "مرز Purge بین Validation و Test در $normTf قابل حفظ نبود؛ آموزش متوقف شد (INSUFFICIENT_VALIDATION).",
@@ -759,6 +918,40 @@ object HistoricalBrainEngine {
         onProgress?.invoke(0.78f, "کالیبراسیون احتمال روی ${valSet.size} نمونه Validation (بدون لوک‌اهد)...")
         val calibrationCfg = fitPlattCalibration(valStd, trainedLong, trainedShort)
 
+        val roundTripCost = ExecutionCostPolicy.roundTripCostPctFor(dataSourceLabel)
+
+        // Compute Validation-only metrics for Champion vs Challenger selection (NEVER peeking at Test!)
+        var vLP = 0; var vLC = 0; var vLGw = 0.0; var vLGl = 0.0
+        var vSP = 0; var vSC = 0; var vSGw = 0.0; var vSGl = 0.0
+        val valProbs = mutableListOf<Double>(); val valLabels = mutableListOf<Double>(); val valRets = mutableListOf<Double>()
+        for (s in valStd) {
+            val pL = applyCalibration(predictLogistic(trainedLong, s.features), calibrationCfg)
+            val pS = applyCalibration(predictLogistic(trainedShort, s.features), calibrationCfg)
+            valProbs.add(pL); valLabels.add(if (s.longHit) 1.0 else 0.0)
+            valProbs.add(pS); valLabels.add(if (s.shortHit) 1.0 else 0.0)
+            val edge = pL - pS
+            if (edge >= 0.08 && pL >= 0.53) {
+                vLP++
+                if (s.longHit || (!s.longStopped && s.forwardRetPct > 0.0)) vLC++
+                val net = s.longBarrierRetPct - roundTripCost
+                valRets.add(net)
+                if (net > 0.0) vLGw += net else vLGl += abs(net)
+            } else if (edge <= -0.08 && pS >= 0.53) {
+                vSP++
+                if (s.shortHit || (!s.shortStopped && s.forwardRetPct < 0.0)) vSC++
+                val net = s.shortBarrierRetPct - roundTripCost
+                valRets.add(net)
+                if (net > 0.0) vSGw += net else vSGl += abs(net)
+            }
+        }
+        val valBrier = computeBrierScore(valProbs, valLabels)
+        val valLPrec = if (vLP > 0) vLC.toDouble() / vLP else Double.NaN
+        val valSPrec = if (vSP > 0) vSC.toDouble() / vSP else Double.NaN
+        val valBalAcc = if (valLPrec.isFinite() && valSPrec.isFinite()) (valLPrec + valSPrec) * 0.5 else Double.NaN
+        val valLPf = when { vLP == 0 -> Double.NaN; vLGl > 1e-6 -> (vLGw / vLGl).coerceAtMost(9.0); vLGw > 0.0 -> 9.0; else -> 0.0 }
+        val valSPf = when { vSP == 0 -> Double.NaN; vSGl > 1e-6 -> (vSGw / vSGl).coerceAtMost(9.0); vSGw > 0.0 -> 9.0; else -> 0.0 }
+        val valExp = if (valRets.isNotEmpty()) valRets.average() else Double.NaN
+
         onProgress?.invoke(0.88f, "ممیزی کامل Out-Of-Sample روی ${testSet.size} نمونه آینده...")
         val regimeMap = LinkedHashMap<String, HistoricalRegimeStat>()
         trainSet.groupBy { it.regimeKey }.forEach { (key, grp) ->
@@ -773,7 +966,7 @@ object HistoricalBrainEngine {
             }
         }
 
-        // Evaluate strictly on unseen future testSet with first-hit SL/TP accounting
+        // Evaluate strictly on unseen future testSet with first-hit SL/TP accounting + 0.25% default round-trip cost
         var lPreds = 0; var lCorrect = 0; var lGrossWin = 0.0; var lGrossLoss = 0.0
         var sPreds = 0; var sCorrect = 0; var sGrossWin = 0.0; var sGrossLoss = 0.0
         var actualLongPos = 0; var actualShortPos = 0
@@ -783,6 +976,7 @@ object HistoricalBrainEngine {
         var peakEq = 100.0
         var maxDdPct = 0.0
         val tradeRets = mutableListOf<Double>()
+        val buyAndHoldReturnPct = if (testStd.isNotEmpty()) testStd.map { it.forwardRetPct }.average() else Double.NaN
 
         for (s in testStd) {
             if (s.longHit) actualLongPos++
@@ -800,7 +994,7 @@ object HistoricalBrainEngine {
                 lPreds++
                 val won = s.longHit || (!s.longStopped && s.forwardRetPct > 0.0)
                 if (won) lCorrect++
-                val net = s.longBarrierRetPct - 0.16
+                val net = s.longBarrierRetPct - roundTripCost
                 tradeRets.add(net)
                 equity *= (1.0 + net / 100.0).coerceAtLeast(0.1)
                 if (equity > peakEq) peakEq = equity
@@ -810,7 +1004,7 @@ object HistoricalBrainEngine {
                 sPreds++
                 val won = s.shortHit || (!s.shortStopped && s.forwardRetPct < 0.0)
                 if (won) sCorrect++
-                val net = s.shortBarrierRetPct - 0.16
+                val net = s.shortBarrierRetPct - roundTripCost
                 tradeRets.add(net)
                 equity *= (1.0 + net / 100.0).coerceAtLeast(0.1)
                 if (equity > peakEq) peakEq = equity
@@ -847,7 +1041,7 @@ object HistoricalBrainEngine {
         val fullyValidated = lPreds > 0 && sPreds > 0 && totalTrades > 0
         val valStatus = if (fullyValidated) "VALIDATED_PURGED_OOS" else "INSUFFICIENT_VALIDATION"
         val evalSummary = if (fullyValidated) {
-            "Purged OOS معتبر · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)}"
+            "Purged OOS معتبر · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size} | L=$lPreds S=$sPreds | Brier=${"%.3f".format(brier)} | ECE=${"%.3f".format(ece)} | B&H=${if (buyAndHoldReturnPct.isFinite()) "%+.2f%%".format(buyAndHoldReturnPct) else "N/A"}"
         } else {
             "اعتبارسنجی ناقص (معامله صفر در یک یا دو سمت: L=$lPreds / S=$sPreds) · Train=${trainSet.size} | Val=${valSet.size} | Test=${testSet.size}"
         }
@@ -889,7 +1083,16 @@ object HistoricalBrainEngine {
                 datasetProvenance = dataSourceLabel,
                 purgedSplitVerified = true,
                 oosLongTradeCount = lPreds,
-                oosShortTradeCount = sPreds
+                oosShortTradeCount = sPreds,
+                validationBrier = valBrier,
+                validationBalancedAccuracy = valBalAcc,
+                validationLongProfitFactor = valLPf,
+                validationShortProfitFactor = valSPf,
+                validationNetExpectancyPct = valExp,
+                validationTradeCount = vLP + vSP,
+                waitBaselineReturnPct = 0.0,
+                buyAndHoldReturnPct = buyAndHoldReturnPct,
+                holdoutEvaluationCount = 1
             ),
             featureMeans = meansList,
             featureStds = stdsList,

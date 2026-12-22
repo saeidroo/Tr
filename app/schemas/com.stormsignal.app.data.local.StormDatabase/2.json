@@ -1,0 +1,265 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 2,
+    "identityHash": "storm_v2_baseline",
+    "entities": [
+      {
+        "tableName": "model_blobs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`modelKey` TEXT NOT NULL, `jsonPayload` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`modelKey`))",
+        "fields": [
+          {
+            "fieldPath": "modelKey",
+            "columnName": "modelKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "jsonPayload",
+            "columnName": "jsonPayload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "modelKey"
+          ]
+        }
+      },
+      {
+        "tableName": "radar_episodes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`episodeKey` TEXT NOT NULL, `symbol` TEXT NOT NULL, `direction` TEXT NOT NULL, `bucket` TEXT NOT NULL, `entryPrice` REAL NOT NULL, `scoreAtEntry` REAL NOT NULL, `atrPctAtEntry` REAL NOT NULL, `featuresCsv` TEXT NOT NULL, `openedAtMs` INTEGER NOT NULL, `resolvedAtMs` INTEGER, `resolvedPrice` REAL, `realizedReturnPct` REAL, `outcome` TEXT NOT NULL, `targetPrice` REAL NOT NULL, `stopPrice` REAL NOT NULL, `lastCheckedPrice` REAL, `lastCheckedAtMs` INTEGER, `peakReturnPct` REAL, `sourceType` TEXT NOT NULL, PRIMARY KEY(`episodeKey`))",
+        "fields": [
+          {
+            "fieldPath": "episodeKey",
+            "columnName": "episodeKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bucket",
+            "columnName": "bucket",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entryPrice",
+            "columnName": "entryPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scoreAtEntry",
+            "columnName": "scoreAtEntry",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "atrPctAtEntry",
+            "columnName": "atrPctAtEntry",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "featuresCsv",
+            "columnName": "featuresCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openedAtMs",
+            "columnName": "openedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resolvedAtMs",
+            "columnName": "resolvedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "resolvedPrice",
+            "columnName": "resolvedPrice",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "realizedReturnPct",
+            "columnName": "realizedReturnPct",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "outcome",
+            "columnName": "outcome",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetPrice",
+            "columnName": "targetPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stopPrice",
+            "columnName": "stopPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastCheckedPrice",
+            "columnName": "lastCheckedPrice",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "lastCheckedAtMs",
+            "columnName": "lastCheckedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "peakReturnPct",
+            "columnName": "peakReturnPct",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "sourceType",
+            "columnName": "sourceType",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "episodeKey"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_history",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `symbol` TEXT NOT NULL, `interval` TEXT NOT NULL, `source` TEXT NOT NULL, `verdict` TEXT NOT NULL, `direction` TEXT NOT NULL, `unifiedScore` REAL NOT NULL, `confidence` REAL NOT NULL, `entryPrice` REAL NOT NULL, `stopLoss` REAL NOT NULL, `tp1` REAL NOT NULL, `rr1` REAL NOT NULL, `evNetPct` REAL NOT NULL, `summaryFa` TEXT NOT NULL, `analyzedAtMs` INTEGER NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "interval",
+            "columnName": "interval",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verdict",
+            "columnName": "verdict",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unifiedScore",
+            "columnName": "unifiedScore",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "confidence",
+            "columnName": "confidence",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entryPrice",
+            "columnName": "entryPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stopLoss",
+            "columnName": "stopLoss",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tp1",
+            "columnName": "tp1",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rr1",
+            "columnName": "rr1",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evNetPct",
+            "columnName": "evNetPct",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "summaryFa",
+            "columnName": "summaryFa",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "analyzedAtMs",
+            "columnName": "analyzedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, 'storm_v2_baseline')"
+    ]
+  }
+}

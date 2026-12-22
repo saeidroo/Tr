@@ -1060,7 +1060,7 @@ object TechnicalBrainEngine {
     ): TradePlan {
         val entry = tech.lastClose
         val atr = tech.atr14.coerceAtLeast(entry * 0.002)
-        val feeSlippagePct = 0.16
+        val feeSlippagePct = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
 
         if (side == SignalDirection.NEUTRAL) {
             return TradePlan(
@@ -1187,7 +1187,7 @@ object TechnicalBrainEngine {
 
         val trades = mutableListOf<BacktestTrade>()
         var i = 55
-        val feePct = 0.16
+        val feePct = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
         while (i < closedBars.size - 4) {
             val c = closedBars[i]
             val a = atr[i].coerceAtLeast(c.close * 0.002)

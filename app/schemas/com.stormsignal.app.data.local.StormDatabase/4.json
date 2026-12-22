@@ -1,0 +1,611 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 4,
+    "identityHash": "00815546f4a10d0f01221d32a8094552",
+    "entities": [
+      {
+        "tableName": "model_blobs",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`modelKey` TEXT NOT NULL, `jsonPayload` TEXT NOT NULL, `updatedAtMs` INTEGER NOT NULL, `schemaVersion` INTEGER NOT NULL, `checksumSha256` TEXT NOT NULL, PRIMARY KEY(`modelKey`))",
+        "fields": [
+          {
+            "fieldPath": "modelKey",
+            "columnName": "modelKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "jsonPayload",
+            "columnName": "jsonPayload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "columnName": "schemaVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "checksumSha256",
+            "columnName": "checksumSha256",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "modelKey"
+          ]
+        }
+      },
+      {
+        "tableName": "model_backups",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`backupKey` TEXT NOT NULL, `modelKey` TEXT NOT NULL, `jsonPayload` TEXT NOT NULL, `checksumSha256` TEXT NOT NULL, `schemaVersion` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, `isChampion` INTEGER NOT NULL, PRIMARY KEY(`backupKey`))",
+        "fields": [
+          {
+            "fieldPath": "backupKey",
+            "columnName": "backupKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "modelKey",
+            "columnName": "modelKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "jsonPayload",
+            "columnName": "jsonPayload",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "checksumSha256",
+            "columnName": "checksumSha256",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "schemaVersion",
+            "columnName": "schemaVersion",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "createdAtMs",
+            "columnName": "createdAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isChampion",
+            "columnName": "isChampion",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "backupKey"
+          ]
+        }
+      },
+      {
+        "tableName": "training_checkpoints",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`checkpointKey` TEXT NOT NULL, `payloadJson` TEXT NOT NULL, `progress` REAL NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`checkpointKey`))",
+        "fields": [
+          {
+            "fieldPath": "checkpointKey",
+            "columnName": "checkpointKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "payloadJson",
+            "columnName": "payloadJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "progress",
+            "columnName": "progress",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "checkpointKey"
+          ]
+        }
+      },
+      {
+        "tableName": "radar_episodes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`episodeKey` TEXT NOT NULL, `symbol` TEXT NOT NULL, `direction` TEXT NOT NULL, `bucket` TEXT NOT NULL, `entryPrice` REAL NOT NULL, `scoreAtEntry` REAL NOT NULL, `atrPctAtEntry` REAL NOT NULL, `featuresCsv` TEXT NOT NULL, `openedAtMs` INTEGER NOT NULL, `resolvedAtMs` INTEGER, `resolvedPrice` REAL, `realizedReturnPct` REAL, `outcome` TEXT NOT NULL, `targetPrice` REAL NOT NULL, `stopPrice` REAL NOT NULL, `lastCheckedPrice` REAL, `lastCheckedAtMs` INTEGER, `peakReturnPct` REAL, `sourceType` TEXT NOT NULL, `tp2Price` REAL NOT NULL, `maePct` REAL NOT NULL, `mfePct` REAL NOT NULL, `netReturnAfterFeePct` REAL, `timeToResolutionMs` INTEGER, `resolutionReason` TEXT NOT NULL, `decisionSnapshotJson` TEXT NOT NULL, `genesisApprovalStatus` TEXT NOT NULL, `genesisQualityScore` REAL NOT NULL, PRIMARY KEY(`episodeKey`))",
+        "fields": [
+          {
+            "fieldPath": "episodeKey",
+            "columnName": "episodeKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "bucket",
+            "columnName": "bucket",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entryPrice",
+            "columnName": "entryPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scoreAtEntry",
+            "columnName": "scoreAtEntry",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "atrPctAtEntry",
+            "columnName": "atrPctAtEntry",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "featuresCsv",
+            "columnName": "featuresCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "openedAtMs",
+            "columnName": "openedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "resolvedAtMs",
+            "columnName": "resolvedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "resolvedPrice",
+            "columnName": "resolvedPrice",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "realizedReturnPct",
+            "columnName": "realizedReturnPct",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "outcome",
+            "columnName": "outcome",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "targetPrice",
+            "columnName": "targetPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stopPrice",
+            "columnName": "stopPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastCheckedPrice",
+            "columnName": "lastCheckedPrice",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "lastCheckedAtMs",
+            "columnName": "lastCheckedAtMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "peakReturnPct",
+            "columnName": "peakReturnPct",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "sourceType",
+            "columnName": "sourceType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tp2Price",
+            "columnName": "tp2Price",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "maePct",
+            "columnName": "maePct",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "mfePct",
+            "columnName": "mfePct",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "netReturnAfterFeePct",
+            "columnName": "netReturnAfterFeePct",
+            "affinity": "REAL"
+          },
+          {
+            "fieldPath": "timeToResolutionMs",
+            "columnName": "timeToResolutionMs",
+            "affinity": "INTEGER"
+          },
+          {
+            "fieldPath": "resolutionReason",
+            "columnName": "resolutionReason",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "decisionSnapshotJson",
+            "columnName": "decisionSnapshotJson",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "genesisApprovalStatus",
+            "columnName": "genesisApprovalStatus",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "genesisQualityScore",
+            "columnName": "genesisQualityScore",
+            "affinity": "REAL",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "episodeKey"
+          ]
+        }
+      },
+      {
+        "tableName": "signal_history",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `symbol` TEXT NOT NULL, `interval` TEXT NOT NULL, `source` TEXT NOT NULL, `verdict` TEXT NOT NULL, `direction` TEXT NOT NULL, `unifiedScore` REAL NOT NULL, `confidence` REAL NOT NULL, `entryPrice` REAL NOT NULL, `stopLoss` REAL NOT NULL, `tp1` REAL NOT NULL, `rr1` REAL NOT NULL, `evNetPct` REAL NOT NULL, `summaryFa` TEXT NOT NULL, `analyzedAtMs` INTEGER NOT NULL, `tp2` REAL NOT NULL, `rejectionCodesCsv` TEXT NOT NULL, `genesisQualityGate` REAL NOT NULL, `historicalRegime` TEXT NOT NULL, `isCalibrated` INTEGER NOT NULL, `decisionSnapshotJson` TEXT NOT NULL)",
+        "fields": [
+          {
+            "fieldPath": "id",
+            "columnName": "id",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "interval",
+            "columnName": "interval",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "verdict",
+            "columnName": "verdict",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "unifiedScore",
+            "columnName": "unifiedScore",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "confidence",
+            "columnName": "confidence",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "entryPrice",
+            "columnName": "entryPrice",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stopLoss",
+            "columnName": "stopLoss",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tp1",
+            "columnName": "tp1",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rr1",
+            "columnName": "rr1",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "evNetPct",
+            "columnName": "evNetPct",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "summaryFa",
+            "columnName": "summaryFa",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "analyzedAtMs",
+            "columnName": "analyzedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "tp2",
+            "columnName": "tp2",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rejectionCodesCsv",
+            "columnName": "rejectionCodesCsv",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "genesisQualityGate",
+            "columnName": "genesisQualityGate",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "historicalRegime",
+            "columnName": "historicalRegime",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "isCalibrated",
+            "columnName": "isCalibrated",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "decisionSnapshotJson",
+            "columnName": "decisionSnapshotJson",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": true,
+          "columnNames": [
+            "id"
+          ]
+        }
+      },
+      {
+        "tableName": "radar_scan_state",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`stateKey` TEXT NOT NULL, `totalEligible` INTEGER NOT NULL, `scanned` INTEGER NOT NULL, `pending` INTEGER NOT NULL, `failed` INTEGER NOT NULL, `skipped` INTEGER NOT NULL, `coveragePercent` REAL NOT NULL, `lastCursor` INTEGER NOT NULL, `lastScanTimeMs` INTEGER NOT NULL, `activeBatchSize` INTEGER NOT NULL, `lastError` TEXT NOT NULL, PRIMARY KEY(`stateKey`))",
+        "fields": [
+          {
+            "fieldPath": "stateKey",
+            "columnName": "stateKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "totalEligible",
+            "columnName": "totalEligible",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scanned",
+            "columnName": "scanned",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "pending",
+            "columnName": "pending",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "failed",
+            "columnName": "failed",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "skipped",
+            "columnName": "skipped",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "coveragePercent",
+            "columnName": "coveragePercent",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastCursor",
+            "columnName": "lastCursor",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastScanTimeMs",
+            "columnName": "lastScanTimeMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "activeBatchSize",
+            "columnName": "activeBatchSize",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastError",
+            "columnName": "lastError",
+            "affinity": "TEXT",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "stateKey"
+          ]
+        }
+      },
+      {
+        "tableName": "radar_candidate_queue",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`symbol` TEXT NOT NULL, `interval` TEXT NOT NULL, `stage` TEXT NOT NULL, `status` TEXT NOT NULL, `prelimScore` REAL NOT NULL, `direction` TEXT NOT NULL, `phase` TEXT NOT NULL, `lastError` TEXT NOT NULL, `retryCount` INTEGER NOT NULL, `discoveredAtMs` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, PRIMARY KEY(`symbol`))",
+        "fields": [
+          {
+            "fieldPath": "symbol",
+            "columnName": "symbol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "interval",
+            "columnName": "interval",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "stage",
+            "columnName": "stage",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "status",
+            "columnName": "status",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "prelimScore",
+            "columnName": "prelimScore",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "direction",
+            "columnName": "direction",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "phase",
+            "columnName": "phase",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastError",
+            "columnName": "lastError",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "retryCount",
+            "columnName": "retryCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "discoveredAtMs",
+            "columnName": "discoveredAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "updatedAtMs",
+            "columnName": "updatedAtMs",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "symbol"
+          ]
+        }
+      }
+    ],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '00815546f4a10d0f01221d32a8094552')"
+    ]
+  }
+}

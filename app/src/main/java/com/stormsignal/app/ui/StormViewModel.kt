@@ -296,56 +296,26 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
 
         for (tf in HistoricalBrainEngine.SUPPORTED_TIMEFRAMES) {
             val key = histModelKeyFor(tf)
-            val blob = dao.getModelBlob(key)
-            val loaded = if (blob != null) {
-                val res = ModelJsonSerializer.decodeHistoricalChecked(blob.jsonPayload, blob.checksumSha256)
-                if (res.isValid && HistoricalBrainEngine.normalizeTimeframe(res.value.timeframe) == tf && res.value.timeframe.isNotBlank()) {
-                    res.value
-                } else {
-                    val backup = dao.getBackupsForModel(key).firstNotNullOfOrNull { b ->
-                        ModelJsonSerializer.decodeHistoricalChecked(b.jsonPayload, b.checksumSha256)
-                            .takeIf { it.isValid && it.value.timeframe.isNotBlank() && HistoricalBrainEngine.normalizeTimeframe(it.value.timeframe) == tf }
-                            ?.value
-                    }
-                    if (backup != null) {
-                        recoveryNotice = recoveryNotice ?: "مدل تاریخی تایم‌فریم $tf از بکاپ قهرمان بازیابی شد."
-                        persistPromotedHistorical(tf, backup, System.currentTimeMillis())
-                        backup
-                    } else {
-                        if (!res.isValid) {
-                            recoveryNotice = recoveryNotice ?: "مدل تاریخی تایم‌فریم $tf معیوب بود و به پایه تأییدنشده بازنشانی شد."
-                        }
-                        HistoricalBrainEngine.defaultModelState(tf)
-                    }
-                }
-            } else {
-                HistoricalBrainEngine.defaultModelState(tf)
+            val outcome = ModelJsonSerializer.loadHistoricalWithRecovery(dao, key, tf)
+            val loaded = outcome.model
+            if (outcome.recoveredFromBackup) {
+                recoveryNotice = recoveryNotice ?: "مدل تاریخی تایم‌فریم $tf از بکاپ قهرمان بازیابی شد."
+                persistPromotedHistorical(tf, loaded, System.currentTimeMillis())
+            } else if (outcome.resetToSafeDefault) {
+                recoveryNotice = recoveryNotice ?: "مدل تاریخی تایم‌فریم $tf معیوب بود و به پایه تأییدنشده بازنشانی شد."
             }
             histMap[tf] = loaded
             val backups = dao.getBackupsForModel(key)
             histRollbackMap[tf] = backups.any { it.createdAtMs != loaded.metrics.trainedAtMs }
         }
 
-        val radarBlob = dao.getModelBlob(KEY_RADAR_MODEL)
-        val radar = if (radarBlob != null) {
-            val res = ModelJsonSerializer.decodeRadarChecked(radarBlob.jsonPayload, radarBlob.checksumSha256)
-            if (res.isValid) {
-                res.value
-            } else {
-                val backup = dao.getBackupsForModel(KEY_RADAR_MODEL).firstNotNullOfOrNull { b ->
-                    ModelJsonSerializer.decodeRadarChecked(b.jsonPayload, b.checksumSha256)
-                        .takeIf { it.isValid }?.value
-                }
-                if (backup != null) {
-                    recoveryNotice = recoveryNotice ?: "مدل رادار معیوب از بکاپ قهرمان بازیابی شد."
-                    persistPromotedRadar(backup, System.currentTimeMillis())
-                    backup
-                } else {
-                    RadarLearningEngine.defaultModelState()
-                }
-            }
-        } else {
-            RadarLearningEngine.defaultModelState()
+        val radarOutcome = ModelJsonSerializer.loadRadarWithRecovery(dao, KEY_RADAR_MODEL)
+        val radar = radarOutcome.model
+        if (radarOutcome.recoveredFromBackup) {
+            recoveryNotice = recoveryNotice ?: "مدل رادار معیوب از بکاپ قهرمان بازیابی شد."
+            persistPromotedRadar(radar, System.currentTimeMillis())
+        } else if (radarOutcome.resetToSafeDefault) {
+            recoveryNotice = recoveryNotice ?: "مدل رادار معیوب بود و به پایه تأییدنشده بازنشانی شد."
         }
 
         val selectedTf = HistoricalBrainEngine.normalizeTimeframe(_uiState.value.selectedHistoricalTrainTimeframe)
@@ -841,6 +811,19 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         auditJob = viewModelScope.launch {
             aiService.streamDeepAudit(current, trend).collect { state ->
                 _uiState.update { it.copy(deepAuditState = state) }
+            }
+        }
+    }
+
+    fun cancelDeepAudit() {
+        val active = auditJob ?: return
+        auditJob = null
+        active.cancel()
+        _uiState.update {
+            if (it.deepAuditState is DeepAuditUiState.Loading || it.deepAuditState is DeepAuditUiState.Streaming) {
+                it.copy(deepAuditState = DeepAuditUiState.Idle)
+            } else {
+                it
             }
         }
     }

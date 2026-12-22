@@ -23,11 +23,20 @@ import java.security.MessageDigest
 object ModelJsonSerializer {
 
     const val SCHEMA_VERSION = 2
+    const val HISTORICAL_FEATURE_COUNT = 12
+    const val RADAR_FEATURE_COUNT = 10
 
     data class DecodeOutcome<T>(
         val value: T,
         val isValid: Boolean,
         val errorReason: String = ""
+    )
+
+    data class RecoveryOutcome<T>(
+        val model: T,
+        val recoveredFromBackup: Boolean,
+        val resetToSafeDefault: Boolean,
+        val note: String = ""
     )
 
     fun sha256Hex(payload: String): String {
@@ -52,6 +61,7 @@ object ModelJsonSerializer {
     fun encodeHistorical(m: HistoricalModelState): String {
         val root = JSONObject()
         root.put("schemaVersion", SCHEMA_VERSION)
+        root.put("featureCount", HISTORICAL_FEATURE_COUNT)
         root.put("version", m.version)
         root.put("timeframe", m.timeframe)
         root.put("longWeights", encodeLogistic(m.longWeights))
@@ -126,9 +136,15 @@ object ModelJsonSerializer {
         }
         return runCatching {
             val root = JSONObject(json)
+            if (root.has("featureCount")) {
+                val fc = root.optInt("featureCount", -1)
+                require(fc == HISTORICAL_FEATURE_COUNT) {
+                    "Incompatible historical featureCount: $fc (expected $HISTORICAL_FEATURE_COUNT)"
+                }
+            }
             val lw = decodeLogistic(root.getJSONObject("longWeights"))
             val sw = decodeLogistic(root.getJSONObject("shortWeights"))
-            require(lw.weights.size == 12 && sw.weights.size == 12) {
+            require(lw.weights.size == HISTORICAL_FEATURE_COUNT && sw.weights.size == HISTORICAL_FEATURE_COUNT) {
                 "Invalid historical weight vector dimension"
             }
             require(lw.weights.all { it.isFinite() } && sw.weights.all { it.isFinite() }) {
@@ -222,6 +238,7 @@ object ModelJsonSerializer {
     fun encodeRadar(m: RadarModelState): String {
         val root = JSONObject()
         root.put("schemaVersion", SCHEMA_VERSION)
+        root.put("featureCount", RADAR_FEATURE_COUNT)
         root.put("version", m.version)
         root.put("pumpWeights", encodeLogistic(m.pumpWeights))
         root.put("dumpWeights", encodeLogistic(m.dumpWeights))
@@ -284,9 +301,15 @@ object ModelJsonSerializer {
         }
         return runCatching {
             val root = JSONObject(json)
+            if (root.has("featureCount")) {
+                val fc = root.optInt("featureCount", -1)
+                require(fc == RADAR_FEATURE_COUNT) {
+                    "Incompatible radar featureCount: $fc (expected $RADAR_FEATURE_COUNT)"
+                }
+            }
             val pw = decodeLogistic(root.getJSONObject("pumpWeights"))
             val dw = decodeLogistic(root.getJSONObject("dumpWeights"))
-            require(pw.weights.size == 10 && dw.weights.size == 10) {
+            require(pw.weights.size == RADAR_FEATURE_COUNT && dw.weights.size == RADAR_FEATURE_COUNT) {
                 "Invalid radar weight vector dimension"
             }
             require(pw.weights.all { it.isFinite() } && dw.weights.all { it.isFinite() }) {
@@ -368,6 +391,109 @@ object ModelJsonSerializer {
 
     fun decodeRadar(json: String): RadarModelState =
         decodeRadarChecked(json).value
+
+    /**
+     * Loads the active Historical model with checksum verification, Champion backup recovery,
+     * and crash-free fallback to an unvalidated safe default when both primary and backup fail.
+     */
+    suspend fun loadHistoricalWithRecovery(
+        dao: StormDao,
+        modelKey: String,
+        timeframe: String
+    ): RecoveryOutcome<HistoricalModelState> {
+        val normTf = HistoricalBrainEngine.normalizeTimeframe(timeframe)
+        val blob = runCatching { dao.getModelBlob(modelKey) }.getOrNull()
+        if (blob != null) {
+            val primary = decodeHistoricalChecked(blob.jsonPayload, blob.checksumSha256)
+            if (primary.isValid &&
+                (primary.value.timeframe.isBlank() ||
+                    HistoricalBrainEngine.normalizeTimeframe(primary.value.timeframe) == normTf)
+            ) {
+                return RecoveryOutcome(
+                    model = primary.value.copy(timeframe = normTf),
+                    recoveredFromBackup = false,
+                    resetToSafeDefault = false
+                )
+            }
+            val backupCandidates = buildList {
+                runCatching { dao.getChampionBackup(modelKey) }.getOrNull()?.let { add(it) }
+                runCatching { dao.getBackupsForModel(modelKey) }.getOrDefault(emptyList()).forEach { add(it) }
+            }.distinctBy { it.backupKey }
+            val recovered = backupCandidates.firstNotNullOfOrNull { b ->
+                decodeHistoricalChecked(b.jsonPayload, b.checksumSha256)
+                    .takeIf {
+                        it.isValid && (it.value.timeframe.isBlank() ||
+                            HistoricalBrainEngine.normalizeTimeframe(it.value.timeframe) == normTf)
+                    }?.value?.copy(timeframe = normTf)
+            }
+            if (recovered != null) {
+                return RecoveryOutcome(
+                    model = recovered,
+                    recoveredFromBackup = true,
+                    resetToSafeDefault = false,
+                    note = "Recovered from verified Champion backup"
+                )
+            }
+            return RecoveryOutcome(
+                model = HistoricalBrainEngine.defaultModelState(normTf),
+                recoveredFromBackup = false,
+                resetToSafeDefault = true,
+                note = primary.errorReason.ifBlank { "Primary and backups failed integrity verification" }
+            )
+        }
+        return RecoveryOutcome(
+            model = HistoricalBrainEngine.defaultModelState(normTf),
+            recoveredFromBackup = false,
+            resetToSafeDefault = false
+        )
+    }
+
+    /**
+     * Loads the active Radar model with checksum verification, Champion backup recovery,
+     * and crash-free fallback to an unvalidated safe default when both primary and backup fail.
+     */
+    suspend fun loadRadarWithRecovery(
+        dao: StormDao,
+        modelKey: String
+    ): RecoveryOutcome<RadarModelState> {
+        val blob = runCatching { dao.getModelBlob(modelKey) }.getOrNull()
+        if (blob != null) {
+            val primary = decodeRadarChecked(blob.jsonPayload, blob.checksumSha256)
+            if (primary.isValid) {
+                return RecoveryOutcome(
+                    model = primary.value,
+                    recoveredFromBackup = false,
+                    resetToSafeDefault = false
+                )
+            }
+            val backupCandidates = buildList {
+                runCatching { dao.getChampionBackup(modelKey) }.getOrNull()?.let { add(it) }
+                runCatching { dao.getBackupsForModel(modelKey) }.getOrDefault(emptyList()).forEach { add(it) }
+            }.distinctBy { it.backupKey }
+            val recovered = backupCandidates.firstNotNullOfOrNull { b ->
+                decodeRadarChecked(b.jsonPayload, b.checksumSha256).takeIf { it.isValid }?.value
+            }
+            if (recovered != null) {
+                return RecoveryOutcome(
+                    model = recovered,
+                    recoveredFromBackup = true,
+                    resetToSafeDefault = false,
+                    note = "Recovered from verified Champion backup"
+                )
+            }
+            return RecoveryOutcome(
+                model = RadarLearningEngine.defaultModelState(),
+                recoveredFromBackup = false,
+                resetToSafeDefault = true,
+                note = primary.errorReason.ifBlank { "Primary and backups failed integrity verification" }
+            )
+        }
+        return RecoveryOutcome(
+            model = RadarLearningEngine.defaultModelState(),
+            recoveredFromBackup = false,
+            resetToSafeDefault = false
+        )
+    }
 
     private fun encodeDoubleList(values: List<Double>): JSONArray {
         val arr = JSONArray()

@@ -561,7 +561,8 @@ class Ultra50xIntelligenceTest {
             openEpisodes = singleSymLong,
             livePriceMap = mapOf("SOLUSDT" to 105.0),
             currentModel = radarBase,
-            nowMs = now
+            nowMs = now,
+            minResolvedForUpdate = 30
         )
         assertFalse(repDiv.pumpUpdated)
         assertFalse(repDiv.dumpUpdated)
@@ -773,6 +774,13 @@ class Ultra50xIntelligenceTest {
         val valid4h = valid1d.copy(
             timeframe = "4h",
             metrics = valid1d.metrics.copy(
+                validationSamples = 40,
+                validationTradeCount = 24,
+                validationLongProfitFactor = 1.60,
+                validationShortProfitFactor = 1.55,
+                validationBalancedAccuracy = 0.62,
+                validationBrier = 0.19,
+                validationNetExpectancyPct = 0.45,
                 testSamples = 40,
                 oosLongProfitFactor = 1.60,
                 oosShortProfitFactor = 1.55,
@@ -784,6 +792,13 @@ class Ultra50xIntelligenceTest {
         )
         val betterChampion1d = valid1d.copy(
             metrics = valid1d.metrics.copy(
+                validationSamples = 80,
+                validationTradeCount = 40,
+                validationLongProfitFactor = 3.0,
+                validationShortProfitFactor = 3.0,
+                validationBalancedAccuracy = 0.90,
+                validationBrier = 0.05,
+                validationNetExpectancyPct = 1.5,
                 testSamples = 80,
                 oosLongProfitFactor = 3.0,
                 oosShortProfitFactor = 3.0,

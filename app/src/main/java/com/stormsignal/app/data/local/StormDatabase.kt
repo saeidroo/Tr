@@ -245,7 +245,7 @@ interface StormDao {
         RadarQueueItemEntity::class
     ],
     version = 4,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class StormDatabase : RoomDatabase() {
     abstract fun stormDao(): StormDao

@@ -91,6 +91,14 @@ android {
         includeInApk = false
         includeInBundle = true
     }
+
+    sourceSets {
+        getByName("debug").assets.directories.add("$projectDir/schemas")
+    }
+}
+
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
 }
 
 secrets {
@@ -173,6 +181,7 @@ dependencies {
     implementation(libs.androidx.room.runtime)
     implementation(libs.firebase.ai)
     implementation(libs.firebase.appcheck.playintegrity)
+    implementation(libs.firebase.config)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.okhttp)
@@ -180,6 +189,7 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.androidx.core)
     testImplementation(libs.androidx.junit)
+    testImplementation(libs.androidx.room.testing)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.robolectric)

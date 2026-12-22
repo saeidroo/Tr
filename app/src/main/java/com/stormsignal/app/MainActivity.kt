@@ -253,7 +253,8 @@ private fun StormSignalApp(
                             onSearchQueryChange = { q -> viewModel.updateSymbolSearch(q) },
                             onRunDeepAudit = { viewModel.runGeminiDeepAudit() },
                             onOpenGenesis = { currentTab = StormTab.GENESIS },
-                            onTrackSignal = { viewModel.trackCurrentAnalysis() }
+                            onTrackSignal = { viewModel.trackCurrentAnalysis() },
+                            onCancelDeepAudit = { viewModel.cancelDeepAudit() }
                         )
 
                         StormTab.RADAR -> RadarScreen(

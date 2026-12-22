@@ -33,7 +33,7 @@ import kotlin.math.tanh
 object TechnicalIntelligenceEngine {
 
     const val ANALYSIS_VERSION = "ULTRA-50X-v1"
-    private const val FEE_SLIPPAGE_PCT = 0.16
+    private const val FEE_SLIPPAGE_PCT = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
 
     fun analyzeReport(
         symbol: String,

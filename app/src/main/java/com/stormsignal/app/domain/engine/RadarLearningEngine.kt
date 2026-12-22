@@ -26,8 +26,35 @@ object RadarLearningEngine {
     const val MIN_VALIDATED_OOS_TRADES = 200
     const val MIN_VALIDATED_OOS_TRADES_PER_SIDE = 30
     const val MIN_VALIDATED_PROFIT_FACTOR = 1.50
-    const val DEFAULT_MIN_SELF_LEARN_PER_DIRECTION = 30
+    const val DEFAULT_MIN_SELF_LEARN_PER_DIRECTION = 100
     const val MIN_SELF_LEARN_DISTINCT_SYMBOLS = 4
+    const val MAX_WEIGHT_DELTA_RATIO = 0.10
+    const val MIN_ABS_WEIGHT_STEP = 0.005
+    const val MIN_SIGNIFICANT_BRIER_IMPROVEMENT = 0.005
+
+    fun applyMaxWeightDeltaCap(
+        previousWeights: List<Double>,
+        candidateWeights: List<Double>,
+        maxRatio: Double = MAX_WEIGHT_DELTA_RATIO
+    ): List<Double> = candidateWeights.mapIndexed { i, cand ->
+        val prev = previousWeights.getOrElse(i) { 0.0 }
+        val maxStep = max(abs(prev) * maxRatio, MIN_ABS_WEIGHT_STEP)
+        IndicatorMath.clamp(cand, prev - maxStep, prev + maxStep)
+    }
+
+    fun rollbackToPreviousWeights(model: RadarModelState): RadarModelState? {
+        val prevPump = model.previousPumpWeights ?: return null
+        val prevDump = model.previousDumpWeights ?: return null
+        return model.copy(
+            pumpWeights = prevPump,
+            dumpWeights = prevDump,
+            previousPumpWeights = null,
+            previousDumpWeights = null,
+            metrics = model.metrics.copy(
+                lastSelfLearnStatusFa = "بازگشت به وزن‌های قبلی رادار انجام شد."
+            )
+        )
+    }
 
     val RADAR_FEATURE_NAMES_FA = listOf(
         "فشردگی و رهاسازی اسکوئیز در جهت روند",
@@ -717,7 +744,7 @@ object RadarLearningEngine {
                         s.dumpHit || (!s.dumpStopped && s.fwdRetPct < -0.4)
                     }
                     if (hit) hits++
-                    val r = (if (isPump) s.pumpBarrierRetPct else s.dumpBarrierRetPct) - 0.16
+                    val r = (if (isPump) s.pumpBarrierRetPct else s.dumpBarrierRetPct) - ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
                     if (r > 0) gw += r else gl += abs(r)
                 }
             }
@@ -751,7 +778,7 @@ object RadarLearningEngine {
                     s.dumpHit || (!s.dumpStopped && s.fwdRetPct < -0.4)
                 }
                 if (hit) hits++
-                val r = (if (isPump) s.pumpBarrierRetPct else s.dumpBarrierRetPct) - 0.16
+                val r = (if (isPump) s.pumpBarrierRetPct else s.dumpBarrierRetPct) - ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
                 if (r > 0) gw += r else gl += abs(r)
             }
         }
@@ -842,7 +869,7 @@ object RadarLearningEngine {
                 ((periodLow - ep.entryPrice) / ep.entryPrice) * 100.0
             }
 
-            val feePct = 0.16
+            val feePct = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
             val netRetPct = dirRetPct - feePct
             val targetPct = max(1.8, ep.atrPctAtEntry * 1.6)
             val stopPct = max(1.2, ep.atrPctAtEntry * 1.4)
@@ -966,10 +993,13 @@ object RadarLearningEngine {
             currentModel.copy(
                 pumpWeights = pumpOutcome.weights,
                 dumpWeights = dumpOutcome.weights,
+                previousPumpWeights = currentModel.pumpWeights,
+                previousDumpWeights = currentModel.dumpWeights,
                 metrics = currentModel.metrics.copy(
                     trainedAtMs = nowMs,
                     lastSelfLearnStatusFa = statusSummary,
-                    lastSelfLearnRejectedCount = rejectedDataQualityCount
+                    lastSelfLearnRejectedCount = rejectedDataQualityCount,
+                    lastAppliedMaxWeightDeltaPct = MAX_WEIGHT_DELTA_RATIO * 100.0
                 )
             )
         } else {
@@ -1065,7 +1095,10 @@ object RadarLearningEngine {
                 w[j] = IndicatorMath.clamp(w[j] - step * (err * s.features[j] + l2Shrink * (w[j] - currentWeights.weights[j])), -1.8, 1.8)
             }
         }
-        val candidateWeights = LogisticWeights(bias, w.toList())
+        val cappedWeights = applyMaxWeightDeltaCap(currentWeights.weights, w.toList(), MAX_WEIGHT_DELTA_RATIO)
+        val maxBiasStep = max(abs(currentWeights.bias) * MAX_WEIGHT_DELTA_RATIO, MIN_ABS_WEIGHT_STEP)
+        val cappedBias = IndicatorMath.clamp(bias, currentWeights.bias - maxBiasStep, currentWeights.bias + maxBiasStep)
+        val candidateWeights = LogisticWeights(cappedBias, cappedWeights)
 
         // Evaluate strictly on unseen 30% chronological OOS holdout (NEVER in-sample!)
         val prevProbs = oosHoldout.map { predict(currentWeights, it.features) }
@@ -1076,9 +1109,10 @@ object RadarLearningEngine {
         val newOosBrier = HistoricalBrainEngine.computeBrierScore(newProbs, labels)
         val prevOosLogLoss = HistoricalBrainEngine.computeLogLoss(prevProbs, labels)
         val newOosLogLoss = HistoricalBrainEngine.computeLogLoss(newProbs, labels)
+        val brierDelta = prevOosBrier - newOosBrier
 
         val improved = newOosBrier.isFinite() && prevOosBrier.isFinite() &&
-            newOosBrier < prevOosBrier &&
+            brierDelta >= MIN_SIGNIFICANT_BRIER_IMPROVEMENT &&
             newOosLogLoss.isFinite() && prevOosLogLoss.isFinite() &&
             newOosLogLoss <= prevOosLogLoss + 0.005
 
@@ -1086,14 +1120,147 @@ object RadarLearningEngine {
             DirectionUpdateOutcome(
                 candidateWeights,
                 true,
-                "به‌روزرسانی $tf تایید شد (OOS Brier: ${"%.3f".format(prevOosBrier)}→${"%.3f".format(newOosBrier)})"
+                "به‌روزرسانی $tf تایید شد (ΔBrier=${"%.4f".format(brierDelta)}, سقف ۱۰٪)"
             )
         } else {
             DirectionUpdateOutcome(
                 currentWeights,
                 false,
-                "بهبود OOS در $tf مشاهده نشد (Brier: ${"%.3f".format(prevOosBrier)}→${"%.3f".format(newOosBrier)})"
+                "بهبود معنادار Brier در OOS ($tf) مشاهده نشد (${"%.3f".format(prevOosBrier)}→${"%.3f".format(newOosBrier)})"
             )
         }
+    }
+
+    /**
+     * Reconstructs an open episode's outcome across periods when the app was closed using historical candles.
+     * - Entry is strictly the OPEN of the first bar after `openedAtMs`.
+     * - When both TP and SL are touched inside the same bar, checks `ltfBars` if available; otherwise SL-first!
+     * - Applies configurable round-trip cost (defaults to 0.25%).
+     */
+    fun backfillEpisodeFromHistory(
+        episode: RadarEpisode,
+        htfBars: List<Candle>,
+        ltfBars: List<Candle> = emptyList(),
+        roundTripCostPct: Double = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
+    ): RadarEpisode {
+        if (episode.outcome != "OPEN") return episode
+        val issuedSec = episode.openedAtMs / 1000L
+        val futureBars = htfBars.filter { it.timeSec > issuedSec && it.open.isFinite() && it.open > 0.0 }.sortedBy { it.timeSec }
+        if (futureBars.isEmpty()) return episode
+
+        val entry = futureBars.first().open
+        val isLong = episode.direction == SignalDirection.LONG
+        val tp1 = episode.targetPrice
+        val tp2 = episode.tp2Price
+        val sl = episode.stopPrice
+        var mfe = episode.mfePct
+        var mae = episode.maePct
+
+        for (i in futureBars.indices) {
+            val b = futureBars[i]
+            val fav = if (isLong) ((b.high - entry) / entry) * 100.0 else ((entry - b.low) / entry) * 100.0
+            val adv = if (isLong) ((b.low - entry) / entry) * 100.0 else ((entry - b.high) / entry) * 100.0
+            if (fav > mfe) mfe = fav
+            if (adv < mae) mae = adv
+
+            val hitSl = sl > 0.0 && if (isLong) b.low <= sl else b.high >= sl
+            val hitTp1 = tp1 > 0.0 && if (isLong) b.high >= tp1 else b.low <= tp1
+            val hitTp2 = tp2 > 0.0 && if (isLong) b.high >= tp2 else b.low <= tp2
+
+            if (hitSl && (hitTp1 || hitTp2)) {
+                val nextBarStart = futureBars.getOrNull(i + 1)?.timeSec ?: Long.MAX_VALUE
+                val subBars = ltfBars.filter { it.timeSec >= b.timeSec && it.timeSec < nextBarStart }.sortedBy { it.timeSec }
+                var resolvedOutcome: String? = null
+                var resolvedReason = ""
+                var resolvedPx = sl
+                var resolvedAtSec = b.timeSec
+                for (sb in subBars) {
+                    val sSl = sl > 0.0 && if (isLong) sb.low <= sl else sb.high >= sl
+                    val sTp2 = tp2 > 0.0 && if (isLong) sb.high >= tp2 else sb.low <= tp2
+                    val sTp1 = tp1 > 0.0 && if (isLong) sb.high >= tp1 else sb.low <= tp1
+                    if (sSl) {
+                        resolvedOutcome = "MISS"; resolvedReason = "SL_HIT"; resolvedPx = sl; resolvedAtSec = sb.timeSec; break
+                    } else if (sTp2) {
+                        resolvedOutcome = "HIT"; resolvedReason = "TP2_HIT"; resolvedPx = tp2; resolvedAtSec = sb.timeSec; break
+                    } else if (sTp1) {
+                        resolvedOutcome = "HIT"; resolvedReason = "TP1_HIT"; resolvedPx = tp1; resolvedAtSec = sb.timeSec; break
+                    }
+                }
+                if (resolvedOutcome == null) {
+                    resolvedOutcome = "MISS"; resolvedReason = "SL_HIT"; resolvedPx = sl; resolvedAtSec = b.timeSec
+                }
+                val rawRet = if (isLong) ((resolvedPx - entry) / entry) * 100.0 else ((entry - resolvedPx) / entry) * 100.0
+                return episode.copy(
+                    entryPrice = entry,
+                    outcome = resolvedOutcome,
+                    resolutionReason = resolvedReason,
+                    resolvedPrice = resolvedPx,
+                    resolvedAtMs = resolvedAtSec * 1000L,
+                    realizedReturnPct = rawRet,
+                    netReturnAfterFeePct = rawRet - roundTripCostPct,
+                    mfePct = mfe,
+                    maePct = mae,
+                    peakReturnPct = mfe,
+                    timeToResolutionMs = max(0L, resolvedAtSec * 1000L - episode.openedAtMs)
+                )
+            } else if (hitSl) {
+                val rawRet = if (isLong) ((sl - entry) / entry) * 100.0 else ((entry - sl) / entry) * 100.0
+                return episode.copy(
+                    entryPrice = entry,
+                    outcome = "MISS",
+                    resolutionReason = "SL_HIT",
+                    resolvedPrice = sl,
+                    resolvedAtMs = b.timeSec * 1000L,
+                    realizedReturnPct = rawRet,
+                    netReturnAfterFeePct = rawRet - roundTripCostPct,
+                    mfePct = mfe,
+                    maePct = mae,
+                    peakReturnPct = mfe,
+                    timeToResolutionMs = max(0L, b.timeSec * 1000L - episode.openedAtMs)
+                )
+            } else if (hitTp2) {
+                val rawRet = if (isLong) ((tp2 - entry) / entry) * 100.0 else ((entry - tp2) / entry) * 100.0
+                return episode.copy(
+                    entryPrice = entry,
+                    outcome = "HIT",
+                    resolutionReason = "TP2_HIT",
+                    resolvedPrice = tp2,
+                    resolvedAtMs = b.timeSec * 1000L,
+                    realizedReturnPct = rawRet,
+                    netReturnAfterFeePct = rawRet - roundTripCostPct,
+                    mfePct = mfe,
+                    maePct = mae,
+                    peakReturnPct = mfe,
+                    timeToResolutionMs = max(0L, b.timeSec * 1000L - episode.openedAtMs)
+                )
+            } else if (hitTp1) {
+                val rawRet = if (isLong) ((tp1 - entry) / entry) * 100.0 else ((entry - tp1) / entry) * 100.0
+                return episode.copy(
+                    entryPrice = entry,
+                    outcome = "HIT",
+                    resolutionReason = "TP1_HIT",
+                    resolvedPrice = tp1,
+                    resolvedAtMs = b.timeSec * 1000L,
+                    realizedReturnPct = rawRet,
+                    netReturnAfterFeePct = rawRet - roundTripCostPct,
+                    mfePct = mfe,
+                    maePct = mae,
+                    peakReturnPct = mfe,
+                    timeToResolutionMs = max(0L, b.timeSec * 1000L - episode.openedAtMs)
+                )
+            }
+        }
+        val lastPx = futureBars.last().close
+        val rawRet = if (isLong) ((lastPx - entry) / entry) * 100.0 else ((entry - lastPx) / entry) * 100.0
+        return episode.copy(
+            entryPrice = entry,
+            lastCheckedPrice = lastPx,
+            lastCheckedAtMs = futureBars.last().timeSec * 1000L,
+            realizedReturnPct = rawRet,
+            netReturnAfterFeePct = rawRet - roundTripCostPct,
+            mfePct = mfe,
+            maePct = mae,
+            peakReturnPct = mfe
+        )
     }
 }

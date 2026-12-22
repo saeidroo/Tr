@@ -431,6 +431,13 @@ class StormPhase3To9UnitTest {
 
         val strongerChallenger = champion.copy(
             metrics = champion.metrics.copy(
+                validationSamples = 150,
+                validationTradeCount = 60,
+                validationLongProfitFactor = 1.65,
+                validationShortProfitFactor = 1.60,
+                validationBalancedAccuracy = 0.62,
+                validationBrier = 0.215,
+                validationNetExpectancyPct = 0.85,
                 testSamples = 150,
                 oosTradeCount = 60,
                 oosLongTradeCount = 30,
@@ -565,7 +572,7 @@ class StormPhase3To9UnitTest {
         assertEquals("HIT", rTp2.outcome)
         assertEquals("TP2_HIT", rTp2.resolutionReason)
         assertEquals(9.0, rTp2.mfePct, 1e-6)
-        assertEquals(9.0 - 0.16, rTp2.netReturnAfterFeePct!!, 1e-6)
+        assertEquals(9.0 - 0.25, rTp2.netReturnAfterFeePct!!, 1e-6)
         assertEquals(7_200_000L, rTp2.timeToResolutionMs)
 
         val rSl = resolvedSmall.first { it.symbol == "DOGEUSDT" }

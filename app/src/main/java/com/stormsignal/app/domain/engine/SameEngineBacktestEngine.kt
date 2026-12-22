@@ -37,7 +37,7 @@ object SameEngineBacktestEngine {
     const val MIN_OOS_PROFIT_FACTOR = 1.50
     const val MODE_LIVE_TRI_BRAIN = "LIVE_TRI_BRAIN"
     const val MODE_TECH_INTELLIGENCE_ONLY = "TECH_INTELLIGENCE_ONLY"
-    private const val DEFAULT_FEE_SLIPPAGE_PCT = 0.16
+    private const val DEFAULT_FEE_SLIPPAGE_PCT = ExecutionCostPolicy.DEFAULT_ROUND_TRIP_COST_PCT
 
     fun run(
         symbol: String,

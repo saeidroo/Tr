@@ -38,6 +38,43 @@ object TriBrainConsensusEngine {
         marketTrend: MarketTrendPulse? = null
     ): Pair<UnifiedConsensus, TradePlan> {
 
+        val techValid = tech.score0To100.isFinite() && tech.score0To10.isFinite()
+        val genesisValid = genesis.directionalScore0To100.isFinite() && genesis.directionalScore0To10.isFinite()
+
+        if (!techValid || !genesisValid) {
+            val missingCodes = buildList {
+                if (!techValid) add("TECHNICAL_UNAVAILABLE")
+                if (!genesisValid) add("GENESIS_UNAVAILABLE")
+            }
+            val missingVetoes = buildList {
+                if (!techValid) add("مغز تکنیکال داده معتبر ندارد؛ سیستم به حالت صبر (WAIT) منتقل شد.")
+                if (!genesisValid) add("مغز جنسیس داده معتبر ندارد؛ سیستم به حالت صبر (WAIT) منتقل شد.")
+            }
+            val waitPlan = TechnicalBrainEngine.buildStructuralTradePlan(SignalDirection.NEUTRAL, tech, 0.50).copy(
+                isProbabilityCalibrated = false,
+                evIsHeuristic = true,
+                evBasisFa = "مغز اصلی ناموجود — بدون بازتوزیع وزن (فقط نبود Historical مجاز به ۵۰/۵۰ است)"
+            )
+            return UnifiedConsensus(
+                verdict = SignalVerdict.WAIT,
+                direction = SignalDirection.NEUTRAL,
+                unifiedScore0To100 = Double.NaN,
+                confidence0To100 = 0.0,
+                signalGrade = "WAIT",
+                technicalWeight = if (techValid) W_TECH else 0.0,
+                genesisWeight = if (genesisValid) W_GENESIS else 0.0,
+                historicalWeight = 0.0,
+                mtfAgreementRatio = Double.NaN,
+                vetoReasonsFa = missingVetoes,
+                summaryFa = missingVetoes.first(),
+                marketRegimeFa = "داده ناکافی",
+                isProbabilityCalibrated = false,
+                calibrationStatusFa = "مغز اصلی ناموجود",
+                rejectionCodes = missingCodes,
+                mtfAvailableCount = mtfAlignments.count { it.available }
+            ) to waitPlan
+        }
+
         val histActive = historical.isParticipatingInConsensus &&
             historical.validationStatus == "VALIDATED_PURGED_OOS" &&
             historical.score0To100.isFinite()
@@ -537,5 +574,88 @@ object TriBrainConsensusEngine {
             mtfAvailableCount = validMtf.size
         )
         return consensus to finalPlan
+    }
+
+    data class TechGenesisOverlapReport(
+        val sampleCount: Int,
+        val pearsonCorrelation: Double,
+        val directionAgreementRatio: Double,
+        val sharedEngineLessonCount: Int,
+        val totalGenesisLessons: Int,
+        val nominalCombinedWeightPct: Double,
+        val summaryFa: String
+    )
+
+    private val GENESIS_ENGINE_REUSE_LESSON_IDS = setOf(
+        9, 10, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 26, 33, 35
+    )
+
+    /**
+     * Quantifies redundancy between TechnicalBrainEngine (35% nominal) and Genesis64Engine (35% nominal)
+     * across sliding historical prefixes (zero lookahead).
+     */
+    fun analyzeTechGenesisOverlap(
+        closedBars: List<com.stormsignal.app.domain.model.Candle>,
+        timeframe: String = "4h",
+        symbol: String = "ANALYSIS",
+        warmupBars: Int = 80,
+        stepBars: Int = 3
+    ): TechGenesisOverlapReport {
+        val techScores = mutableListOf<Double>()
+        val genScores = mutableListOf<Double>()
+        var sameDir = 0
+        var i = warmupBars
+        val emptyNews = NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "NONE", 0L)
+        while (i < closedBars.size) {
+            val prefix = closedBars.subList(0, i + 1)
+            val tech = TechnicalBrainEngine.analyze(prefix)
+            val contract = com.stormsignal.app.domain.model.DataContract(
+                source = "OVERLAP_AUDIT",
+                interval = timeframe,
+                rawBars = prefix.size,
+                closedBarsCount = prefix.size,
+                droppedFormingBar = false,
+                missingBars = 0,
+                monotonicOk = true,
+                integrityScore = 1.0,
+                fetchedAtMs = prefix.last().timeSec * 1000L
+            )
+            val gen = Genesis64Engine.evaluate(prefix, tech, contract, emptyList(), emptyNews, prefix)
+            if (tech.score0To100.isFinite() && gen.directionalScore0To100.isFinite()) {
+                techScores.add(tech.score0To100)
+                genScores.add(gen.directionalScore0To100)
+                if (tech.direction == gen.direction) sameDir++
+            }
+            i += stepBars.coerceAtLeast(1)
+        }
+        val n = techScores.size
+        val pearson = if (n >= 3) {
+            val mx = techScores.average()
+            val my = genScores.average()
+            var num = 0.0
+            var dx = 0.0
+            var dy = 0.0
+            for (k in 0 until n) {
+                val a = techScores[k] - mx
+                val b = genScores[k] - my
+                num += a * b
+                dx += a * a
+                dy += b * b
+            }
+            val denom = kotlin.math.sqrt(dx * dy)
+            if (denom > 1e-12) (num / denom).coerceIn(-1.0, 1.0) else 0.0
+        } else Double.NaN
+        val agree = if (n > 0) sameDir.toDouble() / n.toDouble() else Double.NaN
+        val sharedCount = GENESIS_ENGINE_REUSE_LESSON_IDS.size
+        val summary = "همبستگی پیرسون Technical و Genesis روی $n نمونه: r=${if (pearson.isFinite()) "%.2f".format(pearson) else "N/A"} | توافق جهت: ${if (agree.isFinite()) "${(agree * 100).toInt()}%" else "N/A"} | اشتراک موتور: $sharedCount از ۶۴ درس (وزن اسمی ترکیبی ۷۰٪)"
+        return TechGenesisOverlapReport(
+            sampleCount = n,
+            pearsonCorrelation = pearson,
+            directionAgreementRatio = agree,
+            sharedEngineLessonCount = sharedCount,
+            totalGenesisLessons = 64,
+            nominalCombinedWeightPct = (W_TECH + W_GENESIS) * 100.0,
+            summaryFa = summary
+        )
     }
 }
