@@ -123,11 +123,14 @@ class StormRadarEngine(
         ): List<MarketTicker> {
             val basePool = allTickers.filter { t ->
                 val volEligible = t.quoteVolume24h >= STANDARD_MIN_QUOTE_VOL || isFreshLowCapCandidate(t)
-                t.symbol.endsWith("USDT") &&
-                    t.symbol !in STABLE_OR_PEGGED &&
+                val normalizedSym = t.symbol.uppercase().replace(" ", "").replace("_", "").replace("-", "").replace("/", "")
+                normalizedSym.endsWith("USDT") &&
+                    normalizedSym !in STABLE_OR_PEGGED &&
+                    !StormRegistries.isLeveragedSymbol(t.symbol) &&
+                    !StormRegistries.isLeveragedBase(t.baseAsset) &&
                     t.price > 0.0 &&
                     volEligible &&
-                    (!excludeMajors || t.symbol !in MAJOR_COINS)
+                    (!excludeMajors || normalizedSym !in MAJOR_COINS)
             }.distinctBy { it.symbol }
             if (basePool.isEmpty()) return emptyList()
 
@@ -652,7 +655,12 @@ class StormRadarEngine(
             .sortedBy { TIMEFRAME_RANK[it] ?: 99 }
 
         val allTickers = fetchTickers()
-            .filter { it.symbol !in STABLE_OR_PEGGED }
+            .filter {
+                val normSym = it.symbol.uppercase().replace(" ", "").replace("_", "").replace("-", "").replace("/", "")
+                normSym !in STABLE_OR_PEGGED &&
+                    !StormRegistries.isLeveragedSymbol(it.symbol) &&
+                    !StormRegistries.isLeveragedBase(it.baseAsset)
+            }
             .distinctBy { it.symbol }
         if (allTickers.isEmpty()) {
             onProgress?.invoke(

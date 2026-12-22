@@ -6,6 +6,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.stormsignal.app.data.ai.DeepAuditUiState
 import com.stormsignal.app.data.ai.GeminiDeepAuditService
+import com.stormsignal.app.data.alerts.OpportunityAlertNotifier
+import com.stormsignal.app.data.alerts.OpportunityAlertScheduler
 import com.stormsignal.app.data.local.ModelBackupEntity
 import com.stormsignal.app.data.local.ModelBlobEntity
 import com.stormsignal.app.data.local.ModelJsonSerializer
@@ -14,6 +16,9 @@ import com.stormsignal.app.data.local.SignalHistoryEntity
 import com.stormsignal.app.data.local.StormDatabase
 import com.stormsignal.app.data.local.TrainingCheckpointEntity
 import com.stormsignal.app.data.network.MarketDataRepository
+import com.stormsignal.app.data.prefs.AppPreferences
+import com.stormsignal.app.data.prefs.AppPreferencesRepository
+import com.stormsignal.app.domain.alerts.OpportunityAlertPolicy
 import com.stormsignal.app.domain.engine.Genesis64Engine
 import com.stormsignal.app.domain.engine.HistoricalBrainEngine
 import com.stormsignal.app.domain.engine.MarketTrendEngine
@@ -123,6 +128,13 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     private val marketRepo = MarketDataRepository()
     private val radarEngine = StormRadarEngine(marketRepo)
     private val aiService = GeminiDeepAuditService()
+    private val prefsRepo = AppPreferencesRepository(application)
+
+    val appPreferences: StateFlow<AppPreferences> = prefsRepo.preferencesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppPreferences())
+
+    private val _inAppOpportunityAlert = MutableStateFlow<OpportunityAlertPolicy.OpportunityAlertInput?>(null)
+    val inAppOpportunityAlert: StateFlow<OpportunityAlertPolicy.OpportunityAlertInput?> = _inAppOpportunityAlert.asStateFlow()
 
     private val _uiState = MutableStateFlow(
         StormUiState(exchangeHealth = marketRepo.getExchangeHealthList())
@@ -135,6 +147,35 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
     val radarEpisodes: StateFlow<List<RadarEpisode>> = dao.observeRadarEpisodes()
         .map { list -> list.map(::entityToDomain) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun setDarkTheme(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setDarkTheme(enabled) }
+    }
+
+    fun setProMode(enabled: Boolean) {
+        viewModelScope.launch { prefsRepo.setProMode(enabled) }
+    }
+
+    fun setPermissionDeniedOnce(denied: Boolean) {
+        viewModelScope.launch { prefsRepo.setPermissionDeniedOnce(denied) }
+    }
+
+    fun setAlertsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            prefsRepo.setAlertsEnabled(enabled)
+            val ctx = getApplication<Application>()
+            if (enabled && OpportunityAlertNotifier.hasNotificationPermission(ctx)) {
+                OpportunityAlertScheduler.schedule(ctx)
+            } else {
+                OpportunityAlertScheduler.cancel(ctx)
+                OpportunityAlertNotifier.cancelAllAlerts(ctx)
+            }
+        }
+    }
+
+    fun dismissInAppAlert() {
+        _inAppOpportunityAlert.value = null
+    }
 
     private var auditJob: Job? = null
     private var analyzeJob: Job? = null
@@ -940,6 +981,27 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     if (newEpisodes.isNotEmpty()) {
                         dao.insertRadarEpisodesIfAbsent(newEpisodes)
+                    }
+                    // Cache real StormRadarEngine lifecycle stages for background OpportunityAlertWorker
+                    val lifecycleMap = output.candidates.associate { it.symbol.uppercase(Locale.US) to it.lifecycle.name }
+                    runCatching { prefsRepo.saveCachedLifecycles(lifecycleMap) }
+
+                    // Evaluate foreground opportunity alert banner via shared pure policy
+                    val currentPrefs = runCatching { prefsRepo.getSnapshot() }.getOrNull()
+                    if (currentPrefs != null) {
+                        val inputs = output.candidates.map { cand ->
+                            OpportunityAlertPolicy.fromRadarCandidate(cand, interval = output.scanInterval)
+                        }
+                        val eval = OpportunityAlertPolicy.evaluate(
+                            candidates = inputs,
+                            history = currentPrefs.alertHistory,
+                            alertsEnabled = currentPrefs.alertsEnabled,
+                            nowMs = nowMs
+                        )
+                        if (eval.shouldNotify) {
+                            runCatching { prefsRepo.recordBackgroundCheck(currentPrefs.lastBackgroundCheckMs, eval.updatedHistory) }
+                            _inAppOpportunityAlert.value = eval.alertable.firstOrNull()
+                        }
                     }
                     refreshTrackedCoinsInternal(showBanner = false)
                 }

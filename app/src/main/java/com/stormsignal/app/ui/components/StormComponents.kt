@@ -119,85 +119,19 @@ fun verdictColor(v: SignalVerdict): Color = when (v) {
 }
 
 /**
- * Rich Cyber-Carbon Cosmic Neon Backdrop with layered aurora orbs & subtle perspective grid.
+ * Calm matte institutional backdrop adapting cleanly to dark and light themes.
  */
 @Composable
 fun StormNeonBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
+    val bg = MaterialTheme.colorScheme.background
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(StormBgAuroraTop, StormBgAuroraMid, StormBgDeep)
-                )
-            )
+            .background(bg)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
-
-            // Top-right Cyan aurora orb
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        NeonCyan.copy(alpha = 0.14f),
-                        AccentIndigo.copy(alpha = 0.05f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.86f, h * 0.08f),
-                    radius = w * 0.78f
-                ),
-                radius = w * 0.78f,
-                center = Offset(w * 0.86f, h * 0.08f)
-            )
-
-            // Mid-left Violet/Magenta aurora orb
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        NeonPurple.copy(alpha = 0.13f),
-                        NeonMagenta.copy(alpha = 0.04f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.10f, h * 0.42f),
-                    radius = w * 0.72f
-                ),
-                radius = w * 0.72f,
-                center = Offset(w * 0.10f, h * 0.42f)
-            )
-
-            // Bottom-right Emerald aurora orb
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        NeonEmerald.copy(alpha = 0.10f),
-                        NeonCyan.copy(alpha = 0.03f),
-                        Color.Transparent
-                    ),
-                    center = Offset(w * 0.82f, h * 0.88f),
-                    radius = w * 0.70f
-                ),
-                radius = w * 0.70f,
-                center = Offset(w * 0.82f, h * 0.88f)
-            )
-
-            // Ultra-subtle Cyber-Carbon coordinate grid
-            val step = 52.dp.toPx()
-            val gridColor = NeonCyan.copy(alpha = 0.032f)
-            var gx = step
-            while (gx < w) {
-                drawLine(gridColor, Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
-                gx += step
-            }
-            var gy = step
-            while (gy < h) {
-                drawLine(gridColor, Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
-                gy += step
-            }
-        }
         content()
     }
 }
@@ -205,46 +139,21 @@ fun StormNeonBackdrop(
 @Composable
 fun StormCard(
     modifier: Modifier = Modifier,
-    borderColor: Color = StormBorder,
-    containerColor: Color = StormSurface,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
     content: @Composable () -> Unit
 ) {
-    val isDefaultSurface = containerColor == StormSurface
-    val cardShape = RoundedCornerShape(18.dp)
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(
-            borderColor.copy(alpha = 0.90f),
-            if (borderColor == StormBorder) NeonCyan.copy(alpha = 0.28f) else borderColor.copy(alpha = 0.42f),
-            borderColor.copy(alpha = 0.65f)
-        )
-    )
+    val cardShape = RoundedCornerShape(20.dp)
+    val effectiveBg = if (containerColor == StormSurface) MaterialTheme.colorScheme.surface else containerColor
+    val effectiveBorder = if (borderColor == StormBorder) MaterialTheme.colorScheme.outlineVariant else borderColor.copy(alpha = 0.55f)
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = cardShape,
-        colors = CardDefaults.cardColors(
-            containerColor = if (isDefaultSurface) Color.Transparent else containerColor.copy(alpha = 0.94f)
-        ),
-        border = BorderStroke(1.1.dp, borderBrush),
+        colors = CardDefaults.cardColors(containerColor = effectiveBg),
+        border = BorderStroke(1.dp, effectiveBorder),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
-        if (isDefaultSurface) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                NeonCardGradStart.copy(alpha = 0.90f),
-                                NeonCardGradEnd.copy(alpha = 0.94f)
-                            )
-                        )
-                    )
-            ) {
-                content()
-            }
-        } else {
-            content()
-        }
+        content()
     }
 }
 

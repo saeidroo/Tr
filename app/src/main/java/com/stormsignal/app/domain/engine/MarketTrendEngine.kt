@@ -25,6 +25,8 @@ object MarketTrendEngine {
         val active = allTickers.filter { t ->
             t.symbol.endsWith("USDT") &&
                 t.symbol !in StormRadarEngine.STABLE_OR_PEGGED &&
+                !StormRegistries.isLeveragedSymbol(t.symbol) &&
+                !StormRegistries.isLeveragedBase(t.baseAsset) &&
                 t.price > 0.0 &&
                 t.quoteVolume24h >= 300_000.0
         }

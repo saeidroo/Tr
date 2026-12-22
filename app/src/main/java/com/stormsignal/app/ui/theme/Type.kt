@@ -1,9 +1,7 @@
 package com.stormsignal.app.ui.theme
 
 import androidx.compose.material3.Typography
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -11,114 +9,144 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.stormsignal.app.R
 
-// Modern Geometric Persian Display Font (Rubik) paired with crisp Vazirmatn body + JetBrains Mono numbers
-val RubikDisplayFontFamily = FontFamily(
-    Font(R.font.rubik, FontWeight.Normal),
-    Font(R.font.rubik, FontWeight.Medium),
-    Font(R.font.rubik, FontWeight.SemiBold),
-    Font(R.font.rubik, FontWeight.Bold)
-)
-
+/**
+ * Local bundled Vazirmatn (OFL) font family with Regular, Medium, and Bold weights.
+ * Zero online font downloads.
+ */
 val VazirmatnFontFamily = FontFamily(
     Font(R.font.vazirmatn, FontWeight.Normal),
     Font(R.font.vazirmatn, FontWeight.Medium),
-    Font(R.font.vazirmatn, FontWeight.SemiBold),
     Font(R.font.vazirmatn, FontWeight.Bold)
 )
 
-val JetBrainsMonoFontFamily = FontFamily(
-    Font(R.font.jetbrains_mono, FontWeight.Normal),
-    Font(R.font.jetbrains_mono, FontWeight.Medium),
-    Font(R.font.jetbrains_mono, FontWeight.Bold)
-)
-
+/**
+ * Tabular-number styles for prices, percentages, confidence scores, and timestamps.
+ */
 val MonoNumberStyle = TextStyle(
-    fontFamily = JetBrainsMonoFontFamily,
-    fontWeight = FontWeight.SemiBold,
+    fontFamily = VazirmatnFontFamily,
+    fontWeight = FontWeight.Medium,
     fontSize = 14.sp,
     lineHeight = 20.sp,
     fontFeatureSettings = "tnum"
 )
 
 val MonoLargeStyle = TextStyle(
-    fontFamily = JetBrainsMonoFontFamily,
+    fontFamily = VazirmatnFontFamily,
     fontWeight = FontWeight.Bold,
-    fontSize = 22.sp,
-    lineHeight = 28.sp,
+    fontSize = 24.sp,
+    lineHeight = 30.sp,
+    fontFeatureSettings = "tnum"
+)
+
+val HeroSignalStyle = TextStyle(
+    fontFamily = VazirmatnFontFamily,
+    fontWeight = FontWeight.Bold,
+    fontSize = 26.sp,
+    lineHeight = 34.sp,
     fontFeatureSettings = "tnum"
 )
 
 /**
- * Institutional calm mode: intentionally suppresses heavy neon text shadows for long-session readability.
+ * Matte institutional mode keeps text sharp without neon drop shadows.
  */
 @Suppress("UNUSED_PARAMETER")
 fun TextStyle.withNeonGlow(glowColor: Color, blurRadius: Float = 0f, alpha: Float = 0f): TextStyle = this
 
 val StormTypography = Typography(
+    displayLarge = TextStyle(
+        fontFamily = VazirmatnFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 36.sp,
+        lineHeight = 44.sp,
+        fontFeatureSettings = "tnum"
+    ),
+    displayMedium = TextStyle(
+        fontFamily = VazirmatnFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 30.sp,
+        lineHeight = 38.sp,
+        fontFeatureSettings = "tnum"
+    ),
     displaySmall = TextStyle(
-        fontFamily = RubikDisplayFontFamily,
+        fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Bold,
         fontSize = 26.sp,
-        lineHeight = 34.sp
+        lineHeight = 34.sp,
+        fontFeatureSettings = "tnum"
+    ),
+    headlineLarge = TextStyle(
+        fontFamily = VazirmatnFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 24.sp,
+        lineHeight = 32.sp
+    ),
+    headlineMedium = TextStyle(
+        fontFamily = VazirmatnFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 22.sp,
+        lineHeight = 30.sp
     ),
     headlineSmall = TextStyle(
-        fontFamily = RubikDisplayFontFamily,
+        fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 21.sp,
-        lineHeight = 29.sp
+        fontSize = 20.sp,
+        lineHeight = 28.sp
     ),
     titleLarge = TextStyle(
-        fontFamily = RubikDisplayFontFamily,
+        fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Bold,
-        fontSize = 18.5.sp,
+        fontSize = 18.sp,
         lineHeight = 26.sp
     ),
     titleMedium = TextStyle(
-        fontFamily = RubikDisplayFontFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 15.5.sp,
-        lineHeight = 22.sp
+        fontFamily = VazirmatnFontFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 16.sp,
+        lineHeight = 24.sp
     ),
     titleSmall = TextStyle(
-        fontFamily = RubikDisplayFontFamily,
+        fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 13.5.sp,
-        lineHeight = 19.sp
+        fontSize = 14.sp,
+        lineHeight = 20.sp
     ),
     bodyLarge = TextStyle(
         fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 23.sp
+        lineHeight = 24.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 13.sp,
-        lineHeight = 20.sp
+        fontSize = 14.sp,
+        lineHeight = 22.sp
     ),
     bodySmall = TextStyle(
         fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Normal,
-        fontSize = 11.5.sp,
-        lineHeight = 17.5.sp
+        fontSize = 12.sp,
+        lineHeight = 18.sp
     ),
     labelLarge = TextStyle(
         fontFamily = VazirmatnFontFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
-        lineHeight = 18.sp
+        lineHeight = 18.sp,
+        fontFeatureSettings = "tnum"
     ),
     labelMedium = TextStyle(
         fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.5.sp,
-        lineHeight = 16.sp
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontFeatureSettings = "tnum"
     ),
     labelSmall = TextStyle(
         fontFamily = VazirmatnFontFamily,
         fontWeight = FontWeight.Medium,
-        fontSize = 10.sp,
-        lineHeight = 14.sp
+        fontSize = 11.sp,
+        lineHeight = 15.sp,
+        fontFeatureSettings = "tnum"
     )
 )

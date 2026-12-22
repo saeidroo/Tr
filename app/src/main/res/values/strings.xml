@@ -7,6 +7,7 @@
     <string name="nav_radar">رادار طوفان</string>
     <string name="nav_genesis">جنسیس ۶۴</string>
     <string name="nav_lab">آموزش و ممیزی</string>
+    <string name="nav_settings">تنظیمات</string>
 
     <string name="action_refresh">به‌روزرسانی</string>
     <string name="action_analyze">تحلیل جامع سه‌مغز</string>
@@ -19,6 +20,10 @@
     <string name="action_train_radar">آموزش مدل رادار (Walk-Forward)</string>
     <string name="action_daily_self_learn">به‌روزرسانی دفترچه روزانه</string>
     <string name="action_import_csv">ورود فایل CSV / JSON</string>
+    <string name="action_disable_alerts">خاموش‌کردن هشدارها</string>
+    <string name="action_open_settings">باز کردن تنظیمات سیستم</string>
+    <string name="action_retry">تلاش مجدد</string>
+    <string name="action_details">جزئیات</string>
 
     <string name="section_market_glance">نبض زنده بازار جهانی</string>
     <string name="section_exchange_health">وضعیت شبکه ۶ صرافی (Failover)</string>
@@ -44,4 +49,13 @@
     <string name="label_ev">ارزش انتظاری خالص</string>
     <string name="label_confidence">اطمینان</string>
     <string name="label_quality_gate">گیت کیفیت و ریسک</string>
+
+    <string name="alert_channel_name">فرصت‌ها</string>
+    <string name="alert_channel_description">اعلان خنثی فرصت‌های رادار در مراحل EARLY و CONFIRMED بدون کد رد فعال</string>
+    <string name="alert_disclaimer">هشدار فقط اطلاع‌رسانی است و توصیه‌ی مالی نیست.</string>
+    <string name="alert_permission_rationale">برای دریافت اعلان فرصت‌های جدید در پس‌زمینه (حداقل هر ۱۵ دقیقه)، اجازه نمایش اعلان لازم است. این اعلان‌ها فقط اطلاع‌رسانی تحلیلی هستند.</string>
+    <string name="alert_permission_denied_guide">مجوز اعلان در اندروید رد شده است. برای فعال‌سازی دوباره، از تنظیمات سیستم مجوز اعلان برنامه را روشن کنید.</string>
+    <string name="cd_toggle_alerts">تغییر وضعیت هشدار فرصت</string>
+    <string name="cd_radar_scope">نمای رادار فرصت‌های بازار</string>
+    <string name="cd_sparkline">نمودار روند کوتاه‌مدت نماد</string>
 </resources>

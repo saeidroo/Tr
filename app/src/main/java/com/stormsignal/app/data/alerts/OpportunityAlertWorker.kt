@@ -1,0 +1,123 @@
+package com.stormsignal.app.data.alerts
+
+import android.content.Context
+import androidx.work.CoroutineWorker
+import androidx.work.WorkerParameters
+import com.stormsignal.app.data.local.StormDatabase
+import com.stormsignal.app.data.network.MarketDataRepository
+import com.stormsignal.app.data.prefs.AppPreferencesRepository
+import com.stormsignal.app.domain.alerts.OpportunityAlertPolicy
+import com.stormsignal.app.domain.engine.Genesis64Engine
+import com.stormsignal.app.domain.engine.HistoricalBrainEngine
+import com.stormsignal.app.domain.engine.RadarLearningEngine
+import com.stormsignal.app.domain.engine.StormRadarEngine
+import com.stormsignal.app.domain.engine.TechnicalBrainEngine
+import com.stormsignal.app.domain.engine.TriBrainConsensusEngine
+import com.stormsignal.app.domain.model.NewsSnapshot
+import com.stormsignal.app.domain.model.OpportunityLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Periodic WorkManager job (>= 15 minutes) that silently evaluates Top 10 Radar candidates
+ * plus the user's tracked/watchlist symbols using the existing data & cache layer.
+ * Never crashes on network errors; posts neutral alerts only when OpportunityAlertPolicy allows.
+ */
+class OpportunityAlertWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val prefsRepo = AppPreferencesRepository(applicationContext)
+        val prefs = prefsRepo.getSnapshot()
+        if (!prefs.alertsEnabled || !OpportunityAlertNotifier.hasNotificationPermission(applicationContext)) {
+            return@withContext Result.success()
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val evaluatedInputs = mutableListOf<OpportunityAlertPolicy.OpportunityAlertInput>()
+
+        runCatching {
+            val db = StormDatabase.getInstance(applicationContext)
+            val dao = db.stormDao()
+            val trackedSymbols = dao.getOpenRadarEpisodes().map { it.symbol }
+            val topQueueSymbols = dao.getRadarQueueItems()
+                .sortedByDescending { it.prelimScore }
+                .take(OpportunityAlertPolicy.MAX_TOP_RADAR_SYMBOLS)
+                .map { it.symbol }
+
+            val targetSymbols = (topQueueSymbols + trackedSymbols)
+                .map { it.trim().uppercase() }
+                .filter { it.isNotEmpty() && !com.stormsignal.app.domain.engine.StormRegistries.isLeveragedSymbol(it) }
+                .distinct()
+                .take(OpportunityAlertPolicy.MAX_TOP_RADAR_SYMBOLS + trackedSymbols.distinct().size)
+
+            if (targetSymbols.isEmpty()) {
+                prefsRepo.recordBackgroundCheck(nowMs, prefs.alertHistory)
+                return@withContext Result.success()
+            }
+
+            val repo = MarketDataRepository()
+            val histModel = HistoricalBrainEngine.defaultModelState("4h")
+            val emptyNews = NewsSnapshot(emptyList(), 50, "خنثی", 0.0, false, "CACHE", nowMs)
+
+            for (symbol in targetSymbols) {
+                runCatching {
+                    val batch = repo.fetchCandles(symbol, "4h", limit = 160)
+                    if (batch.closedBars.size < 60) return@runCatching
+                    val tech = TechnicalBrainEngine.analyze(batch.closedBars)
+                    val genesis = Genesis64Engine.evaluate(
+                        closedBars = batch.closedBars,
+                        tech = tech,
+                        contract = batch.contract,
+                        mtfAlignments = emptyList(),
+                        news = emptyNews
+                    )
+                    val hist = HistoricalBrainEngine.evaluate(batch.closedBars, histModel, null, "4h")
+                    val (consensus, _) = TriBrainConsensusEngine.buildConsensusAndPlan(
+                        tech = tech,
+                        genesis = genesis,
+                        historical = hist,
+                        mtfAlignments = emptyList(),
+                        news = emptyNews
+                    )
+                    val cachedStage = prefs.cachedLifecycles[batch.canonicalSymbol]
+                        ?.let { raw -> runCatching { OpportunityLifecycle.valueOf(raw) }.getOrNull() }
+                        ?: OpportunityLifecycle.INSUFFICIENT_EVIDENCE
+                    val lifecycle = if (consensus.rejectionCodes.isNotEmpty()) {
+                        OpportunityLifecycle.FAILED
+                    } else {
+                        cachedStage
+                    }
+                    evaluatedInputs.add(
+                        OpportunityAlertPolicy.OpportunityAlertInput(
+                            symbol = batch.canonicalSymbol,
+                            direction = consensus.direction,
+                            lifecycle = lifecycle,
+                            confidence0To100 = consensus.confidence0To100,
+                            verdict = consensus.verdict,
+                            rejectionCodes = consensus.rejectionCodes,
+                            reasonFa = consensus.summaryFa.ifBlank { tech.bosChochFa },
+                            price = batch.closedBars.last().close,
+                            interval = "4h"
+                        )
+                    )
+                }
+            }
+        }
+
+        val outcome = OpportunityAlertPolicy.evaluate(
+            candidates = evaluatedInputs,
+            history = prefs.alertHistory,
+            alertsEnabled = prefs.alertsEnabled,
+            nowMs = nowMs
+        )
+        prefsRepo.recordBackgroundCheck(nowMs, outcome.updatedHistory)
+
+        if (outcome.shouldNotify) {
+            OpportunityAlertNotifier.postAlerts(applicationContext, outcome.alertable)
+        }
+        Result.success()
+    }
+}

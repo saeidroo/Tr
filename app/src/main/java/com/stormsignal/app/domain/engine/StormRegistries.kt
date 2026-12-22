@@ -55,14 +55,45 @@ object StormRegistries {
     fun specFor(interval: String): TimeframeSpec =
         TIMEFRAMES[interval] ?: TimeframeSpec(interval, 3_600L, TimeframeRole.SHORT_TERM_CONFIRM, 260, 6)
 
+    val LEGITIMATE_SPOT_BASES: Set<String> = setOf(
+        "JUP", "SYRUP", "SUP", "CUP", "PUP", "BUP", "UPP"
+    )
+
+    // Matches exchange leveraged/ETF spot tokens such as TON4L, ICP4S, BTC2L, ETH3S, SOL5L, XRP10S, 1INCH3L, BTC3X, etc.
+    private val LEVERAGED_NUMERIC_REGEX = Regex("""^[A-Z0-9]*[A-Z](?:[2-9]|1[0-9]|20)[LSX]$""")
+    private val LEVERAGED_WORD_SUFFIXES = listOf("UP", "DOWN", "BULL", "BEAR", "HALF", "HEDGE")
+    private val KNOWN_QUOTE_SUFFIXES = listOf("USDT", "USDC", "FDUSD", "BUSD", "TUSD", "USD", "EUR", "BTC", "ETH")
+
+    private fun normalizeToken(raw: String): String = raw
+        .trim()
+        .uppercase()
+        .replace("/", "")
+        .replace("-", "")
+        .replace("_", "")
+        .replace(" ", "")
+
+    fun isLeveragedBase(rawBase: String): Boolean {
+        val clean = normalizeToken(rawBase)
+        if (clean.isEmpty()) return false
+        if (clean in LEGITIMATE_SPOT_BASES) return false
+        if (LEVERAGED_NUMERIC_REGEX.matches(clean)) return true
+        return LEVERAGED_WORD_SUFFIXES.any { suffix ->
+            clean.length > suffix.length && clean.endsWith(suffix)
+        }
+    }
+
+    fun isLeveragedSymbol(rawSymbol: String): Boolean {
+        val clean = normalizeToken(rawSymbol)
+        if (clean.isEmpty()) return false
+        val base = KNOWN_QUOTE_SUFFIXES
+            .firstOrNull { q -> clean.endsWith(q) && clean.length > q.length }
+            ?.let { q -> clean.removeSuffix(q) }
+            ?: clean
+        return isLeveragedBase(base)
+    }
+
     fun isExcludedBase(baseAsset: String): Boolean {
-        val up = baseAsset.uppercase()
-        return up in EXCLUDED_STABLE_OR_PEGGED ||
-            up.endsWith("UP") ||
-            up.endsWith("DOWN") ||
-            up.endsWith("BULL") ||
-            up.endsWith("BEAR") ||
-            up.endsWith("3L") ||
-            up.endsWith("3S")
+        val up = normalizeToken(baseAsset)
+        return up in EXCLUDED_STABLE_OR_PEGGED || isLeveragedBase(up)
     }
 }

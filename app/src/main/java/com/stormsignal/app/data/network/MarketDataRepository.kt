@@ -143,16 +143,8 @@ class MarketDataRepository {
             return KRAKEN_BASE_ALIASES[upper] ?: upper
         }
 
-        internal fun isLeveragedBase(base: String): Boolean {
-            return base.endsWith("UP") ||
-                base.endsWith("DOWN") ||
-                base.endsWith("BULL") ||
-                base.endsWith("BEAR") ||
-                base.endsWith("3L") ||
-                base.endsWith("3S") ||
-                base.endsWith("5L") ||
-                base.endsWith("5S")
-        }
+        internal fun isLeveragedBase(base: String): Boolean =
+            com.stormsignal.app.domain.engine.StormRegistries.isLeveragedBase(base)
 
         internal fun extractBaseAndQuote(rawSymbol: String): Pair<String, String>? {
             val clean = rawSymbol.trim().uppercase()

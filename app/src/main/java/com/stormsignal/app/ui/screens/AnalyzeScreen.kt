@@ -108,14 +108,19 @@ import com.stormsignal.app.ui.theme.StormSurfaceElevated
 import com.stormsignal.app.ui.theme.StormTextMuted
 import com.stormsignal.app.ui.theme.StormTextPrimary
 import com.stormsignal.app.ui.theme.StormTextSecondary
+import com.stormsignal.app.ui.theme.StormTheme
 import com.stormsignal.app.ui.theme.WarnAmber
 import com.stormsignal.app.ui.theme.WarnAmberGlow
 import com.stormsignal.app.ui.theme.WarnAmberSoft
 import com.stormsignal.app.ui.theme.withNeonGlow
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun AnalyzeScreen(
     state: StormUiState,
+    isProMode: Boolean = false,
     onAnalyze: (symbol: String, interval: String, source: String) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onRunDeepAudit: () -> Unit,
@@ -129,6 +134,8 @@ fun AnalyzeScreen(
     var symbolInput by remember(state.selectedSymbol) { mutableStateOf(state.selectedSymbol) }
     var showSuggestions by remember { mutableStateOf(false) }
     var showAllEngines by remember { mutableStateOf(false) }
+    var showDetails by remember(isProMode) { mutableStateOf(isProMode) }
+    val cTheme = StormTheme.colors
 
     val quickSymbols = remember {
         listOf("BTCUSDT", "ETHUSDT", "SOLUSDT", "PAXGUSDT", "XAGUSD", "ICPUSDT", "XRPUSDT", "BNBUSDT")
@@ -604,55 +611,119 @@ fun AnalyzeScreen(
 
                     HorizontalDivider(color = StormBorder)
 
-                    // Active Brains Progress Bars with exact normalized weights
-                    val wTechPct = (c.technicalWeight * 100).toInt()
-                    val wGenPct = (c.genesisWeight * 100).toInt()
-                    val wHistPct = (c.historicalWeight * 100).toInt()
-                    val histActive = analysis.historical.isParticipatingInConsensus
-                    ScoreProgressBar(
-                        label = "مغز ۱: تکنیکال ۱۶ موتوره ($wTechPct% · ${analysis.technical.direction.labelFa})",
-                        score0To100 = analysis.technical.score0To100,
-                        color = directionColor(analysis.technical.direction),
-                        trailingText = "${"%.1f".format(analysis.technical.score0To10)}/10"
-                    )
-                    ScoreProgressBar(
-                        label = "مغز ۲: جنسیس ۶۴ درس جهت‌دار ($wGenPct% · ${analysis.genesis.direction.labelFa})",
-                        score0To100 = analysis.genesis.directionalScore0To100,
-                        color = directionColor(analysis.genesis.direction),
-                        trailingText = "${"%.1f".format(analysis.genesis.directionalScore0To10)}/10 | کیفیت ${"%.1f".format(analysis.genesis.qualityGateScore0To10)}"
-                    )
-                    ScoreProgressBar(
-                        label = if (histActive) {
-                            "مغز ۳: حافظه تاریخی ($wHistPct% · ${analysis.historical.direction.labelFa})"
-                        } else {
-                            "مغز ۳: حافظه تاریخی (۰٪ · ${analysis.historical.validationStatus})"
-                        },
-                        score0To100 = if (histActive) analysis.historical.score0To100 else 50.0,
-                        color = if (histActive) directionColor(analysis.historical.direction) else StormTextMuted,
-                        trailingText = if (histActive && analysis.historical.longProb.isFinite() && analysis.historical.shortProb.isFinite()) {
-                            "L ${(analysis.historical.longProb * 100).toInt()}% / S ${(analysis.historical.shortProb * 100).toInt()}%"
-                        } else {
-                            "بدون رأی (—)"
+                    // Always-accessible 1-tap WAIT / rejection reason & last data timestamp + disclaimer
+                    val lastBarTimeText = remember(analysis.analyzedAtMs) {
+                        if (analysis.analyzedAtMs <= 0L) "نامشخص"
+                        else SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.US).format(Date(analysis.analyzedAtMs))
+                    }
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "آخرین زمان داده: $lastBarTimeText · منبع: ${analysis.source}",
+                                style = MonoNumberStyle.copy(fontSize = 11.sp),
+                                color = cTheme.textMuted
+                            )
+                            Text(
+                                text = if (c.vetoReasonsFa.isNotEmpty()) {
+                                    "دلیل احتیاط / WAIT: ${c.vetoReasonsFa.first()}"
+                                } else {
+                                    "کد رد فعالی ثبت نشده است."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (c.vetoReasonsFa.isNotEmpty()) cTheme.warnOnSoft else cTheme.bullOnSoft
+                            )
+                            Text(
+                                text = stringResource(R.string.alert_disclaimer),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cTheme.infoOnSoft
+                            )
                         }
-                    )
-                    if (!histActive) {
-                        Text(
-                            text = c.calibrationStatusFa,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = WarnAmberGlow
-                        )
                     }
 
-                    if (c.vetoReasonsFa.isNotEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = WarnAmberSoft.copy(alpha = 0.45f),
-                            border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.5f))
+                    // Progressive Disclosure toggle for brain shares, raw bars & Genesis link
+                    if (!isProMode) {
+                        OutlinedButton(
+                            onClick = { showDetails = !showDetails },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("analyze_toggle_details_button"),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
-                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("فیلترها و هشدارهای محافظت سرمایه:", style = MaterialTheme.typography.labelMedium, color = WarnAmberGlow)
-                                c.vetoReasonsFa.forEach { reason ->
-                                    Text("• $reason", style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
+                            Icon(
+                                if (showDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (showDetails) "جمع‌کردن جزئیات تحلیلی" else stringResource(R.string.action_details)
+                            )
+                        }
+                    }
+
+                    AnimatedVisibility(visible = showDetails || isProMode) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Active Brains Progress Bars with exact normalized weights
+                            val wTechPct = (c.technicalWeight * 100).toInt()
+                            val wGenPct = (c.genesisWeight * 100).toInt()
+                            val wHistPct = (c.historicalWeight * 100).toInt()
+                            val histActive = analysis.historical.isParticipatingInConsensus
+                            ScoreProgressBar(
+                                label = "مغز ۱: تکنیکال ۱۶ موتوره ($wTechPct% · ${analysis.technical.direction.labelFa})",
+                                score0To100 = analysis.technical.score0To100,
+                                color = directionColor(analysis.technical.direction),
+                                trailingText = "${"%.1f".format(analysis.technical.score0To10)}/10"
+                            )
+                            ScoreProgressBar(
+                                label = "مغز ۲: جنسیس ۶۴ درس جهت‌دار ($wGenPct% · ${analysis.genesis.direction.labelFa})",
+                                score0To100 = analysis.genesis.directionalScore0To100,
+                                color = directionColor(analysis.genesis.direction),
+                                trailingText = "${"%.1f".format(analysis.genesis.directionalScore0To10)}/10 | کیفیت ${"%.1f".format(analysis.genesis.qualityGateScore0To10)}"
+                            )
+                            ScoreProgressBar(
+                                label = if (histActive) {
+                                    "مغز ۳: حافظه تاریخی ($wHistPct% · ${analysis.historical.direction.labelFa})"
+                                } else {
+                                    "مغز ۳: حافظه تاریخی (۰٪ · ${analysis.historical.validationStatus})"
+                                },
+                                score0To100 = if (histActive) analysis.historical.score0To100 else 50.0,
+                                color = if (histActive) directionColor(analysis.historical.direction) else StormTextMuted,
+                                trailingText = if (histActive && analysis.historical.longProb.isFinite() && analysis.historical.shortProb.isFinite()) {
+                                    "L ${(analysis.historical.longProb * 100).toInt()}% / S ${(analysis.historical.shortProb * 100).toInt()}%"
+                                } else {
+                                    "بدون رأی (—)"
+                                }
+                            )
+                            if (!histActive) {
+                                Text(
+                                    text = c.calibrationStatusFa,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = WarnAmberGlow
+                                )
+                            }
+
+                            if (c.vetoReasonsFa.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = WarnAmberSoft.copy(alpha = 0.45f),
+                                    border = BorderStroke(1.dp, WarnAmber.copy(alpha = 0.5f))
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text("فیلترها و هشدارهای محافظت سرمایه:", style = MaterialTheme.typography.labelMedium, color = WarnAmberGlow)
+                                        c.vetoReasonsFa.forEach { reason ->
+                                            Text("• $reason", style = MaterialTheme.typography.bodySmall, color = StormTextPrimary)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -866,132 +937,132 @@ fun AnalyzeScreen(
             }
         }
 
-        // Institutional Pure Price Action & Full 8-Factor Ichimoku Kinko Hyo Card
-        item {
-            PriceActionIchimokuCard(tech = analysis.technical)
-        }
-
-        // ULTRA-50X Independent Technical Intelligence Report (Zero Fake Defaults)
-        state.technicalReport?.let { rep ->
+        // Institutional Pure Price Action, Tech Report, Backtest & 16-Engine Breakdown (Details / Pro Mode)
+        if (showDetails || isProMode) {
             item {
-                com.stormsignal.app.ui.components.TechnicalIntelligenceReportCard(report = rep)
+                PriceActionIchimokuCard(tech = analysis.technical)
             }
-            rep.mtfDecision?.let { mtf ->
+
+            state.technicalReport?.let { rep ->
                 item {
-                    com.stormsignal.app.ui.components.MultiTimeframeMatrixCard(decision = mtf)
+                    com.stormsignal.app.ui.components.TechnicalIntelligenceReportCard(report = rep)
+                }
+                rep.mtfDecision?.let { mtf ->
+                    item {
+                        com.stormsignal.app.ui.components.MultiTimeframeMatrixCard(decision = mtf)
+                    }
                 }
             }
-        }
 
-        // Anti-Repainting Same-Engine Walk-Forward Backtest Gate
-        state.fullBacktestReport?.let { bt ->
+            state.fullBacktestReport?.let { bt ->
+                item {
+                    com.stormsignal.app.ui.components.BacktestValidationCard(report = bt)
+                }
+            }
+
+            // 16-Engine Professor TechnicalBrain Breakdown
             item {
-                com.stormsignal.app.ui.components.BacktestValidationCard(report = bt)
-            }
-        }
-
-        // 16-Engine Professor TechnicalBrain Breakdown
-        item {
-            SectionHeader(
-                title = stringResource(R.string.section_tech_engines),
-                subtitle = "وزن‌دهی پویا بر اساس رژیم ADX · خرید: ${analysis.technical.bullCount} · فروش: ${analysis.technical.bearCount} · خنثی: ${analysis.technical.neutralCount}",
-                trailing = {
-                    Row(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clickable { showAllEngines = !showAllEngines }
-                            .padding(6.dp)
-                            .testTag("toggle_all_16_engines"),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(if (showAllEngines) "جمع‌کردن" else "نمایش همه ۱۶ موتور", style = MaterialTheme.typography.labelMedium, color = AccentCyan)
-                        Icon(
-                            if (showAllEngines) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = AccentCyan
-                        )
-                    }
-                }
-            )
-            Spacer(Modifier.height(4.dp))
-            if (analysis.technical.pillarScores.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    analysis.technical.pillarScores.forEach { (pillar, score) ->
-                        val pCol = when {
-                            score >= 5.6 -> BullEmeraldGlow
-                            score <= 4.4 -> BearCrimsonGlow
-                            else -> WarnAmberGlow
+                SectionHeader(
+                    title = stringResource(R.string.section_tech_engines),
+                    subtitle = "وزن‌دهی پویا بر اساس رژیم ADX · خرید: ${analysis.technical.bullCount} · فروش: ${analysis.technical.bearCount} · خنثی: ${analysis.technical.neutralCount}",
+                    trailing = {
+                        Row(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable { showAllEngines = !showAllEngines }
+                                .padding(6.dp)
+                                .testTag("toggle_all_16_engines"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(if (showAllEngines) "جمع‌کردن" else "نمایش همه ۱۶ موتور", style = MaterialTheme.typography.labelMedium, color = AccentCyan)
+                            Icon(
+                                if (showAllEngines) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = AccentCyan
+                            )
                         }
-                        MetricBadge(pillar, "${"%.1f".format(score)}", pCol, Modifier.weight(1f))
                     }
-                }
-                Spacer(Modifier.height(6.dp))
-            }
-            val displayed = if (showAllEngines) analysis.technical.engines else analysis.technical.engines.take(6)
-            NeonTableContainer(accentColor = NeonCyan) {
-                NeonTableHeader(
-                    columns = listOf("موتور تحلیل و جزئیات" to 2.5f, "دسته" to 0.85f, "نمره" to 0.75f),
-                    accentColor = NeonCyan
                 )
-                displayed.forEachIndexed { idx, eng ->
-                    val col = when {
-                        eng.score0To10 >= 5.6 -> NeonEmerald
-                        eng.score0To10 <= 4.4 -> BearCrimsonGlow
-                        else -> NeonGold
-                    }
-                    val catCol = when {
-                        eng.category.contains("روند") || eng.category.contains("ایچیموکو") -> NeonCyan
-                        eng.category.contains("ساختار") || eng.category.contains("پرایس") -> NeonPurple
-                        eng.category.contains("SMC") || eng.category.contains("نقدینگی") -> NeonMagenta
-                        eng.category.contains("مومنتوم") -> NeonGold
-                        else -> NeonEmerald
-                    }
-                    NeonTableRow(index = idx, accentColor = catCol) {
-                        Column(modifier = Modifier.weight(2.5f)) {
-                            Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(eng.detailFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        Box(modifier = Modifier.weight(0.85f), contentAlignment = Alignment.Center) {
-                            NeonColorPill(text = eng.category, color = catCol)
-                        }
-                        Box(modifier = Modifier.weight(0.75f), contentAlignment = Alignment.CenterEnd) {
-                            NeonColorPill(text = "${"%.1f".format(eng.score0To10)}", color = col)
+                Spacer(Modifier.height(4.dp))
+                if (analysis.technical.pillarScores.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        analysis.technical.pillarScores.forEach { (pillar, score) ->
+                            val pCol = when {
+                                score >= 5.6 -> BullEmeraldGlow
+                                score <= 4.4 -> BearCrimsonGlow
+                                else -> WarnAmberGlow
+                            }
+                            MetricBadge(pillar, "${"%.1f".format(score)}", pCol, Modifier.weight(1f))
                         }
                     }
-                    if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
+                    Spacer(Modifier.height(6.dp))
+                }
+                val displayed = if (showAllEngines) analysis.technical.engines else analysis.technical.engines.take(6)
+                NeonTableContainer(accentColor = NeonCyan) {
+                    NeonTableHeader(
+                        columns = listOf("موتور تحلیل و جزئیات" to 2.5f, "دسته" to 0.85f, "نمره" to 0.75f),
+                        accentColor = NeonCyan
+                    )
+                    displayed.forEachIndexed { idx, eng ->
+                        val col = when {
+                            eng.score0To10 >= 5.6 -> NeonEmerald
+                            eng.score0To10 <= 4.4 -> BearCrimsonGlow
+                            else -> NeonGold
+                        }
+                        val catCol = when {
+                            eng.category.contains("روند") || eng.category.contains("ایچیموکو") -> NeonCyan
+                            eng.category.contains("ساختار") || eng.category.contains("پرایس") -> NeonPurple
+                            eng.category.contains("SMC") || eng.category.contains("نقدینگی") -> NeonMagenta
+                            eng.category.contains("مومنتوم") -> NeonGold
+                            else -> NeonEmerald
+                        }
+                        NeonTableRow(index = idx, accentColor = catCol) {
+                            Column(modifier = Modifier.weight(2.5f)) {
+                                Text(eng.nameFa, style = MaterialTheme.typography.labelLarge, color = StormTextPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(eng.detailFa, style = MaterialTheme.typography.bodySmall, color = StormTextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            }
+                            Box(modifier = Modifier.weight(0.85f), contentAlignment = Alignment.Center) {
+                                NeonColorPill(text = eng.category, color = catCol)
+                            }
+                            Box(modifier = Modifier.weight(0.75f), contentAlignment = Alignment.CenterEnd) {
+                                NeonColorPill(text = "${"%.1f".format(eng.score0To10)}", color = col)
+                            }
+                        }
+                        if (idx < displayed.lastIndex) HorizontalDivider(color = StormBorder.copy(alpha = 0.35f))
+                    }
                 }
             }
-        }
 
-        // Simplified Technical-Only Heuristic Backtest (NOT equivalent to full live Tri-Brain system)
-        item {
-            val bt = analysis.backtest
-            val pfText = if (bt.profitFactor.isFinite()) "%.2f".format(bt.profitFactor) else "—"
-            val pfCol = if (bt.profitFactor.isFinite() && bt.profitFactor >= 1.1) BullEmeraldGlow else if (!bt.profitFactor.isFinite()) StormTextMuted else BearCrimsonGlow
-            val expText = if (bt.expectancyPct.isFinite()) "%+.2f".format(bt.expectancyPct) + "%" else "—"
-            val expCol = if (bt.expectancyPct.isFinite() && bt.expectancyPct >= 0) BullEmeraldGlow else if (!bt.expectancyPct.isFinite()) StormTextMuted else BearCrimsonGlow
-            SectionHeader(
-                title = "${stringResource(R.string.section_backtest)} (فقط‌تکنیکال ساده)",
-                subtitle = "غیرمعادل سیستم زنده سه‌مغز · اولویت SL و کسر کارمزد ۰.۱۶٪"
-            )
-            Spacer(Modifier.height(4.dp))
-            StormCard(borderColor = WarnAmber.copy(alpha = 0.35f)) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricBadge("تعداد معامله", "${bt.totalTrades}", StormTextPrimary, Modifier.weight(1f))
-                        MetricBadge("وین‌ریت", "${"%.1f".format(bt.winRatePct)}%", if (bt.winRatePct >= 45.0) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
-                        MetricBadge("Profit Factor", pfText, pfCol, Modifier.weight(1f))
-                    }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MetricBadge("بازده خالص", "${"%+.2f".format(bt.netReturnPct)}%", if (bt.netReturnPct >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
-                        MetricBadge("حداکثر افت", "-${"%.1f".format(bt.maxDrawdownPct)}%", WarnAmber, Modifier.weight(1f))
-                        MetricBadge("امید ریاضی", expText, expCol, Modifier.weight(1f))
-                    }
-                    if (bt.disclaimerFa.isNotBlank()) {
-                        Text(bt.disclaimerFa, style = MaterialTheme.typography.labelSmall, color = WarnAmber)
+            // Simplified Technical-Only Heuristic Backtest (NOT equivalent to full live Tri-Brain system)
+            item {
+                val bt = analysis.backtest
+                val pfText = if (bt.profitFactor.isFinite()) "%.2f".format(bt.profitFactor) else "—"
+                val pfCol = if (bt.profitFactor.isFinite() && bt.profitFactor >= 1.1) BullEmeraldGlow else if (!bt.profitFactor.isFinite()) StormTextMuted else BearCrimsonGlow
+                val expText = if (bt.expectancyPct.isFinite()) "%+.2f".format(bt.expectancyPct) + "%" else "—"
+                val expCol = if (bt.expectancyPct.isFinite() && bt.expectancyPct >= 0) BullEmeraldGlow else if (!bt.expectancyPct.isFinite()) StormTextMuted else BearCrimsonGlow
+                SectionHeader(
+                    title = "${stringResource(R.string.section_backtest)} (فقط‌تکنیکال ساده)",
+                    subtitle = "غیرمعادل سیستم زنده سه‌مغز · اولویت SL و کسر کارمزد ۰.۱۶٪"
+                )
+                Spacer(Modifier.height(4.dp))
+                StormCard(borderColor = WarnAmber.copy(alpha = 0.35f)) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricBadge("تعداد معامله", "${bt.totalTrades}", StormTextPrimary, Modifier.weight(1f))
+                            MetricBadge("وین‌ریت", "${"%.1f".format(bt.winRatePct)}%", if (bt.winRatePct >= 45.0) BullEmeraldGlow else WarnAmber, Modifier.weight(1f))
+                            MetricBadge("Profit Factor", pfText, pfCol, Modifier.weight(1f))
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            MetricBadge("بازده خالص", "${"%+.2f".format(bt.netReturnPct)}%", if (bt.netReturnPct >= 0) BullEmeraldGlow else BearCrimsonGlow, Modifier.weight(1f))
+                            MetricBadge("حداکثر افت", "-${"%.1f".format(bt.maxDrawdownPct)}%", WarnAmber, Modifier.weight(1f))
+                            MetricBadge("امید ریاضی", expText, expCol, Modifier.weight(1f))
+                        }
+                        if (bt.disclaimerFa.isNotBlank()) {
+                            Text(bt.disclaimerFa, style = MaterialTheme.typography.labelSmall, color = WarnAmber)
+                        }
                     }
                 }
             }
