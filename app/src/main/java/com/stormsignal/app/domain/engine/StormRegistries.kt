@@ -1,9 +1,10 @@
 package com.stormsignal.app.domain.engine
 
 import com.stormsignal.app.domain.model.TimeframeRole
+import java.util.Locale
 
 /**
- * Single source of truth for timeframes, pillar weights, and market exclusion lists.
+ * Single source of truth for timeframes, pillar weights, liquidity tiers, and market exclusion lists.
  * Eliminates duplicated constants and circular references across Radar, TechnicalBrain, and MarketTrendEngine.
  */
 object StormRegistries {
@@ -22,6 +23,15 @@ object StormRegistries {
         "TON", "DOT", "BCH", "LTC", "MATIC", "POL", "SHIB", "UNI", "ATOM", "NEAR",
         "ICP", "APT", "SUI", "ARB", "OP", "FIL", "HBAR", "ETC", "XLM", "INJ"
     )
+
+    val MEGA_CAP_USDT_SYMBOLS: Set<String> = setOf(
+        "BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT", "ADAUSDT",
+        "DOGEUSDT", "TRXUSDT", "TONUSDT", "AVAXUSDT", "LINKUSDT", "LTCUSDT"
+    )
+
+    val EXCLUDED_STABLE_OR_PEGGED_USDT_SYMBOLS: Set<String> =
+        (EXCLUDED_STABLE_OR_PEGGED + "USDT").map { "${it}USDT" }.toSet() +
+            setOf("USD1USDT", "XUSDUSDT", "WBTCUSDT", "WBETHUSDT")
 
     val PILLAR_ORDER: List<String> = listOf("روند", "ساختار", "SMC", "مومنتوم", "حجم")
 
@@ -45,15 +55,36 @@ object StormRegistries {
     val TIMEFRAMES: Map<String, TimeframeSpec> = linkedMapOf(
         "15m" to TimeframeSpec("15m", 900L, TimeframeRole.ENTRY_TIMING, fetchLimit = 280, expiryBars = 8),
         "1h" to TimeframeSpec("1h", 3_600L, TimeframeRole.SHORT_TERM_CONFIRM, fetchLimit = 280, expiryBars = 6),
-        "4h" to TimeframeSpec("4h", 14_400L, TimeframeRole.OPPORTUNITY_DISCOVERY, fetchLimit = 280, expiryBars = 4),
-        "1d" to TimeframeSpec("1d", 86_400L, TimeframeRole.TREND_CONFIRMATION, fetchLimit = 280, expiryBars = 3),
+        "4h" to TimeframeSpec("4h", 14_400L, TimeframeRole.OPPORTUNITY_DISCOVERY, fetchLimit = 300, expiryBars = 4),
+        "1d" to TimeframeSpec("1d", 86_400L, TimeframeRole.TREND_CONFIRMATION, fetchLimit = 300, expiryBars = 3),
         "1w" to TimeframeSpec("1w", 604_800L, TimeframeRole.MACRO_CONTEXT, fetchLimit = 260, expiryBars = 2)
     )
 
     val ORDERED_TIMEFRAME_CODES: List<String> = listOf("15m", "1h", "4h", "1d", "1w")
 
-    fun specFor(interval: String): TimeframeSpec =
-        TIMEFRAMES[interval] ?: TimeframeSpec(interval, 3_600L, TimeframeRole.SHORT_TERM_CONFIRM, 260, 6)
+    val TIMEFRAME_RANK: Map<String, Int> = mapOf(
+        "15m" to 1,
+        "1h" to 2,
+        "4h" to 3,
+        "1d" to 4,
+        "1w" to 5
+    )
+
+    fun normalizeTimeframe(interval: String, defaultTf: String = "4h"): String {
+        val norm = interval.trim().lowercase(Locale.US)
+        return if (norm in TIMEFRAMES) norm else defaultTf
+    }
+
+    fun rankOf(interval: String): Int =
+        TIMEFRAME_RANK[normalizeTimeframe(interval, defaultTf = "4h")] ?: 99
+
+    fun isPrimaryHuntTimeframe(interval: String): Boolean =
+        normalizeTimeframe(interval, defaultTf = "4h") in setOf("4h", "1d")
+
+    fun specFor(interval: String): TimeframeSpec {
+        val norm = interval.trim().lowercase(Locale.US)
+        return TIMEFRAMES[norm] ?: TimeframeSpec(interval, 3_600L, TimeframeRole.SHORT_TERM_CONFIRM, 260, 6)
+    }
 
     val LEGITIMATE_SPOT_BASES: Set<String> = setOf(
         "JUP", "SYRUP", "SUP", "CUP", "PUP", "BUP", "UPP"
@@ -66,11 +97,20 @@ object StormRegistries {
 
     private fun normalizeToken(raw: String): String = raw
         .trim()
-        .uppercase()
+        .uppercase(Locale.US)
         .replace("/", "")
         .replace("-", "")
         .replace("_", "")
         .replace(" ", "")
+
+    fun extractBaseAsset(rawSymbol: String): String {
+        val clean = normalizeToken(rawSymbol)
+        if (clean.isEmpty()) return ""
+        return KNOWN_QUOTE_SUFFIXES
+            .firstOrNull { q -> clean.endsWith(q) && clean.length > q.length }
+            ?.let { q -> clean.removeSuffix(q) }
+            ?: clean
+    }
 
     fun isLeveragedBase(rawBase: String): Boolean {
         val clean = normalizeToken(rawBase)
@@ -85,15 +125,28 @@ object StormRegistries {
     fun isLeveragedSymbol(rawSymbol: String): Boolean {
         val clean = normalizeToken(rawSymbol)
         if (clean.isEmpty()) return false
-        val base = KNOWN_QUOTE_SUFFIXES
-            .firstOrNull { q -> clean.endsWith(q) && clean.length > q.length }
-            ?.let { q -> clean.removeSuffix(q) }
-            ?: clean
-        return isLeveragedBase(base)
+        return isLeveragedBase(extractBaseAsset(clean))
     }
 
     fun isExcludedBase(baseAsset: String): Boolean {
         val up = normalizeToken(baseAsset)
         return up in EXCLUDED_STABLE_OR_PEGGED || isLeveragedBase(up)
+    }
+
+    fun isExcludedSymbol(rawSymbol: String): Boolean {
+        val clean = normalizeToken(rawSymbol)
+        if (clean.isEmpty()) return true
+        if (clean in EXCLUDED_STABLE_OR_PEGGED_USDT_SYMBOLS) return true
+        return isExcludedBase(extractBaseAsset(clean))
+    }
+
+    fun isMegaCapSymbol(rawSymbol: String): Boolean =
+        normalizeToken(rawSymbol) in MEGA_CAP_USDT_SYMBOLS
+
+    fun classifyMarketTier(symbol: String, quoteVolume24h: Double): String = when {
+        isMegaCapSymbol(symbol) || quoteVolume24h >= 250_000_000.0 -> "MAJOR"
+        quoteVolume24h >= 25_000_000.0 -> "MID"
+        quoteVolume24h >= 2_000_000.0 -> "SMALL"
+        else -> "MICRO"
     }
 }

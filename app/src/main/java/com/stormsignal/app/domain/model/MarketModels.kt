@@ -60,8 +60,25 @@ data class DataContract(
     val duplicateTimestampsRemoved: Int = 0,
     val missingVolumeCount: Int = 0,
     val isProxyInstrument: Boolean = false,
-    val proxyAssetLabel: String = ""
-)
+    val proxyAssetLabel: String = "",
+    val corruptSpikeCount: Int = 0,
+    val recentMissingBars: Int = 0,
+    val recentZeroVolumeBars: Int = 0,
+    val boundaryAlignedOk: Boolean = dailyBoundaryOk,
+    val crossExchangeSpreadLimitPct: Double = 3.0
+) {
+    val isHighIntegrityForHunt: Boolean
+        get() = !insufficientData &&
+            monotonicOk &&
+            volumeOk &&
+            !staleDataWarning &&
+            boundaryAlignedOk &&
+            corruptSpikeCount == 0 &&
+            recentMissingBars == 0 &&
+            recentZeroVolumeBars < 3 &&
+            (crossExchangeSpreadPct == null || crossExchangeSpreadPct <= crossExchangeSpreadLimitPct) &&
+            integrityScore >= 0.65
+}
 
 data class CandleBatch(
     val requestedSymbol: String,
@@ -190,7 +207,15 @@ data class TradePlan(
     val invalidationFa: String,
     val isProbabilityCalibrated: Boolean = false,
     val evIsHeuristic: Boolean = true,
-    val evBasisFa: String = "تخمین تحلیلی غیرکالیبره"
+    val evBasisFa: String = "تخمین تحلیلی غیرکالیبره",
+    val breakevenTriggerPrice: Double = tp1,
+    val tp1ScaleOutPct: Int = 50,
+    val tp2ScaleOutPct: Int = 35,
+    val tp3ScaleOutPct: Int = 15,
+    val suggestedRiskPerTradePct: Double = 1.0,
+    val marketTier: String = "MID",
+    val interval: String = "4h",
+    val managementPlanFa: String = ""
 )
 
 data class SubEngineResult(
@@ -253,6 +278,13 @@ data class PriceActionSnapshot(
     val events: List<PriceActionEvent> = emptyList()
 )
 
+enum class TechnicalSetupType(val labelFa: String) {
+    NONE("بدون ستاپ فعال"),
+    BREAKOUT("شکست ساختاری (Breakout)"),
+    PULLBACK("پولبک روند (Pullback)"),
+    PRE_MOVE_COIL("فشردگی پیش‌حرکت (VCP/Coil)")
+}
+
 data class TechnicalBrainResult(
     val direction: SignalDirection,
     val score0To10: Double,
@@ -314,7 +346,11 @@ data class TechnicalBrainResult(
     val insufficientData: Boolean = false,
     val activeEngineCount: Int = engines.count { it.confidence > 0.0 && it.signedSignal.isFinite() },
     val disabledEngineCount: Int = engines.count { it.confidence <= 0.0 || !it.signedSignal.isFinite() },
-    val engineHealthStatuses: Map<String, EngineHealthStatus> = emptyMap()
+    val engineHealthStatuses: Map<String, EngineHealthStatus> = emptyMap(),
+    val setupType: TechnicalSetupType = TechnicalSetupType.NONE,
+    val vcr: Double = Double.NaN,
+    val strictIchimoku: StrictIchimokuSnapshot? = null,
+    val strictPriceAction: StrictPriceActionSnapshot? = null
 ) {
     fun engineById(id: String): SubEngineResult? = engines.firstOrNull { it.id == id }
 }
@@ -647,7 +683,7 @@ data class RadarCandidate(
     val reasonFa: String,
     val source: String,
     val featuresCsv: String = "",
-    val marketTier: String = "MID", // MAJOR, MID, SMALL
+    val marketTier: String = "MID", // MAJOR, MID, SMALL, MICRO
     val rsVsBtcPct: Double = 0.0,
     val targetPct: Double = 0.0,
     val stopPct: Double = 0.0,
@@ -742,7 +778,7 @@ data class UnifiedConsensus(
     val direction: SignalDirection,
     val unifiedScore0To100: Double,
     val confidence0To100: Double,
-    val signalGrade: String, // A+, A, B, C, NO_TRADE
+    val signalGrade: String, // A+, A, B, C, WAIT
     val technicalWeight: Double,
     val genesisWeight: Double,
     val historicalWeight: Double,

@@ -1,6 +1,8 @@
 package com.stormsignal.app.data.network
 
 import android.util.Log
+import com.stormsignal.app.domain.engine.CandleDataAuditor
+import com.stormsignal.app.domain.engine.StormRegistries
 import com.stormsignal.app.domain.model.Candle
 import com.stormsignal.app.domain.model.CandleBatch
 import com.stormsignal.app.domain.model.DataContract
@@ -102,8 +104,8 @@ class MarketDataRepository {
 
     companion object {
         private const val TAG = "MarketDataRepo"
-        const val MIN_CLOSED_BARS_FOR_ANALYSIS = 30
-        const val CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT = 3.0
+        const val MIN_CLOSED_BARS_FOR_ANALYSIS = CandleDataAuditor.MIN_CLOSED_BARS_FOR_ANALYSIS
+        const val CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT = CandleDataAuditor.CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT
         const val DEFAULT_TICKER_MIN_QUOTE_VOL = 10_000.0
         const val DEFAULT_CATALOG_MIN_QUOTE_VOL = 2_000.0
         val SUPPORTED_SOURCES = listOf("AUTO", "BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN")
@@ -161,19 +163,8 @@ class MarketDataRepository {
             return null
         }
 
-        fun intervalToSeconds(interval: String): Long = when (interval.lowercase()) {
-            "1m" -> 60L
-            "5m" -> 300L
-            "15m" -> 900L
-            "30m" -> 1800L
-            "1h" -> 3600L
-            "4h" -> 14400L
-            "6h" -> 21600L
-            "12h" -> 43200L
-            "1d" -> 86400L
-            "1w" -> 604_800L
-            else -> 3600L
-        }
+        fun intervalToSeconds(interval: String): Long =
+            CandleDataAuditor.intervalToSeconds(interval)
 
         internal fun okxBarForInterval(interval: String): String = when (interval.lowercase()) {
             "15m" -> "15m"
@@ -779,162 +770,29 @@ class MarketDataRepository {
         nowSecOverride: Long? = null,
         crossExchangeSpreadPct: Double? = null
     ): CandleBatch {
-        val intervalSec = intervalToSeconds(interval)
         val nowSec = nowSecOverride ?: serverAdjustedNowSec()
         val isCommodityFeed = source.startsWith("YAHOO") || isSilverSymbol(canonicalSymbol)
         val (isProxy, proxyLabel) = resolveProxyInfo(requestedSymbol, canonicalSymbol, source)
-        val notes = mutableListOf<String>()
-        if (isProxy && proxyLabel.isNotBlank()) {
-            notes.add("دارایی جایگزین (Proxy): $proxyLabel")
-        }
-
-        val allowMissingVolume = source.startsWith("YAHOO")
-        var nanOrInfCount = 0
-        var negativeVolumeCount = 0
-        var rejectedInvalidOhlcCount = 0
-        var missingVolumeInputCount = 0
-        val validBars = mutableListOf<Candle>()
-        for (c in rawCandles) {
-            val ohlcFinite = c.open.isFinite() && c.high.isFinite() && c.low.isFinite() && c.close.isFinite()
-            val volFinite = c.volume.isFinite()
-            if (!ohlcFinite || (!volFinite && !allowMissingVolume)) {
-                nanOrInfCount++
-                continue
-            }
-            if (volFinite && c.volume < 0.0) {
-                negativeVolumeCount++
-                continue
-            }
-            val ohlcValid = c.timeSec > 0L &&
-                c.open > 0.0 && c.high > 0.0 && c.low > 0.0 && c.close > 0.0 &&
-                c.high >= c.low &&
-                c.high >= max(c.open, c.close) &&
-                c.low <= min(c.open, c.close)
-            if (!ohlcValid) {
-                rejectedInvalidOhlcCount++
-                continue
-            }
-            if (!volFinite) missingVolumeInputCount++
-            validBars.add(c)
-        }
-        val byTime = LinkedHashMap<Long, Candle>(validBars.size)
-        for (c in validBars) byTime[c.timeSec] = c
-        val duplicateTimestampsRemoved = (validBars.size - byTime.size).coerceAtLeast(0)
-        val cleaned = byTime.values.sortedBy { it.timeSec }
-
-        if (nanOrInfCount > 0) notes.add("حذف $nanOrInfCount کندل دارای مقدار NaN/Infinity")
-        if (negativeVolumeCount > 0) notes.add("حذف $negativeVolumeCount کندل دارای حجم منفی")
-        if (rejectedInvalidOhlcCount > 0) notes.add("حذف $rejectedInvalidOhlcCount کندل دارای ساختار OHLC نامعتبر")
-        if (missingVolumeInputCount > 0) notes.add("حجم ناموجود (NaN) در $missingVolumeInputCount کندل؛ موتورهای حجمی غیرفعال می‌شوند")
-
-        var missingBars = 0
-        var monotonicOk = true
-        val rawTimes = rawCandles.map { it.timeSec }
-        if (rawTimes.size != rawTimes.distinct().size) {
-            notes.add("کندل‌های دارای زمان تکراری پاکسازی شدند")
-        }
-        for (i in 1 until rawCandles.size) {
-            if (rawCandles[i].timeSec <= rawCandles[i - 1].timeSec) {
-                monotonicOk = false
-                break
-            }
-        }
-        val gapTolerance = if (intervalSec >= 86400L && isCommodityFeed) intervalSec * 4.5 else intervalSec * 1.5
-        for (i in 1 until cleaned.size) {
-            val diff = cleaned[i].timeSec - cleaned[i - 1].timeSec
-            if (diff <= 0L) {
-                monotonicOk = false
-            } else if (diff > gapTolerance) {
-                val missed = if (intervalSec >= 86400L && isCommodityFeed) {
-                    ((diff.toDouble() / intervalSec) - 3.0).roundToInt().coerceIn(0, 60)
-                } else {
-                    ((diff.toDouble() / intervalSec) - 1.0).roundToInt().coerceIn(0, 60)
-                }
-                missingBars += missed
-            }
-        }
-
-        var dailyBoundaryOk = true
-        if (interval == "1d" && !isCommodityFeed && cleaned.isNotEmpty()) {
-            val misaligned = cleaned.count { it.timeSec % 86400L != 0L }
-            if (misaligned > 0) {
-                dailyBoundaryOk = false
-                notes.add("عدم انطباق مرز UTC در ${misaligned} کندل روزانه")
-            }
-        }
-
-        val last = cleaned.lastOrNull()
-        val isLastForming = last != null && (last.timeSec + intervalSec) > nowSec
-        val formingBar = if (isLastForming) last else null
-        val closedBars = if (isLastForming) cleaned.dropLast(1) else cleaned
-
-        val missingVolCount = closedBars.count { !it.volume.isFinite() }
-        val zeroVolCount = closedBars.count { it.volume.isFinite() && it.volume <= 0.0 }
-        val volumeOk = closedBars.isEmpty() || (missingVolCount == 0 && (zeroVolCount.toDouble() / closedBars.size) <= 0.25)
-        if (missingVolCount > 0) notes.add("حجم ناموجود (NaN) در $missingVolCount کندل بسته")
-        if (closedBars.isNotEmpty() && (zeroVolCount.toDouble() / closedBars.size) > 0.25) {
-            notes.add("حجم صفر غیرعادی در ${zeroVolCount} کندل")
-        }
-
-        val lastClosedSec = closedBars.lastOrNull()?.timeSec
-        val maxStaleSec = if (isCommodityFeed) 86400L * 5L else intervalSec * 4L
-        val staleDataWarning = lastClosedSec != null && (nowSec - lastClosedSec) > maxStaleSec
-        if (staleDataWarning) notes.add("کندل‌های دریافت‌شده قدیمی/تاخیردار هستند")
-
-        if (crossExchangeSpreadPct != null && crossExchangeSpreadPct > CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT) {
-            notes.add("اختلاف قیمت بین صرافی‌ها: ${"%.2f".format(crossExchangeSpreadPct)}%")
-        }
-
-        val insufficientData = closedBars.size < MIN_CLOSED_BARS_FOR_ANALYSIS
-        if (insufficientData) {
-            notes.add("تعداد کندل بسته (${closedBars.size}) کمتر از حداقل استاندارد ($MIN_CLOSED_BARS_FOR_ANALYSIS) است")
-        }
-
-        val gapPenalty = (missingBars.toDouble() / max(cleaned.size, 1)).coerceAtMost(0.45)
-        val countScore = if (insufficientData) {
-            (closedBars.size.toDouble() / MIN_CLOSED_BARS_FOR_ANALYSIS.toDouble()) * 0.25
-        } else {
-            (closedBars.size.toDouble() / 120.0).coerceIn(0.35, 1.0)
-        }
-        val boundaryMult = if (dailyBoundaryOk) 1.0 else 0.85
-        val volumeMult = if (volumeOk) 1.0 else 0.80
-        val staleMult = if (staleDataWarning) 0.78 else 1.0
-        val discrepancyMult = if ((crossExchangeSpreadPct ?: 0.0) > CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT) 0.85 else 1.0
-        val integrity = ((1.0 - gapPenalty) * countScore * (if (monotonicOk) 1.0 else 0.75) * boundaryMult * volumeMult * staleMult * discrepancyMult)
-            .coerceIn(0.0, 1.0)
-
+        val audited = CandleDataAuditor.audit(
+            interval = interval,
+            source = source,
+            rawCandles = rawCandles,
+            nowSec = nowSec,
+            crossExchangeSpreadPct = crossExchangeSpreadPct,
+            crossExchangeSpreadLimitPct = CROSS_EXCHANGE_DISCREPANCY_THRESHOLD_PCT,
+            isCommodityFeed = isCommodityFeed,
+            isProxyInstrument = isProxy,
+            proxyAssetLabel = proxyLabel
+        )
         return CandleBatch(
             requestedSymbol = requestedSymbol,
             canonicalSymbol = canonicalSymbol,
             interval = interval,
             source = source,
-            bars = cleaned,
-            closedBars = closedBars,
-            formingBar = formingBar,
-            contract = DataContract(
-                source = source,
-                interval = interval,
-                rawBars = rawCandles.size,
-                closedBarsCount = closedBars.size,
-                droppedFormingBar = isLastForming,
-                missingBars = missingBars,
-                monotonicOk = monotonicOk,
-                integrityScore = integrity,
-                fetchedAtMs = nowSec * 1000L,
-                crossExchangeSpreadPct = crossExchangeSpreadPct,
-                staleDataWarning = staleDataWarning,
-                dailyBoundaryOk = dailyBoundaryOk,
-                volumeOk = volumeOk,
-                insufficientData = insufficientData,
-                providerNotes = notes,
-                rejectedInvalidOhlcCount = rejectedInvalidOhlcCount,
-                nanOrInfCount = nanOrInfCount,
-                negativeVolumeCount = negativeVolumeCount,
-                duplicateTimestampsRemoved = duplicateTimestampsRemoved,
-                missingVolumeCount = missingVolCount,
-                isProxyInstrument = isProxy,
-                proxyAssetLabel = proxyLabel
-            )
+            bars = audited.bars,
+            closedBars = audited.closedBars,
+            formingBar = audited.formingBar,
+            contract = audited.contract
         )
     }
 
@@ -943,7 +801,8 @@ class MarketDataRepository {
         interval: String = "1h",
         limit: Int = 260,
         preferredSource: String = "AUTO",
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        checkLiveSpreadIfMissing: Boolean = true
     ): CandleBatch {
         currentCoroutineContext().ensureActive()
         val canonical = normalizeSymbol(rawSymbol)
@@ -973,7 +832,8 @@ class MarketDataRepository {
             listOf("BINANCE", "OKX", "KUCOIN", "GATE", "MEXC", "KRAKEN")
         }
 
-        val knownSpreadPct = getCachedSpreadPct(canonical) ?: fetchQuickCrossExchangeSpreadPct(canonical)
+        val knownSpreadPct = getCachedSpreadPct(canonical)
+            ?: if (checkLiveSpreadIfMissing) fetchQuickCrossExchangeSpreadPct(canonical) else null
 
         val exchangeErrors = LinkedHashMap<String, String>()
         var bestInsufficientBatch: CandleBatch? = null
@@ -1108,8 +968,14 @@ class MarketDataRepository {
         val jobs = tfs.associateWith { tf ->
             async {
                 runCatchingCancellable {
-                    val lim = com.stormsignal.app.domain.engine.StormRegistries.specFor(tf).fetchLimit
-                    fetchCandles(rawSymbol, tf, limit = lim, preferredSource = preferredSource)
+                    val lim = StormRegistries.specFor(tf).fetchLimit
+                    fetchCandles(
+                        rawSymbol = rawSymbol,
+                        interval = tf,
+                        limit = lim,
+                        preferredSource = preferredSource,
+                        checkLiveSpreadIfMissing = false
+                    )
                 }.getOrNull()
             }
         }

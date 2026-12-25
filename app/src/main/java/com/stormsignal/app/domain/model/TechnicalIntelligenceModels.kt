@@ -346,6 +346,8 @@ data class TechnicalBrainReport(
     val overextensionBlocked: Boolean = false
 )
 
+typealias TechnicalIntelligenceReport = TechnicalBrainReport
+
 data class RadarCoverageStats(
     val totalEligible: Int = 0,
     val scanned: Int = 0,
@@ -447,7 +449,10 @@ data class FullBacktestReport(
     val feeSlippagePctPerTrade: Double = 0.0,
     val longResolvedTrades: Int = longStats.trades,
     val shortResolvedTrades: Int = shortStats.trades,
-    val purgedSplitVerified: Boolean = true
+    val purgedSplitVerified: Boolean = true,
+    val tp1HitRatePct: Double = 0.0,
+    val gradeStats: Map<String, SegmentPerformance> = emptyMap(),
+    val setupStats: Map<String, SegmentPerformance> = emptyMap()
 )
 
 enum class EngineHealthStatus(val labelFa: String) {
