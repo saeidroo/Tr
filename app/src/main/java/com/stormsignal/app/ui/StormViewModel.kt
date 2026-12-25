@@ -362,9 +362,10 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         val histMap = LinkedHashMap<String, HistoricalModelState>()
         val histRollbackMap = LinkedHashMap<String, Boolean>()
 
+        val appAssets = getApplication<Application>().assets
         for (tf in HistoricalBrainEngine.SUPPORTED_TIMEFRAMES) {
             val key = histModelKeyFor(tf)
-            val outcome = ModelJsonSerializer.loadHistoricalWithRecovery(dao, key, tf)
+            val outcome = ModelJsonSerializer.loadHistoricalWithRecovery(dao, key, tf, assets = appAssets)
             val loaded = outcome.model
             if (outcome.recoveredFromBackup) {
                 recoveryNotice = recoveryNotice ?: "مدل تاریخی تایم‌فریم $tf از بکاپ قهرمان بازیابی شد."
@@ -381,7 +382,7 @@ class StormViewModel(application: Application) : AndroidViewModel(application) {
         val radarRollbackMap = LinkedHashMap<String, Boolean>()
         for (tf in RadarLearningEngine.SUPPORTED_TIMEFRAMES) {
             val key = radarModelKeyFor(tf)
-            val outcome = ModelJsonSerializer.loadRadarWithRecovery(dao, key, tf)
+            val outcome = ModelJsonSerializer.loadRadarWithRecovery(dao, key, tf, assets = appAssets)
             val loaded = outcome.model
             if (outcome.recoveredFromBackup) {
                 recoveryNotice = recoveryNotice ?: "مدل رادار تایم‌فریم $tf از بکاپ بازیابی شد."

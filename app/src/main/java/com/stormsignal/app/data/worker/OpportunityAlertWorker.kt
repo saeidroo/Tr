@@ -137,7 +137,8 @@ class OpportunityAlertWorker(
                         marketTrend = scan.marketTrend,
                         exchange = batch.source,
                         marketTier = candidate.marketTier,
-                        nowMs = nowMs
+                        nowMs = nowMs,
+                        forceBoostedProfile45 = prefs.getBoolean(KEY_USE_BOOSTED_PROFILE_45, false)
                     )
                 }.getOrNull() ?: continue
 
@@ -233,6 +234,7 @@ class OpportunityAlertWorker(
         const val KEY_ALERTS_ENABLED = "alerts_enabled"
         const val KEY_ALERT_INTERVAL = "alert_interval"
         const val KEY_EXCLUDE_MAJORS = "exclude_majors"
+        const val KEY_USE_BOOSTED_PROFILE_45 = "use_boosted_model_profile_45"
 
         fun schedulePeriodic(context: Context, intervalHours: Long = 4L) {
             val constraints = Constraints.Builder()

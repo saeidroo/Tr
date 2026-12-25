@@ -1,5 +1,6 @@
 package com.stormsignal.app.data.local
 
+import android.content.res.AssetManager
 import com.stormsignal.app.domain.engine.HistoricalBrainEngine
 import com.stormsignal.app.domain.engine.RadarLearningEngine
 import com.stormsignal.app.domain.model.CalibrationConfig
@@ -158,8 +159,9 @@ object ModelJsonSerializer {
                 "Non-finite weights detected"
             }
             val regMap = LinkedHashMap<String, HistoricalRegimeStat>()
-            val regArr = root.getJSONArray("regimes")
-            for (i in 0 until regArr.length()) {
+            val regArr = root.optJSONArray("regimes")
+            if (regArr != null) {
+                for (i in 0 until regArr.length()) {
                 val o = regArr.getJSONObject(i)
                 val cnt = o.optInt("n", 0)
                 if (cnt > 0) {
@@ -172,6 +174,7 @@ object ModelJsonSerializer {
                         avgForwardReturnPct = optNullableDouble(o, "a")
                     )
                 }
+            }
             }
             val met = root.getJSONObject("metrics")
             val calObj = root.optJSONObject("calibration")
@@ -258,6 +261,8 @@ object ModelJsonSerializer {
         root.put("timeframe", m.timeframe)
         root.put("pumpWeights", encodeLogistic(m.pumpWeights))
         root.put("dumpWeights", encodeLogistic(m.dumpWeights))
+        m.previousPumpWeights?.let { root.put("previousPumpWeights", encodeLogistic(it)) }
+        m.previousDumpWeights?.let { root.put("previousDumpWeights", encodeLogistic(it)) }
         root.put("featureMeans", encodeDoubleList(m.featureMeans))
         root.put("featureStds", encodeDoubleList(m.featureStds))
         root.put("isChampion", m.isChampion)
@@ -293,12 +298,14 @@ object ModelJsonSerializer {
             .put("rejectionReasonsFa", reasonsArr)
             .put("lastSelfLearnStatusFa", m.metrics.lastSelfLearnStatusFa)
             .put("lastSelfLearnRejectedCount", m.metrics.lastSelfLearnRejectedCount)
+            .put("lastAppliedMaxWeightDeltaPct", m.metrics.lastAppliedMaxWeightDeltaPct)
             .put("timeframe", m.metrics.timeframe)
             .put("modelId", m.metrics.modelId)
             .put("resolvedTradesCount", m.metrics.resolvedTradesCount)
             .put("unresolvedTradesCount", m.metrics.unresolvedTradesCount)
             .put("btcValidSamplesCount", m.metrics.btcValidSamplesCount)
             .put("isExploratoryPreview", m.metrics.isExploratoryPreview)
+        putNullableDouble(metricsObj, "lastOosBrierDelta", m.metrics.lastOosBrierDelta)
         putNullableDouble(metricsObj, "oosPumpPrecision", m.metrics.oosPumpPrecision)
         putNullableDouble(metricsObj, "oosDumpPrecision", m.metrics.oosDumpPrecision)
         putNullableDouble(metricsObj, "oosPumpProfitFactor", m.metrics.oosPumpProfitFactor)
@@ -333,6 +340,10 @@ object ModelJsonSerializer {
             }
             val pw = decodeLogistic(root.getJSONObject("pumpWeights"))
             val dw = decodeLogistic(root.getJSONObject("dumpWeights"))
+            val prevPw = root.optJSONObject("previousPumpWeights")?.let { decodeLogistic(it) }
+                ?.takeIf { it.weights.size == RADAR_FEATURE_COUNT && it.weights.all(Double::isFinite) }
+            val prevDw = root.optJSONObject("previousDumpWeights")?.let { decodeLogistic(it) }
+                ?.takeIf { it.weights.size == RADAR_FEATURE_COUNT && it.weights.all(Double::isFinite) }
             require(pw.weights.size == RADAR_FEATURE_COUNT && dw.weights.size == RADAR_FEATURE_COUNT) {
                 "Invalid radar weight vector dimension"
             }
@@ -340,16 +351,22 @@ object ModelJsonSerializer {
                 "Non-finite radar weights"
             }
             val lifts = mutableListOf<RadarFeatureLift>()
-            val lArr = root.getJSONArray("lifts")
+            val lArr = root.optJSONArray("lifts") ?: root.optJSONArray("featureLifts")
+                ?: throw IllegalArgumentException("Missing lifts/featureLifts array")
             for (i in 0 until lArr.length()) {
                 val o = lArr.getJSONObject(i)
+                val idx = if (o.has("i")) o.getInt("i") else o.optInt("index", i)
+                val nameFa = if (o.has("n")) o.getString("n") else o.optString("nameFa", RadarLearningEngine.RADAR_FEATURE_NAMES_FA.getOrElse(i) { "ویژگی $i" })
+                val pVal = if (o.has("pw")) optNullableDouble(o, "pw", 0.0) else optNullableDouble(o, "pumpWeight", 0.0)
+                val dVal = if (o.has("dw")) optNullableDouble(o, "dw", 0.0) else optNullableDouble(o, "dumpWeight", 0.0)
+                val liftVal = if (o.has("l")) optNullableDouble(o, "l", Double.NaN) else optNullableDouble(o, "liftPct", Double.NaN)
                 lifts.add(
                     RadarFeatureLift(
-                        index = o.getInt("i"),
-                        nameFa = o.getString("n"),
-                        pumpWeight = optNullableDouble(o, "pw", 0.0),
-                        dumpWeight = optNullableDouble(o, "dw", 0.0),
-                        liftPct = optNullableDouble(o, "l", Double.NaN)
+                        index = idx,
+                        nameFa = nameFa,
+                        pumpWeight = pVal,
+                        dumpWeight = dVal,
+                        liftPct = liftVal
                     )
                 )
             }
@@ -398,6 +415,8 @@ object ModelJsonSerializer {
                     rejectionReasonsFa = reasons,
                     lastSelfLearnStatusFa = met.optString("lastSelfLearnStatusFa", ""),
                     lastSelfLearnRejectedCount = met.optInt("lastSelfLearnRejectedCount", 0),
+                    lastAppliedMaxWeightDeltaPct = optNullableDouble(met, "lastAppliedMaxWeightDeltaPct", 0.0),
+                    lastOosBrierDelta = optNullableDouble(met, "lastOosBrierDelta", Double.NaN),
                     timeframe = met.optString("timeframe", root.optString("timeframe", "")),
                     modelId = met.optString("modelId", root.optString("modelId", "")),
                     resolvedTradesCount = met.optInt("resolvedTradesCount", met.optInt("oosPumpTradeCount", 0) + met.optInt("oosDumpTradeCount", 0)),
@@ -408,6 +427,8 @@ object ModelJsonSerializer {
                 featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
                 featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
                 isChampion = if (hasExplicitValidation) root.optBoolean("isChampion", false) else false,
+                previousPumpWeights = prevPw,
+                previousDumpWeights = prevDw,
                 modelId = root.optString("modelId", met.optString("modelId", "")),
                 timeframe = root.optString("timeframe", met.optString("timeframe", ""))
             )
@@ -425,13 +446,65 @@ object ModelJsonSerializer {
         decodeRadarChecked(json).value
 
     /**
-     * Loads the active Historical model with checksum verification, Champion backup recovery,
-     * and crash-free fallback to an unvalidated safe default when both primary and backup fail.
+     * Loads a bundled offline Historical model from `assets/models/historical_model_<tf>.json`
+     * with strict 12-feature dimension, finite-weight, and timeframe validation.
+     * Incompatible (e.g. 10-feature) or malformed JSON fails closed to `defaultModelState`.
+     */
+    fun loadHistoricalFromAssets(
+        assets: AssetManager?,
+        timeframe: String = "4h"
+    ): DecodeOutcome<HistoricalModelState> {
+        val normTf = HistoricalBrainEngine.normalizeTimeframe(timeframe)
+        if (assets == null) {
+            return DecodeOutcome(
+                value = HistoricalBrainEngine.defaultModelState(normTf),
+                isValid = false,
+                errorReason = "AssetManager unavailable"
+            )
+        }
+        val assetPath = "models/historical_model_${normTf}.json"
+        val rawJson = runCatching {
+            assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull() ?: return DecodeOutcome(
+            value = HistoricalBrainEngine.defaultModelState(normTf),
+            isValid = false,
+            errorReason = "Asset not found: $assetPath"
+        )
+        val decoded = decodeHistoricalChecked(rawJson, expectedSha256 = "")
+        if (!decoded.isValid) {
+            return DecodeOutcome(
+                value = HistoricalBrainEngine.defaultModelState(normTf),
+                isValid = false,
+                errorReason = decoded.errorReason
+            )
+        }
+        if (decoded.value.timeframe.isNotBlank() &&
+            HistoricalBrainEngine.normalizeTimeframe(decoded.value.timeframe) != normTf
+        ) {
+            return DecodeOutcome(
+                value = HistoricalBrainEngine.defaultModelState(normTf),
+                isValid = false,
+                errorReason = "Asset timeframe mismatch for $assetPath: ${decoded.value.timeframe}"
+            )
+        }
+        return DecodeOutcome(
+            value = decoded.value.copy(timeframe = normTf),
+            isValid = true
+        )
+    }
+
+    /**
+     * Loads the active Historical model with strict priority:
+     * 1) Verified Room primary blob (`historical_model_v4_<tf>`)
+     * 2) Verified Room Champion backup
+     * 3) Validated-schema offline asset (`assets/models/historical_model_<tf>.json`)
+     * 4) Safe unvalidated `HistoricalBrainEngine.defaultModelState(normTf)` (weight = 0%)
      */
     suspend fun loadHistoricalWithRecovery(
         dao: StormDao,
         modelKey: String,
-        timeframe: String
+        timeframe: String,
+        assets: AssetManager? = null
     ): RecoveryOutcome<HistoricalModelState> {
         val normTf = HistoricalBrainEngine.normalizeTimeframe(timeframe)
         val blob = runCatching { dao.getModelBlob(modelKey) }.getOrNull()
@@ -466,6 +539,15 @@ object ModelJsonSerializer {
                     note = "Recovered from verified Champion backup"
                 )
             }
+            val assetFallback = loadHistoricalFromAssets(assets, normTf)
+            if (assetFallback.isValid) {
+                return RecoveryOutcome(
+                    model = assetFallback.value,
+                    recoveredFromBackup = false,
+                    resetToSafeDefault = true,
+                    note = "Loaded from bundled asset models/historical_model_${normTf}.json after primary/backup failure"
+                )
+            }
             return RecoveryOutcome(
                 model = HistoricalBrainEngine.defaultModelState(normTf),
                 recoveredFromBackup = false,
@@ -473,21 +555,81 @@ object ModelJsonSerializer {
                 note = primary.errorReason.ifBlank { "Primary and backups failed integrity verification" }
             )
         }
+        val assetOutcome = loadHistoricalFromAssets(assets, normTf)
+        if (assetOutcome.isValid) {
+            return RecoveryOutcome(
+                model = assetOutcome.value,
+                recoveredFromBackup = false,
+                resetToSafeDefault = false,
+                note = "Loaded from bundled asset models/historical_model_${normTf}.json"
+            )
+        }
         return RecoveryOutcome(
             model = HistoricalBrainEngine.defaultModelState(normTf),
             recoveredFromBackup = false,
-            resetToSafeDefault = false
+            resetToSafeDefault = false,
+            note = assetOutcome.errorReason
         )
     }
 
     /**
-     * Loads the active Radar model with checksum verification, Champion backup recovery,
-     * and crash-free fallback to an unvalidated safe default when both primary and backup fail.
+     * Loads a bundled offline Radar model from `assets/models/radar_model_<tf>.json` with
+     * schema, dimension, finite-weight, and timeframe verification.
+     */
+    fun loadRadarFromAssets(
+        assets: AssetManager?,
+        timeframe: String = "4h"
+    ): DecodeOutcome<RadarModelState> {
+        val normTf = RadarLearningEngine.normalizeTimeframe(timeframe)
+        if (assets == null) {
+            return DecodeOutcome(
+                value = RadarLearningEngine.defaultModelState(normTf),
+                isValid = false,
+                errorReason = "AssetManager unavailable"
+            )
+        }
+        val assetPath = "models/radar_model_${normTf}.json"
+        val rawJson = runCatching {
+            assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }.getOrNull() ?: return DecodeOutcome(
+            value = RadarLearningEngine.defaultModelState(normTf),
+            isValid = false,
+            errorReason = "Asset not found: $assetPath"
+        )
+        val decoded = decodeRadarChecked(rawJson, expectedSha256 = "", fallbackTimeframe = normTf)
+        if (!decoded.isValid) return decoded
+        if (decoded.value.timeframe.isNotBlank() &&
+            RadarLearningEngine.normalizeTimeframe(decoded.value.timeframe) != normTf
+        ) {
+            return DecodeOutcome(
+                value = RadarLearningEngine.defaultModelState(normTf),
+                isValid = false,
+                errorReason = "Asset timeframe mismatch for $assetPath: ${decoded.value.timeframe}"
+            )
+        }
+        val resolvedId = decoded.value.modelId.ifBlank { RadarLearningEngine.modelIdFor(normTf, "ASSET") }
+        return DecodeOutcome(
+            value = decoded.value.copy(
+                timeframe = normTf,
+                modelId = resolvedId,
+                metrics = decoded.value.metrics.copy(timeframe = normTf, modelId = resolvedId)
+            ),
+            isValid = true
+        )
+    }
+
+    /**
+     * Loads the active Radar model with strict priority:
+     * 1) Verified Room primary blob (`radar_model_v7_<tf>`)
+     * 2) Verified Room Champion backup
+     * 3) Bundled offline asset (`assets/models/radar_model_<tf>.json`)
+     * 4) Safe unvalidated `RadarLearningEngine.defaultModelState(normTf)`
      */
     suspend fun loadRadarWithRecovery(
         dao: StormDao,
         modelKey: String,
-        timeframe: String = "4h"
+        timeframe: String = "4h",
+        assets: AssetManager? = null
     ): RecoveryOutcome<RadarModelState> {
         val normTf = RadarLearningEngine.normalizeTimeframe(timeframe)
         val blob = runCatching { dao.getModelBlob(modelKey) }.getOrNull()
@@ -529,11 +671,29 @@ object ModelJsonSerializer {
                     note = "Recovered from verified Champion backup"
                 )
             }
+            val assetFallback = loadRadarFromAssets(assets, normTf)
+            if (assetFallback.isValid) {
+                return RecoveryOutcome(
+                    model = assetFallback.value,
+                    recoveredFromBackup = false,
+                    resetToSafeDefault = true,
+                    note = "Loaded from bundled asset models/radar_model_${normTf}.json after primary/backup failure"
+                )
+            }
             return RecoveryOutcome(
                 model = RadarLearningEngine.defaultModelState(normTf),
                 recoveredFromBackup = false,
                 resetToSafeDefault = true,
                 note = primary.errorReason.ifBlank { "Primary and backups failed integrity verification" }
+            )
+        }
+        val assetOutcome = loadRadarFromAssets(assets, normTf)
+        if (assetOutcome.isValid) {
+            return RecoveryOutcome(
+                model = assetOutcome.value,
+                recoveredFromBackup = false,
+                resetToSafeDefault = false,
+                note = "Loaded from bundled asset models/radar_model_${normTf}.json"
             )
         }
         return RecoveryOutcome(

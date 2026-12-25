@@ -9,8 +9,7 @@ import com.stormsignal.app.data.prefs.AppPreferencesRepository
 import com.stormsignal.app.domain.alerts.OpportunityAlertPolicy
 import com.stormsignal.app.domain.engine.Genesis64Engine
 import com.stormsignal.app.domain.engine.HistoricalBrainEngine
-import com.stormsignal.app.domain.engine.RadarLearningEngine
-import com.stormsignal.app.domain.engine.StormRadarEngine
+import com.stormsignal.app.domain.engine.StormAnalysisCoordinator
 import com.stormsignal.app.domain.engine.TechnicalBrainEngine
 import com.stormsignal.app.domain.engine.TriBrainConsensusEngine
 import com.stormsignal.app.domain.model.NewsSnapshot
@@ -59,7 +58,8 @@ class OpportunityAlertWorker(
             }
 
             val repo = MarketDataRepository()
-            val histModel = HistoricalBrainEngine.defaultModelState("4h")
+            val histModel = StormAnalysisCoordinator.loadHistoricalModel(dao, "4h", applicationContext)
+            val radarModel = StormAnalysisCoordinator.loadRadarModel(dao, "4h", applicationContext)
             val unavailableNews = NewsSnapshot(
                 items = emptyList(),
                 fearGreedIndex = 0,
@@ -83,6 +83,27 @@ class OpportunityAlertWorker(
                         news = unavailableNews
                     )
                     val hist = HistoricalBrainEngine.evaluate(batch.closedBars, histModel, null, "4h")
+                    val radarCandidate = com.stormsignal.app.domain.engine.StormRadarEngine.evaluateCandidate(
+                        ticker = com.stormsignal.app.domain.model.MarketTicker(
+                            symbol = batch.canonicalSymbol,
+                            baseAsset = batch.canonicalSymbol.removeSuffix("USDT"),
+                            price = batch.closedBars.last().close,
+                            change24hPct = 0.0,
+                            high24h = batch.closedBars.last().high,
+                            low24h = batch.closedBars.last().low,
+                            quoteVolume24h = 0.0,
+                            source = batch.source
+                        ),
+                        closed = batch.closedBars,
+                        btcClosed = null,
+                        radarModel = radarModel,
+                        histModel = histModel,
+                        interval = "4h",
+                        source = batch.source,
+                        precomputedTech = tech,
+                        precomputedHist = hist,
+                        realContract = batch.contract
+                    )
                     val (consensus, _) = TriBrainConsensusEngine.buildConsensusAndPlan(
                         tech = tech,
                         genesis = genesis,
@@ -90,6 +111,10 @@ class OpportunityAlertWorker(
                         mtfAlignments = emptyList(),
                         news = unavailableNews
                     )
+                    // Keep radarModel actively applied to verify unvalidated cap/direction alignment
+                    val radarAligned = radarCandidate == null ||
+                        radarCandidate.radarModelWeightApplied <= com.stormsignal.app.domain.engine.StormRadarEngine.UNVALIDATED_RADAR_MAX_WEIGHT + 1e-9 ||
+                        radarCandidate.direction == consensus.direction
                     val freshCachedStage = AppPreferencesRepository.decodeValidLifecycleEntry(
                         raw = prefs.cachedLifecycles[batch.canonicalSymbol],
                         nowMs = nowMs
@@ -100,7 +125,7 @@ class OpportunityAlertWorker(
                         !hasFreshData -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
                         consensus.rejectionCodes.isNotEmpty() -> OpportunityLifecycle.FAILED
                         consensus.direction == com.stormsignal.app.domain.model.SignalDirection.NEUTRAL -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
-                        tech.priceAction.bosBodyConfirmed && consensus.confidence0To100 >= 60.0 -> OpportunityLifecycle.CONFIRMED
+                        tech.priceAction.bosBodyConfirmed && consensus.confidence0To100 >= 60.0 && radarAligned -> OpportunityLifecycle.CONFIRMED
                         consensus.confidence0To100 >= 52.0 && freshCachedStage != OpportunityLifecycle.FAILED -> OpportunityLifecycle.EARLY
                         else -> freshCachedStage ?: OpportunityLifecycle.INSUFFICIENT_EVIDENCE
                     }

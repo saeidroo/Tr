@@ -1,6 +1,7 @@
 package com.stormsignal.app.domain.engine
 
 import android.content.Context
+import android.content.res.AssetManager
 import com.stormsignal.app.data.local.ModelJsonSerializer as RoomModelJsonSerializer
 import com.stormsignal.app.data.local.StormDao
 import com.stormsignal.app.domain.model.BtcAlignmentSummary
@@ -56,54 +57,63 @@ object StormAnalysisCoordinator {
     suspend fun loadRadarModel(
         dao: StormDao?,
         interval: String,
-        appContext: Context? = null
+        appContext: Context? = null,
+        assetManager: AssetManager? = appContext?.assets
     ): RadarModelState = withContext(Dispatchers.IO) {
         val normTf = RadarLearningEngine.normalizeTimeframe(interval)
         val modelKey = "${KEY_RADAR_MODEL_PREFIX}_$normTf"
-        val hasDbBlob = dao?.let { runCatching { it.getModelBlob(modelKey) != null }.getOrDefault(false) } == true
-        if (dao != null && hasDbBlob) {
+        val resolvedAssets = assetManager ?: appContext?.assets
+        if (dao != null) {
             return@withContext RoomModelJsonSerializer.loadRadarWithRecovery(
                 dao = dao,
                 modelKey = modelKey,
-                timeframe = normTf
+                timeframe = normTf,
+                assets = resolvedAssets
             ).model
         }
-
-        val assetJson = loadAssetModelJson(appContext, "models/radar_model_${normTf}.json")
-        if (!assetJson.isNullOrBlank()) {
-            return@withContext ModelJsonSerializer.decodeRadarModel(assetJson, normTf)
-        }
+        val assetOutcome = RoomModelJsonSerializer.loadRadarFromAssets(resolvedAssets, normTf)
+        if (assetOutcome.isValid) return@withContext assetOutcome.value
         RadarLearningEngine.defaultModelState(normTf)
+    }
+
+    fun loadRadarFromAssets(
+        assetManager: AssetManager?,
+        interval: String
+    ): RadarModelState? {
+        val normTf = RadarLearningEngine.normalizeTimeframe(interval)
+        return RoomModelJsonSerializer.loadRadarFromAssets(assetManager, normTf)
+            .takeIf { it.isValid }?.value
     }
 
     suspend fun loadHistoricalModel(
         dao: StormDao?,
         interval: String,
-        appContext: Context? = null
+        appContext: Context? = null,
+        assetManager: AssetManager? = appContext?.assets
     ): HistoricalModelState = withContext(Dispatchers.IO) {
         val normTf = HistoricalBrainEngine.normalizeTimeframe(interval)
         val modelKey = "${KEY_HIST_MODEL_PREFIX}_$normTf"
-        val hasDbBlob = dao?.let { runCatching { it.getModelBlob(modelKey) != null }.getOrDefault(false) } == true
-        if (dao != null && hasDbBlob) {
+        val resolvedAssets = assetManager ?: appContext?.assets
+        if (dao != null) {
             return@withContext RoomModelJsonSerializer.loadHistoricalWithRecovery(
                 dao = dao,
                 modelKey = modelKey,
-                timeframe = normTf
+                timeframe = normTf,
+                assets = resolvedAssets
             ).model
         }
-
-        val assetJson = loadAssetModelJson(appContext, "models/historical_model_${normTf}.json")
-        if (!assetJson.isNullOrBlank()) {
-            return@withContext ModelJsonSerializer.decodeHistoricalModel(assetJson, normTf)
-        }
+        val assetOutcome = RoomModelJsonSerializer.loadHistoricalFromAssets(resolvedAssets, normTf)
+        if (assetOutcome.isValid) return@withContext assetOutcome.value
         HistoricalBrainEngine.defaultModelState(normTf)
     }
 
-    private fun loadAssetModelJson(appContext: Context?, assetPath: String): String? {
-        val ctx = appContext ?: return null
-        return runCatching {
-            ctx.assets.open(assetPath).bufferedReader(Charsets.UTF_8).use { it.readText() }
-        }.getOrNull()
+    fun loadHistoricalFromAssets(
+        assetManager: AssetManager?,
+        interval: String
+    ): HistoricalModelState? {
+        val normTf = HistoricalBrainEngine.normalizeTimeframe(interval)
+        return RoomModelJsonSerializer.loadHistoricalFromAssets(assetManager, normTf)
+            .takeIf { it.isValid }?.value
     }
 
     fun analyzeSinglePass(
@@ -121,7 +131,8 @@ object StormAnalysisCoordinator {
         marketTrend: MarketTrendPulse? = null,
         exchange: String? = null,
         marketTier: String = "MID",
-        nowMs: Long = System.currentTimeMillis()
+        nowMs: Long = System.currentTimeMillis(),
+        forceBoostedProfile45: Boolean = false
     ): FullAnalysisBundle {
         val normTf = StormRegistries.normalizeTimeframe(interval, defaultTf = "4h")
         val normSym = symbol.trim().uppercase(Locale.US)
@@ -206,7 +217,9 @@ object StormAnalysisCoordinator {
             mtfDecision = report.mtfDecision,
             btcAlignment = btcAlignment,
             exchange = exchange,
-            marketTier = marketTier
+            marketTier = marketTier,
+            forceBoostedProfile45 = forceBoostedProfile45,
+            modelsAreChampion = histModel.isChampion && radarModel.isChampion
         )
 
         // 6. Master Market Forecast & 12-step projection

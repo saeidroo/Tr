@@ -1,0 +1,172 @@
+{
+  "schemaVersion": 2,
+  "featureCount": 10,
+  "version": "UNVALIDATED-PRIOR-1D-V8",
+  "modelId": "RADAR-V8-1D-DEFAULT",
+  "timeframe": "1d",
+  "isChampion": false,
+  "pumpWeights": {
+    "bias": 0.0493,
+    "weights": [
+      0.0637,
+      0.1581,
+      -0.2135,
+      0.0618,
+      0.1057,
+      0.3018,
+      -0.043,
+      0.025,
+      0.0281,
+      0.1299
+    ]
+  },
+  "dumpWeights": {
+    "bias": -0.0057,
+    "weights": [
+      0.1125,
+      -0.127,
+      -0.4246,
+      -0.0089,
+      -0.1072,
+      0.3694,
+      0.0619,
+      -0.0235,
+      0.175,
+      0.0702
+    ]
+  },
+  "featureMeans": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "featureStds": [
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0,
+    1.0
+  ],
+  "lifts": [
+    {
+      "i": 0,
+      "n": "فشردگی و رهاسازی اسکوئیز در جهت روند",
+      "pw": 0.0637,
+      "dw": 0.1125,
+      "l": null
+    },
+    {
+      "i": 1,
+      "n": "رژیم کلان ارز و روند بیت‌کوین (EMA200/BTC)",
+      "pw": 0.1581,
+      "dw": -0.127,
+      "l": null
+    },
+    {
+      "i": 2,
+      "n": "هم‌راستایی روند کوتاه و میان‌مدت (EMA20/50)",
+      "pw": -0.2135,
+      "dw": -0.4246,
+      "l": null
+    },
+    {
+      "i": 3,
+      "n": "نقطه طلایی پولبک / اصلاح مومنتوم (RSI)",
+      "pw": 0.0618,
+      "dw": -0.0089,
+      "l": null
+    },
+    {
+      "i": 4,
+      "n": "شتاب هیستوگرام MACD نرمال‌شده با ATR",
+      "pw": 0.1057,
+      "dw": -0.1072,
+      "l": null
+    },
+    {
+      "i": 5,
+      "n": "موقعیت VWAP و مومنتوم RSI",
+      "pw": 0.3018,
+      "dw": 0.3694,
+      "l": null
+    },
+    {
+      "i": 6,
+      "n": "واکنش سایه کندل و برگشت کف/سقف (Wick)",
+      "pw": -0.043,
+      "dw": 0.0619,
+      "l": null
+    },
+    {
+      "i": 7,
+      "n": "حجم نسبی کنترل‌شده جرقه (RVOL بدون فرسودگی)",
+      "pw": 0.025,
+      "dw": -0.0235,
+      "l": null
+    },
+    {
+      "i": 8,
+      "n": "جریان پول هوشمند ۱۰ کندلی (CMF10)",
+      "pw": 0.0281,
+      "dw": 0.175,
+      "l": null
+    },
+    {
+      "i": 9,
+      "n": "جریمه حرکت فرسوده‌شده و خلاف جهت BTC",
+      "pw": 0.1299,
+      "dw": 0.0702,
+      "l": null
+    }
+  ],
+  "metrics": {
+    "totalSamples": 0,
+    "symbolsTrained": 0,
+    "oosPumpPrecision": null,
+    "oosDumpPrecision": null,
+    "oosPumpProfitFactor": null,
+    "oosDumpProfitFactor": null,
+    "pumpThreshold": 0.6,
+    "dumpThreshold": 0.58,
+    "atrNormalized": true,
+    "trainedAtMs": 0,
+    "brierScore": null,
+    "logLoss": null,
+    "calibrationErrorEce": null,
+    "validationSamples": 0,
+    "testSamples": 0,
+    "isCalibrated": false,
+    "championPromoted": false,
+    "validationStatus": "UNVALIDATED_BASELINE",
+    "datasetProvenance": "BUNDLED_OFFLINE_UNVALIDATED_ASSET",
+    "purgedSplitVerified": false,
+    "oosPumpTradeCount": 0,
+    "oosDumpTradeCount": 0,
+    "rejectionReasonsFa": [
+      "مدل آفلاین پایه تایم‌فریم 1d از assets/models بارگذاری شده و فاقد گزارش OOS تاییدشده است.",
+      "سهم این مدل تا زمان تایید purged walk-forward OOS (حداقل ۲۰۰ معامله در هر جهت و PF >= 1.50) حداکثر ۱۰٪ خواهد بود."
+    ],
+    "lastSelfLearnStatusFa": "",
+    "lastSelfLearnRejectedCount": 0,
+    "lastAppliedMaxWeightDeltaPct": 0.0,
+    "lastOosBrierDelta": null,
+    "timeframe": "1d",
+    "modelId": "RADAR-V8-1D-DEFAULT",
+    "resolvedTradesCount": 0,
+    "unresolvedTradesCount": 0,
+    "btcValidSamplesCount": 0,
+    "isExploratoryPreview": false
+  }
+}

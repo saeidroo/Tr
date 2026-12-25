@@ -23,6 +23,8 @@ object ModelJsonSerializer {
         val tf = RadarLearningEngine.normalizeTimeframe(state.timeframe)
         val modelId = state.modelId.ifBlank { RadarLearningEngine.modelIdFor(tf, "DEFAULT") }
         return JSONObject().apply {
+            put("schemaVersion", 2)
+            put("featureCount", 10)
             put("version", state.version)
             put("modelId", modelId)
             put("timeframe", tf)
@@ -83,31 +85,56 @@ object ModelJsonSerializer {
         }.toString()
     }
 
-    fun decodeRadarModel(json: String, fallbackTimeframe: String = "4h"): RadarModelState {
+    fun decodeRadarModel(json: String, fallbackTimeframe: String = "4h"): RadarModelState =
+        decodeRadarModelChecked(json, fallbackTimeframe).first
+
+    fun decodeRadarModelChecked(json: String, fallbackTimeframe: String = "4h"): Pair<RadarModelState, Boolean> {
         val normFallbackTf = RadarLearningEngine.normalizeTimeframe(fallbackTimeframe)
         val fallback = RadarLearningEngine.defaultModelState(normFallbackTf)
-        if (json.isBlank()) return fallback
+        if (json.isBlank()) return fallback to false
         return runCatching {
             val obj = JSONObject(json)
-            val tf = RadarLearningEngine.normalizeTimeframe(obj.optString("timeframe", normFallbackTf))
+            if (obj.has("featureCount")) {
+                require(obj.optInt("featureCount", -1) == 10) { "Incompatible radar featureCount" }
+            }
+            val tfRaw = obj.optString("timeframe", "")
+            val tf = if (tfRaw.isBlank()) normFallbackTf else RadarLearningEngine.normalizeTimeframe(tfRaw)
+            if (tfRaw.isNotBlank() && tf != normFallbackTf) {
+                throw IllegalArgumentException("Radar timeframe mismatch: $tfRaw vs $normFallbackTf")
+            }
             val modelId = obj.optString("modelId", "").ifBlank { RadarLearningEngine.modelIdFor(tf, "DEFAULT") }
-            val pumpW = obj.optJSONObject("pumpWeights")?.let(::decodeLogistic) ?: fallback.pumpWeights
-            val dumpW = obj.optJSONObject("dumpWeights")?.let(::decodeLogistic) ?: fallback.dumpWeights
+            val pumpW = obj.optJSONObject("pumpWeights")?.let(::decodeLogistic)
+                ?: throw IllegalArgumentException("Missing pumpWeights")
+            val dumpW = obj.optJSONObject("dumpWeights")?.let(::decodeLogistic)
+                ?: throw IllegalArgumentException("Missing dumpWeights")
+            require(pumpW.weights.size == 10 && dumpW.weights.size == 10) { "Invalid radar weight dimension" }
+            require(pumpW.weights.all(Double::isFinite) && dumpW.weights.all(Double::isFinite)) { "Non-finite radar weights" }
             val prevPumpW = obj.optJSONObject("previousPumpWeights")?.let(::decodeLogistic)
+                ?.takeIf { it.weights.size == 10 && it.weights.all(Double::isFinite) }
             val prevDumpW = obj.optJSONObject("previousDumpWeights")?.let(::decodeLogistic)
+                ?.takeIf { it.weights.size == 10 && it.weights.all(Double::isFinite) }
             val means = decodeDoubleList(obj.optJSONArray("featureMeans")).ifEmpty { fallback.featureMeans }
             val stds = decodeDoubleList(obj.optJSONArray("featureStds")).ifEmpty { fallback.featureStds }
 
-            val liftsArr = obj.optJSONArray("featureLifts")
+            val liftsArr = obj.optJSONArray("featureLifts") ?: obj.optJSONArray("lifts")
             val lifts = if (liftsArr != null && liftsArr.length() > 0) {
                 (0 until liftsArr.length()).map { i ->
                     val lo = liftsArr.optJSONObject(i) ?: JSONObject()
+                    val idx = if (lo.has("index")) lo.optInt("index", i) else lo.optInt("i", i)
+                    val nameFa = if (lo.has("nameFa")) {
+                        lo.optString("nameFa", RadarLearningEngine.RADAR_FEATURE_NAMES_FA.getOrElse(i) { "ویژگی $i" })
+                    } else {
+                        lo.optString("n", RadarLearningEngine.RADAR_FEATURE_NAMES_FA.getOrElse(i) { "ویژگی $i" })
+                    }
+                    val pVal = if (lo.has("pumpWeight")) lo.optDouble("pumpWeight", 0.0) else lo.optDouble("pw", 0.0)
+                    val dVal = if (lo.has("dumpWeight")) lo.optDouble("dumpWeight", 0.0) else lo.optDouble("dw", 0.0)
+                    val liftVal = if (lo.has("liftPct")) decodeDouble(lo, "liftPct", Double.NaN) else decodeDouble(lo, "l", Double.NaN)
                     RadarFeatureLift(
-                        index = lo.optInt("index", i),
-                        nameFa = lo.optString("nameFa", RadarLearningEngine.RADAR_FEATURE_NAMES_FA.getOrElse(i) { "ویژگی $i" }),
-                        pumpWeight = lo.optDouble("pumpWeight", 0.0),
-                        dumpWeight = lo.optDouble("dumpWeight", 0.0),
-                        liftPct = decodeDouble(lo, "liftPct", Double.NaN)
+                        index = idx,
+                        nameFa = nameFa,
+                        pumpWeight = pVal,
+                        dumpWeight = dVal,
+                        liftPct = liftVal
                     )
                 }
             } else fallback.featureLifts
@@ -163,8 +190,8 @@ object ModelJsonSerializer {
                 previousDumpWeights = prevDumpW,
                 modelId = modelId,
                 timeframe = tf
-            )
-        }.getOrDefault(fallback)
+            ) to true
+        }.getOrDefault(fallback to false)
     }
 
     fun encodeHistoricalModel(state: HistoricalModelState): String {
@@ -248,17 +275,39 @@ object ModelJsonSerializer {
         }.toString()
     }
 
-    fun decodeHistoricalModel(json: String, fallbackTimeframe: String = "4h"): HistoricalModelState {
+    fun decodeHistoricalModel(json: String, fallbackTimeframe: String = "4h"): HistoricalModelState =
+        decodeHistoricalModelChecked(json, fallbackTimeframe).first
+
+    fun decodeHistoricalModelChecked(json: String, fallbackTimeframe: String = "4h"): Pair<HistoricalModelState, Boolean> {
         val normFallbackTf = HistoricalBrainEngine.normalizeTimeframe(fallbackTimeframe)
         val fallback = HistoricalBrainEngine.defaultModelState(normFallbackTf)
-        if (json.isBlank()) return fallback
+        if (json.isBlank()) return fallback to false
         return runCatching {
             val obj = JSONObject(json)
-            val tf = HistoricalBrainEngine.normalizeTimeframe(obj.optString("timeframe", normFallbackTf))
-            val longW = obj.optJSONObject("longWeights")?.let(::decodeLogistic) ?: fallback.longWeights
-            val shortW = obj.optJSONObject("shortWeights")?.let(::decodeLogistic) ?: fallback.shortWeights
+            if (obj.has("featureCount")) {
+                require(obj.optInt("featureCount", -1) == 12) { "Incompatible historical featureCount" }
+            }
+            val tfRaw = obj.optString("timeframe", "")
+            val tf = if (tfRaw.isBlank()) normFallbackTf else HistoricalBrainEngine.normalizeTimeframe(tfRaw)
+            if (tfRaw.isNotBlank() && tf != normFallbackTf) {
+                throw IllegalArgumentException("Historical timeframe mismatch: $tfRaw vs $normFallbackTf")
+            }
+            val longW = obj.optJSONObject("longWeights")?.let(::decodeLogistic)
+                ?: throw IllegalArgumentException("Missing longWeights")
+            val shortW = obj.optJSONObject("shortWeights")?.let(::decodeLogistic)
+                ?: throw IllegalArgumentException("Missing shortWeights")
+            require(longW.weights.size == 12 && shortW.weights.size == 12) {
+                "Invalid historical weight vector dimension (expected 12)"
+            }
+            require(longW.bias.isFinite() && shortW.bias.isFinite() &&
+                longW.weights.all(Double::isFinite) && shortW.weights.all(Double::isFinite)) {
+                "Non-finite historical weights"
+            }
             val means = decodeDoubleList(obj.optJSONArray("featureMeans")).ifEmpty { fallback.featureMeans }
             val stds = decodeDoubleList(obj.optJSONArray("featureStds")).ifEmpty { fallback.featureStds }
+            require(means.size == 12 && stds.size == 12 && means.all(Double::isFinite) && stds.all(Double::isFinite)) {
+                "Invalid historical standardization stats (expected 12 finite values)"
+            }
 
             val co = obj.optJSONObject("calibration")
             val calibration = if (co != null) {
@@ -350,8 +399,8 @@ object ModelJsonSerializer {
                 calibration = calibration,
                 isChampion = obj.optBoolean("isChampion", metrics.championPromoted),
                 timeframe = tf
-            )
-        }.getOrDefault(fallback)
+            ) to true
+        }.getOrDefault(fallback to false)
     }
 
     private fun encodeLogistic(lw: LogisticWeights): JSONObject = JSONObject().apply {

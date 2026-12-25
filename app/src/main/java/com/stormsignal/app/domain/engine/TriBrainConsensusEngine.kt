@@ -36,6 +36,91 @@ object TriBrainConsensusEngine {
     private const val W_GENESIS = 0.35
     private const val W_HIST = 0.30
 
+    /**
+     * Explicit weighting profiles for coordinator consensus (`decide`):
+     * - STANDARD_25: 75% Technical/Structure + 17% Historical + 8% Radar (total models = 25%)
+     * - CHAMPION_45: 55% Technical/Structure + 30% Historical + 15% Radar (total models = 45%)
+     */
+    enum class ModelWeightProfile(
+        val technicalStructureWeight: Double,
+        val historicalWeight: Double,
+        val radarWeight: Double,
+        val labelFa: String
+    ) {
+        STANDARD_25(
+            technicalStructureWeight = 0.75,
+            historicalWeight = 0.17,
+            radarWeight = 0.08,
+            labelFa = "استاندارد ۲۵٪ (تکنیکال ۷۵٪ · تاریخی ۱۷٪ · رادار ۸٪)"
+        ),
+        CHAMPION_45(
+            technicalStructureWeight = 0.55,
+            historicalWeight = 0.30,
+            radarWeight = 0.15,
+            labelFa = "تقویت‌شده/چمپیون ۴۵٪ (تکنیکال ۵۵٪ · تاریخی ۳۰٪ · رادار ۱۵٪)"
+        );
+
+        val totalModelWeight: Double get() = historicalWeight + radarWeight
+    }
+
+    data class ResolvedModelWeights(
+        val profile: ModelWeightProfile,
+        val technicalWeight: Double,
+        val genesisWeight: Double,
+        val historicalWeight: Double,
+        val radarWeight: Double
+    ) {
+        val technicalStructureWeight: Double get() = technicalWeight + genesisWeight
+        val totalModelWeight: Double get() = historicalWeight + radarWeight
+    }
+
+    fun resolveModelWeights(
+        techActive: Boolean,
+        genActive: Boolean,
+        histActive: Boolean,
+        radarActive: Boolean,
+        histValidated: Boolean,
+        radarValidated: Boolean,
+        isChampionEligible: Boolean = false,
+        forceBoostedProfile45: Boolean = false
+    ): ResolvedModelWeights {
+        val profile = if (forceBoostedProfile45 || (histValidated && radarValidated && isChampionEligible)) {
+            ModelWeightProfile.CHAMPION_45
+        } else {
+            ModelWeightProfile.STANDARD_25
+        }
+
+        // Fail-closed: invalid/absent/NaN models drop strictly to 0% and return their weight to Technical/Structure.
+        val wHist = if (histActive) profile.historicalWeight else 0.0
+        val wRadar = if (radarActive) profile.radarWeight else 0.0
+        val returnedWeight = (if (!histActive) profile.historicalWeight else 0.0) +
+            (if (!radarActive) profile.radarWeight else 0.0)
+        val techStructBudget = if (techActive || genActive) {
+            profile.technicalStructureWeight + returnedWeight
+        } else {
+            0.0
+        }
+
+        val wTech = when {
+            techActive && genActive -> techStructBudget * 0.60
+            techActive -> techStructBudget
+            else -> 0.0
+        }
+        val wGen = when {
+            techActive && genActive -> (techStructBudget - wTech).coerceAtLeast(0.0)
+            genActive -> techStructBudget
+            else -> 0.0
+        }
+
+        return ResolvedModelWeights(
+            profile = profile,
+            technicalWeight = wTech,
+            genesisWeight = wGen,
+            historicalWeight = wHist,
+            radarWeight = wRadar
+        )
+    }
+
     fun buildConsensusAndPlan(
         tech: TechnicalBrainResult,
         genesis: Genesis64Result,
@@ -772,24 +857,35 @@ object TriBrainConsensusEngine {
         mtfDecision: MultiTimeframeDecision? = null,
         btcAlignment: BtcAlignmentSummary? = null,
         exchange: String? = null,
-        marketTier: String = "MID"
+        marketTier: String = "MID",
+        forceBoostedProfile45: Boolean = false,
+        modelsAreChampion: Boolean = false
     ): Pair<UnifiedConsensus, TradePlan> {
         val normTf = StormRegistries.normalizeTimeframe(interval, defaultTf = "4h")
-        val histActive = historical.isParticipatingInConsensus && historical.score0To10.isFinite()
         val techActive = !tech.insufficientData && tech.score0To100.isFinite()
         val genActive = genesis.directionalScore0To100.isFinite()
+        val histActive = historical.isParticipatingInConsensus &&
+            historical.score0To10.isFinite() &&
+            historical.score0To100.isFinite()
+        val histValidated = histActive && historical.validationStatus == "VALIDATED_PURGED_OOS"
 
         val radarValidated = radarCandidate?.radarModelValidated == true
-        val radarWeightRaw = when {
-            radarCandidate == null || !radarCandidate.unifiedScore.isFinite() -> 0.0
-            radarValidated -> StormRadarEngine.VALIDATED_RADAR_WEIGHT.coerceAtMost(0.22)
-            else -> StormRadarEngine.UNVALIDATED_RADAR_MAX_WEIGHT
-        }
+        val radarActive = radarCandidate != null && radarCandidate.unifiedScore.isFinite()
 
-        val baseBudget = (1.0 - radarWeightRaw).coerceAtLeast(0.40)
-        val wTech = if (techActive) baseBudget * (if (histActive) 0.52 else 0.62) else 0.0
-        val wGen = if (genActive) baseBudget * (if (histActive) 0.34 else 0.38) else 0.0
-        val wHist = if (histActive) (baseBudget - wTech - wGen).coerceAtLeast(0.0) else 0.0
+        val resolved = resolveModelWeights(
+            techActive = techActive,
+            genActive = genActive,
+            histActive = histActive,
+            radarActive = radarActive,
+            histValidated = histValidated,
+            radarValidated = radarValidated,
+            isChampionEligible = modelsAreChampion,
+            forceBoostedProfile45 = forceBoostedProfile45
+        )
+        val wTech = resolved.technicalWeight
+        val wGen = resolved.genesisWeight
+        val wHist = resolved.historicalWeight
+        val radarWeightRaw = resolved.radarWeight
         val weightSum = wTech + wGen + wHist + radarWeightRaw
 
         val techNorm = if (techActive) tech.score0To100 else 50.0
@@ -958,23 +1054,25 @@ object TriBrainConsensusEngine {
             technicalQualityScore = if (techActive) tech.score0To100 else Double.NaN,
             genesisQualityScore = if (genActive) genesis.qualityGateScore0To10 * 10.0 else Double.NaN,
             historicalQualityScore = if (histActive) historical.score0To10 * 10.0 else Double.NaN,
-            weightRationaleFa = "وزن مؤثر: Tech=${(wTech * 100).toInt()}% · Gen=${(wGen * 100).toInt()}% · Hist=${(wHist * 100).toInt()}% · Radar=${(radarWeightRaw * 100).toInt()}%",
+            weightRationaleFa = "پروفایل ${resolved.profile.name}: Tech+Gen=${kotlin.math.round((wTech + wGen) * 100).toInt()}% (Tech=${kotlin.math.round(wTech * 100).toInt()}% · Gen=${kotlin.math.round(wGen * 100).toInt()}%) · Hist=${kotlin.math.round(wHist * 100).toInt()}% · Radar=${kotlin.math.round(radarWeightRaw * 100).toInt()}% (جمع مدل‌ها=${kotlin.math.round((wHist + radarWeightRaw) * 100).toInt()}%)",
             participatingBrains = participatingBrains,
             unavailableBrains = unavailableBrains,
             brainDirections = buildMap {
                 if (techActive) put("TECHNICAL", tech.direction)
                 if (genActive) put("GENESIS", genesis.direction)
                 if (histActive) put("HISTORICAL", historical.direction)
-                if (radarCandidate != null) put("RADAR", radarCandidate.direction)
+                if (radarCandidate != null && radarActive) put("RADAR", radarCandidate.direction)
             },
             brainStatuses = mapOf(
                 "TECHNICAL" to if (techActive) "ACTIVE" else "UNAVAILABLE",
                 "GENESIS" to if (genActive) "ACTIVE" else "UNAVAILABLE",
-                "HISTORICAL" to if (histActive) "VALIDATED" else historical.validationStatus,
+                "HISTORICAL" to if (histActive) (if (histValidated) "VALIDATED" else "ACTIVE_UNVALIDATED") else historical.validationStatus,
                 "RADAR" to when {
                     radarCandidate == null -> "ABSENT"
-                    radarValidated -> "VALIDATED"
-                    else -> "UNVALIDATED_CAPPED_10PCT"
+                    !radarActive -> "INVALID_FAIL_CLOSED"
+                    resolved.profile == ModelWeightProfile.CHAMPION_45 -> "ACTIVE_PROFILE_45"
+                    radarValidated -> "VALIDATED_PROFILE_25"
+                    else -> "UNVALIDATED_CAPPED_8PCT"
                 }
             )
         )
