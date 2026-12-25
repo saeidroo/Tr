@@ -665,6 +665,25 @@ data class GenesisCandidateAudit(
     val reasonCodes: List<String>
 )
 
+data class HistoricalPatternRepeatStats(
+    val repeatCount: Int,
+    val barsScanned: Int,
+    val avgSimilarityPct: Int,
+    val alignedWinRatePct: Int,
+    val alignedDirection: SignalDirection,
+    val medianFwd12Pct: Double,
+    val regimeKey: String,
+    val regimeSampleCount: Int,
+    val regimeHitRatePct: Int? = null,
+    val offlineHistTotalSamples: Int = 0,
+    val offlineHistSymbolsCount: Int = 0,
+    val offlineRadarTotalSamples: Int = 0,
+    val offlineRadarSymbolsCount: Int = 0,
+    val badgeTextFa: String,
+    val summaryFa: String,
+    val offlineModelNoteFa: String
+)
+
 data class RadarCandidate(
     val symbol: String,
     val baseAsset: String,
@@ -697,7 +716,8 @@ data class RadarCandidate(
     val radarModelWeightApplied: Double = 0.0,
     val radarModelVersion: String = "",
     val radarValidationStatus: String = "UNVALIDATED_BASELINE",
-    val factorBreakdown: RadarFactorBreakdown? = null
+    val factorBreakdown: RadarFactorBreakdown? = null,
+    val historicalRepeat: HistoricalPatternRepeatStats? = null
 )
 
 data class MarketTrendPulse(

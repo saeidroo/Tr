@@ -168,6 +168,9 @@ class OpportunityAlertWorker(
                 val slText = TechnicalBrainEngine.formatSmartPrice(plan.sl)
                 val body = buildString {
                     append(policyDecision.bodyFa)
+                    candidate.historicalRepeat?.takeIf { it.barsScanned > 0 }?.let { rep ->
+                        append(" · تکرار تاریخی: ${rep.repeatCount} بار")
+                    }
                     append(" · اجماع ${"%.0f".format(Locale.US, consensus.confidence0To100)}٪")
                     append(" · TP1 $tp1Text (BE) / SL $slText")
                 }

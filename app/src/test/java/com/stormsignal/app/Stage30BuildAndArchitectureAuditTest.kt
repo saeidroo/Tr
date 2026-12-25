@@ -19,6 +19,7 @@ import com.stormsignal.app.domain.model.Candle
 import com.stormsignal.app.domain.model.DataContract
 import com.stormsignal.app.domain.model.MarketTicker
 import com.stormsignal.app.domain.model.NewsSnapshot
+import com.stormsignal.app.domain.model.SignalDirection
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -245,29 +246,101 @@ class Stage30BuildAndArchitectureAuditTest {
     }
 
     @Test
-    fun offlineHistoricalAssets_matchReadmeAndFailClosedOn10vs12Mismatch() = runBlocking {
+    fun offlineHistoricalAssets_loadWithExplicit10Fto12FPaddingAndKeepFailClosed() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
         val assets = ctx.assets
         val readme = assets.open("models/README.md").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val db = Room.inMemoryDatabaseBuilder(ctx, StormDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val dao = db.stormDao()
+            for ((tf, stepSec) in listOf("4h" to 14_400L, "1d" to 86_400L)) {
+                val path = "models/historical_model_${tf}.json"
+                val rawJson = assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val sha = RoomModelJsonSerializer.sha256Hex(rawJson)
+                assertTrue("README.md must record exact SHA-256 for $path ($sha)", readme.contains(sha))
 
-        for (tf in listOf("4h", "1d")) {
-            val path = "models/historical_model_${tf}.json"
-            val rawJson = assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val sha = RoomModelJsonSerializer.sha256Hex(rawJson)
-            assertTrue("README.md must record exact SHA-256 for $path ($sha)", readme.contains(sha))
+                // Both serializers succeed via explicit 10F->12F neutral padding
+                val roomOutcome = RoomModelJsonSerializer.decodeHistoricalChecked(rawJson, sha)
+                assertTrue("Room serializer must load $path via 10F->12F padding: ${roomOutcome.errorReason}", roomOutcome.isValid)
 
-            // 10-feature SQLite model must fail closed against 12-feature HistoricalBrainEngine (no silent wrong dot product)
-            val roomOutcome = RoomModelJsonSerializer.decodeHistoricalChecked(rawJson, sha)
-            assertFalse("10F historical asset must be rejected fail-closed by Room serializer", roomOutcome.isValid)
+                val (domainModel, domainValid) = DomainModelJsonSerializer.decodeHistoricalModelChecked(rawJson, tf)
+                assertTrue("Domain serializer must load $path via 10F->12F padding", domainValid)
 
-            val (domainModel, domainValid) = DomainModelJsonSerializer.decodeHistoricalModelChecked(rawJson, tf)
-            assertFalse("10F historical asset must be rejected fail-closed by Domain serializer", domainValid)
-            assertEquals("UNVALIDATED_BASELINE", domainModel.metrics.validationStatus)
-            assertEquals(12, domainModel.longWeights.weights.size)
+                val model = roomOutcome.value
+                assertEquals(tf, model.timeframe)
+                assertEquals(12, model.longWeights.weights.size)
+                assertEquals(12, model.shortWeights.weights.size)
+                assertEquals(12, model.featureMeans.size)
+                assertEquals(12, model.featureStds.size)
+                assertEquals(0.0, model.longWeights.weights[10], 1e-12)
+                assertEquals(0.0, model.longWeights.weights[11], 1e-12)
+                assertEquals(0.0, model.shortWeights.weights[10], 1e-12)
+                assertEquals(0.0, model.shortWeights.weights[11], 1e-12)
+                assertEquals(0.0, model.featureMeans[10], 1e-12)
+                assertEquals(0.0, model.featureMeans[11], 1e-12)
+                assertEquals(1.0, model.featureStds[10], 1e-12)
+                assertEquals(1.0, model.featureStds[11], 1e-12)
+                assertEquals(model.longWeights.weights, domainModel.longWeights.weights)
+                assertEquals(model.shortWeights.weights, domainModel.shortWeights.weights)
 
-            val loaded = StormAnalysisCoordinator.loadHistoricalModel(dao = null, interval = tf, appContext = ctx)
-            assertEquals("UNVALIDATED_BASELINE", loaded.metrics.validationStatus)
-            assertFalse(loaded.isChampion)
+                // Explicit audit metadata recorded, unvalidated safety flags preserved
+                assertTrue(model.metrics.evaluationSummaryFa.contains("10F→12F"))
+                assertTrue(model.metrics.dataSourceLabel.contains(DomainModelJsonSerializer.PADDING_10F_TO_12F_AUDIT_TAG))
+                assertFalse(model.isChampion)
+                assertFalse(model.metrics.championPromoted)
+                assertFalse(model.metrics.purgedSplitVerified)
+                assertFalse(model.metrics.isCalibrated)
+                assertFalse(HistoricalBrainEngine.isValidatedForTimeframe(model, tf))
+
+                // Room empty -> falls back to bundled padded asset
+                val loaded = StormAnalysisCoordinator.loadHistoricalModel(dao = dao, interval = tf, appContext = ctx)
+                assertEquals("V8-HIST-10F-${tf.uppercase()}", loaded.version)
+                assertEquals(12, loaded.longWeights.weights.size)
+                assertFalse(loaded.isChampion)
+
+                // HistoricalBrainEngine fails closed on unvalidated padded model (INSUFFICIENT_VALIDATION, NaN probs, no consensus vote)
+                val evalResult = HistoricalBrainEngine.evaluate(makeBars(120, stepSec), loaded, null, tf)
+                assertEquals("INSUFFICIENT_VALIDATION", evalResult.validationStatus)
+                assertEquals(SignalDirection.NEUTRAL, evalResult.direction)
+                assertTrue("Unvalidated padded model must return NaN longProb/shortProb", evalResult.longProb.isNaN() && evalResult.shortProb.isNaN())
+                assertFalse("Padded unvalidated model must not claim validated consensus participation", evalResult.isParticipatingInConsensus)
+            }
+
+            // Fail-closed: corrupt DB row recovers to bundled padded asset with resetToSafeDefault = true
+            dao.upsertModelBlob(
+                ModelBlobEntity(
+                    modelKey = "historical_model_v4_4h",
+                    jsonPayload = "{broken_hist_json",
+                    checksumSha256 = "badsha",
+                    schemaVersion = RoomModelJsonSerializer.SCHEMA_VERSION,
+                    updatedAtMs = 1_000L
+                )
+            )
+            val recovered = RoomModelJsonSerializer.loadHistoricalWithRecovery(dao, "historical_model_v4_4h", "4h", ctx.assets)
+            assertTrue(recovered.resetToSafeDefault)
+            assertEquals("V8-HIST-10F-4H", recovered.model.version)
+            assertEquals(12, recovered.model.longWeights.weights.size)
+
+            // Fail-closed: invalid dimension (9) and NaN weights are strictly rejected to defaultModelState
+            val orig4hJson = assets.open("models/historical_model_4h.json")
+                .bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val invalidDimJson = orig4hJson.replaceFirst(Regex("-0\\.007835535478574395,\\s*"), "")
+            assertTrue("Test fixture must actually remove one weight element (CRLF-safe)", invalidDimJson != orig4hJson)
+            val badDimRoom = RoomModelJsonSerializer.decodeHistoricalChecked(invalidDimJson)
+            assertFalse("Non-10/12 dimension must fail closed", badDimRoom.isValid)
+            assertEquals("UNVALIDATED_BASELINE", badDimRoom.value.metrics.validationStatus)
+
+            val nanJson = orig4hJson.replaceFirst("-0.007835535478574395", "NaN")
+            assertTrue("Test fixture must actually inject NaN weight", nanJson != orig4hJson)
+            val nanRoom = RoomModelJsonSerializer.decodeHistoricalChecked(nanJson)
+            assertFalse("NaN weight must fail closed", nanRoom.isValid)
+            assertEquals("UNVALIDATED_BASELINE", nanRoom.value.metrics.validationStatus)
+            val (_, nanDomainOk) = DomainModelJsonSerializer.decodeHistoricalModelChecked(nanJson, "4h")
+            assertFalse("NaN weight must fail closed in domain serializer", nanDomainOk)
+        } finally {
+            db.close()
         }
     }
 
@@ -419,5 +492,115 @@ class Stage30BuildAndArchitectureAuditTest {
         assertEquals(0.55, cons45.technicalWeight + cons45.genesisWeight, 1e-9)
         assertEquals(0.30, cons45.historicalWeight, 1e-9)
         assertTrue(cons45.weightRationaleFa.contains("CHAMPION_45"))
+    }
+
+    @Test
+    fun historicalRepeatStats_countsDistinctRepeatsAndSurfacesOfflineModelMetadata() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val raw4h = ctx.assets.open("models/historical_model_4h.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
+        val hist4h = RoomModelJsonSerializer.decodeHistoricalChecked(raw4h).value
+        val radar4h = RadarLearningEngine.defaultModelState("4h")
+
+        // Build 140 bars with a repeating 10-bar price-action wave so distinct historical repeats occur
+        val baseTime = 1_700_000_000L
+        val wave = doubleArrayOf(0.8, 1.1, 0.6, -0.5, -0.9, -0.4, 0.5, 1.2, 1.5, 0.9)
+        var price = 100.0
+        val repeatingBars = List(140) { i ->
+            val delta = wave[i % wave.size]
+            val open = price
+            val close = (open + delta).coerceAtLeast(10.0)
+            val high = maxOf(open, close) + 0.6
+            val low = minOf(open, close) - 0.6
+            price = close
+            Candle(
+                timeSec = baseTime + i * 14_400L,
+                open = open,
+                high = high,
+                low = low,
+                close = close,
+                volume = 1000.0 + (i % 7) * 80.0
+            )
+        }
+
+        // 1. Offline 4h model has 236,748 totalSamples across 61 symbols and NO regime table -> honest note, zero fabricated regime count
+        val statsNoRegime = com.stormsignal.app.domain.engine.MasterMarketForecastEngine.computeHistoricalRepeatStats(
+            bars = repeatingBars,
+            fallbackAtr = 1.5,
+            direction = SignalDirection.LONG,
+            histModel = hist4h,
+            radarModel = radar4h
+        )
+        assertTrue("Expected >= 2 distinct repeats in repeating wave, got ${statsNoRegime.repeatCount}", statsNoRegime.repeatCount >= 2)
+        assertTrue(statsNoRegime.barsScanned > 0)
+        assertEquals(0, statsNoRegime.regimeSampleCount)
+        assertEquals(236_748, statsNoRegime.offlineHistTotalSamples)
+        assertEquals(61, statsNoRegime.offlineHistSymbolsCount)
+        assertTrue(statsNoRegime.badgeTextFa.contains("${statsNoRegime.repeatCount} بار"))
+        assertTrue(statsNoRegime.offlineModelNoteFa.contains("236,748"))
+        assertTrue(statsNoRegime.offlineModelNoteFa.contains("جدول تفکیک حالت در JSON موجود نیست"))
+
+        // 2. When offline model contains empirical regime stats, report exact count & hit rate
+        val regimeKey = "BULL|MID|MID_CYCLE"
+        val modelWithRegime = hist4h.copy(
+            regimes = mapOf(
+                regimeKey to com.stormsignal.app.domain.model.HistoricalRegimeStat(
+                    regimeKey = regimeKey,
+                    sampleCount = 42,
+                    longHitRate = 0.64,
+                    shortHitRate = 0.36,
+                    avgForwardReturnPct = 2.4
+                )
+            )
+        )
+        val histResult = com.stormsignal.app.domain.model.HistoricalBrainResult(
+            direction = SignalDirection.LONG,
+            score0To10 = 6.2,
+            score0To100 = 62.0,
+            longProb = 0.64,
+            shortProb = 0.36,
+            netEdge = 0.28,
+            regimeKey = regimeKey,
+            regimeSummaryFa = "تست رژیم",
+            confidence = 70.0,
+            topDriversFa = emptyList(),
+            timeframe = "4h"
+        )
+        val statsWithRegime = com.stormsignal.app.domain.engine.MasterMarketForecastEngine.computeHistoricalRepeatStats(
+            bars = repeatingBars,
+            fallbackAtr = 1.5,
+            direction = SignalDirection.LONG,
+            histModel = modelWithRegime,
+            histResult = histResult,
+            radarModel = radar4h
+        )
+        assertEquals(42, statsWithRegime.regimeSampleCount)
+        assertEquals(64, statsWithRegime.regimeHitRatePct)
+        assertTrue(statsWithRegime.offlineModelNoteFa.contains("42 بار"))
+        assertTrue(statsWithRegime.offlineModelNoteFa.contains("64٪"))
+
+        // 3. Insufficient history returns 0 cleanly
+        val shortStats = com.stormsignal.app.domain.engine.MasterMarketForecastEngine.computeHistoricalRepeatStats(
+            bars = repeatingBars.take(20),
+            fallbackAtr = 1.5,
+            direction = SignalDirection.LONG,
+            histModel = hist4h,
+            radarModel = radar4h
+        )
+        assertEquals(0, shortStats.repeatCount)
+        assertEquals(0, shortStats.barsScanned)
+
+        // 4. StormRadarEngine.evaluateCandidate populates candidate.historicalRepeat and reasonFa
+        val cand = StormRadarEngine.evaluateCandidate(
+            ticker = MarketTicker("TESTUSDT", "TEST", repeatingBars.last().close, 1.5, repeatingBars.last().high, repeatingBars.last().low, 20_000_000.0, "BINANCE"),
+            closed = repeatingBars,
+            btcClosed = null,
+            radarModel = radar4h,
+            histModel = hist4h,
+            interval = "4h",
+            source = "BINANCE"
+        )!!
+        assertNotNull(cand.historicalRepeat)
+        assertTrue(cand.historicalRepeat!!.repeatCount >= 2)
+        assertTrue(cand.reasonFa.contains("تکرار تاریخی:"))
     }
 }

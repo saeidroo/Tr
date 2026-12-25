@@ -85,6 +85,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.stormsignal.app.R
 import com.stormsignal.app.domain.alerts.OpportunityAlertPolicy
 import com.stormsignal.app.domain.engine.TechnicalBrainEngine
+import com.stormsignal.app.domain.model.HistoricalPatternRepeatStats
 import com.stormsignal.app.domain.model.OpportunityLifecycle
 import com.stormsignal.app.domain.model.RadarBucket
 import com.stormsignal.app.domain.model.RadarCandidate
@@ -730,6 +731,61 @@ fun ModernRadarCandidateCard(
                 }
             }
 
+            candidate.historicalRepeat?.let { repeat ->
+                val hasRepeats = repeat.repeatCount > 0 || repeat.regimeSampleCount > 0
+                val badgeBg = if (hasRepeats) {
+                    MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f)
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                }
+                val badgeFg = if (hasRepeats) {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("radar_repeat_badge_${candidate.symbol}"),
+                    shape = RoundedCornerShape(10.dp),
+                    color = badgeBg,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Schedule,
+                                contentDescription = "تکرار تاریخی الگو",
+                                tint = badgeFg,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = repeat.badgeTextFa,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = badgeFg,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (showProExtras || repeat.regimeSampleCount > 0) {
+                            Text(
+                                text = repeat.offlineModelNoteFa,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.textMuted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
             Text(
                 text = candidate.reasonFa.ifBlank { "داده تحلیلی جدید ثبت شده است." },
                 style = MaterialTheme.typography.bodySmall,
@@ -937,7 +993,22 @@ private val previewCandidateConfirmed = RadarCandidate(
     rsi14 = 59.0,
     reasonFa = "هم‌راستایی ساختار صعودی و حجم نسبی بالاتر از میانگین",
     source = "BINANCE",
-    lifecycle = OpportunityLifecycle.CONFIRMED
+    lifecycle = OpportunityLifecycle.CONFIRMED,
+    historicalRepeat = HistoricalPatternRepeatStats(
+        repeatCount = 7,
+        barsScanned = 220,
+        avgSimilarityPct = 68,
+        alignedWinRatePct = 71,
+        alignedDirection = SignalDirection.LONG,
+        medianFwd12Pct = 4.2,
+        regimeKey = "UP|MID|MID_CYCLE",
+        regimeSampleCount = 0,
+        offlineHistTotalSamples = 236748,
+        offlineHistSymbolsCount = 61,
+        badgeTextFa = "تکرار در تاریخ ارز: 7 بار (در 220 کندل · 71٪ صعودی)",
+        summaryFa = "این حالت 7 بار در 220 کندل تاریخچه تکرار شده",
+        offlineModelNoteFa = "مدل آفلاین تاریخی: 236,748 نمونه (61 ارز) · جدول تفکیک حالت در JSON موجود نیست"
+    )
 )
 
 private val previewCandidateEarly = previewCandidateConfirmed.copy(

@@ -19,6 +19,121 @@ import org.json.JSONObject
  */
 object ModelJsonSerializer {
 
+    const val TARGET_HISTORICAL_FEATURE_COUNT = 12
+    const val LEGACY_HISTORICAL_FEATURE_COUNT = 10
+    const val PADDING_10F_TO_12F_AUDIT_TAG = "PADDED_10F_TO_12F"
+    const val PADDING_10F_TO_12F_SUMMARY_FA =
+        "پدینگ صریح 10F→12F: ۲ ویژگی پایانی (۱۱ و ۱۲) با وزن ۰.۰، میانگین ۰.۰ و انحراف‌معیار ۱.۰ تکمیل شدند؛ این مدل تا تایید ۱۲-ویژگی purged OOS در وضعیت تأییدنشده باقی می‌ماند."
+
+    data class PaddedHistoricalVectors(
+        val longWeights: LogisticWeights,
+        val shortWeights: LogisticWeights,
+        val featureMeans: List<Double>,
+        val featureStds: List<Double>,
+        val wasPaddedFrom10F: Boolean
+    )
+
+    /**
+     * Validates historical weight/scaler dimensions strictly and applies explicit neutral padding
+     * only for legacy 10-feature historical assets (`10 -> 12`). Any other dimension, mismatch,
+     * NaN/Infinity, or non-positive std fails closed by throwing IllegalArgumentException.
+     */
+    fun normalizeAndValidateHistoricalVectors(
+        declaredFeatureCount: Int?,
+        longWeights: LogisticWeights,
+        shortWeights: LogisticWeights,
+        rawMeans: List<Double>,
+        rawStds: List<Double>,
+        version: String,
+        timeframe: String
+    ): PaddedHistoricalVectors {
+        val rawDim = longWeights.weights.size
+        require(rawDim == shortWeights.weights.size) {
+            "Historical long/short weight dimension mismatch: $rawDim vs ${shortWeights.weights.size}"
+        }
+        require(rawDim == TARGET_HISTORICAL_FEATURE_COUNT || rawDim == LEGACY_HISTORICAL_FEATURE_COUNT) {
+            "Invalid historical weight vector dimension: $rawDim (expected 10 or 12)"
+        }
+        if (declaredFeatureCount != null) {
+            require(declaredFeatureCount == rawDim) {
+                "Declared historical featureCount ($declaredFeatureCount) does not match weight vector size ($rawDim)"
+            }
+        }
+        require(
+            longWeights.bias.isFinite() &&
+                shortWeights.bias.isFinite() &&
+                longWeights.weights.all(Double::isFinite) &&
+                shortWeights.weights.all(Double::isFinite)
+        ) {
+            "Non-finite historical weights or bias detected"
+        }
+
+        val means = if (rawMeans.isEmpty()) List(rawDim) { 0.0 } else rawMeans
+        val stds = if (rawStds.isEmpty()) List(rawDim) { 1.0 } else rawStds
+        require(means.size == rawDim && stds.size == rawDim) {
+            "Historical standardization vector size mismatch (expected $rawDim)"
+        }
+        require(means.all(Double::isFinite) && stds.all { it.isFinite() && it > 0.0 }) {
+            "Non-finite historical mean or non-positive/non-finite std detected"
+        }
+
+        if (rawDim == LEGACY_HISTORICAL_FEATURE_COUNT) {
+            runCatching {
+                android.util.Log.i(
+                    "StormModelSerializer",
+                    "Historical model $version ($timeframe) padded 10F->12F with neutral trailing slots [0.0, 0.0] / std [1.0, 1.0] ($PADDING_10F_TO_12F_AUDIT_TAG)"
+                )
+            }
+            return PaddedHistoricalVectors(
+                longWeights = longWeights.copy(weights = longWeights.weights + listOf(0.0, 0.0)),
+                shortWeights = shortWeights.copy(weights = shortWeights.weights + listOf(0.0, 0.0)),
+                featureMeans = means + listOf(0.0, 0.0),
+                featureStds = stds + listOf(1.0, 1.0),
+                wasPaddedFrom10F = true
+            )
+        }
+        return PaddedHistoricalVectors(
+            longWeights = longWeights,
+            shortWeights = shortWeights,
+            featureMeans = means,
+            featureStds = stds,
+            wasPaddedFrom10F = false
+        )
+    }
+
+    fun applyPaddingSafetyMetadata(
+        metrics: HistoricalMetrics,
+        rawIsChampion: Boolean,
+        wasPaddedFrom10F: Boolean
+    ): Pair<HistoricalMetrics, Boolean> {
+        if (!wasPaddedFrom10F) return metrics to rawIsChampion
+        val safeStatus = when {
+            metrics.validationStatus.isBlank() || metrics.validationStatus == "VALIDATED_PURGED_OOS" ->
+                "UNVALIDATED_PADDED_10F_TO_12F"
+            else -> metrics.validationStatus
+        }
+        val safeSummary = if (metrics.evaluationSummaryFa.contains("10F→12F")) {
+            metrics.evaluationSummaryFa
+        } else if (metrics.evaluationSummaryFa.isBlank()) {
+            PADDING_10F_TO_12F_SUMMARY_FA
+        } else {
+            "${metrics.evaluationSummaryFa} | $PADDING_10F_TO_12F_SUMMARY_FA"
+        }
+        val safeSource = if (metrics.dataSourceLabel.contains(PADDING_10F_TO_12F_AUDIT_TAG)) {
+            metrics.dataSourceLabel
+        } else {
+            "${metrics.dataSourceLabel.ifBlank { "OFFLINE_ASSET" }} [$PADDING_10F_TO_12F_AUDIT_TAG]"
+        }
+        return metrics.copy(
+            isCalibrated = false,
+            championPromoted = false,
+            purgedSplitVerified = false,
+            validationStatus = safeStatus,
+            evaluationSummaryFa = safeSummary,
+            dataSourceLabel = safeSource
+        ) to false
+    }
+
     fun encodeRadarModel(state: RadarModelState): String {
         val tf = RadarLearningEngine.normalizeTimeframe(state.timeframe)
         val modelId = state.modelId.ifBlank { RadarLearningEngine.modelIdFor(tf, "DEFAULT") }
@@ -284,30 +399,30 @@ object ModelJsonSerializer {
         if (json.isBlank()) return fallback to false
         return runCatching {
             val obj = JSONObject(json)
-            if (obj.has("featureCount")) {
-                require(obj.optInt("featureCount", -1) == 12) { "Incompatible historical featureCount" }
-            }
+            val declaredFc = if (obj.has("featureCount")) obj.optInt("featureCount", -1) else null
             val tfRaw = obj.optString("timeframe", "")
             val tf = if (tfRaw.isBlank()) normFallbackTf else HistoricalBrainEngine.normalizeTimeframe(tfRaw)
             if (tfRaw.isNotBlank() && tf != normFallbackTf) {
                 throw IllegalArgumentException("Historical timeframe mismatch: $tfRaw vs $normFallbackTf")
             }
-            val longW = obj.optJSONObject("longWeights")?.let(::decodeLogistic)
+            val version = obj.optString("version", fallback.version)
+            val rawLongW = obj.optJSONObject("longWeights")?.let(::decodeLogistic)
                 ?: throw IllegalArgumentException("Missing longWeights")
-            val shortW = obj.optJSONObject("shortWeights")?.let(::decodeLogistic)
+            val rawShortW = obj.optJSONObject("shortWeights")?.let(::decodeLogistic)
                 ?: throw IllegalArgumentException("Missing shortWeights")
-            require(longW.weights.size == 12 && shortW.weights.size == 12) {
-                "Invalid historical weight vector dimension (expected 12)"
-            }
-            require(longW.bias.isFinite() && shortW.bias.isFinite() &&
-                longW.weights.all(Double::isFinite) && shortW.weights.all(Double::isFinite)) {
-                "Non-finite historical weights"
-            }
-            val means = decodeDoubleList(obj.optJSONArray("featureMeans")).ifEmpty { fallback.featureMeans }
-            val stds = decodeDoubleList(obj.optJSONArray("featureStds")).ifEmpty { fallback.featureStds }
-            require(means.size == 12 && stds.size == 12 && means.all(Double::isFinite) && stds.all(Double::isFinite)) {
-                "Invalid historical standardization stats (expected 12 finite values)"
-            }
+            val normalized = normalizeAndValidateHistoricalVectors(
+                declaredFeatureCount = declaredFc,
+                longWeights = rawLongW,
+                shortWeights = rawShortW,
+                rawMeans = decodeDoubleList(obj.optJSONArray("featureMeans")),
+                rawStds = decodeDoubleList(obj.optJSONArray("featureStds")),
+                version = version,
+                timeframe = tf
+            )
+            val longW = normalized.longWeights
+            val shortW = normalized.shortWeights
+            val means = normalized.featureMeans
+            val stds = normalized.featureStds
 
             val co = obj.optJSONObject("calibration")
             val calibration = if (co != null) {
@@ -388,16 +503,21 @@ object ModelJsonSerializer {
                 unresolvedTradesCount = mo.optInt("unresolvedTradesCount", 0)
             )
 
+            val (safeMetrics, safeChampion) = applyPaddingSafetyMetadata(
+                metrics = metrics,
+                rawIsChampion = obj.optBoolean("isChampion", metrics.championPromoted),
+                wasPaddedFrom10F = normalized.wasPaddedFrom10F
+            )
             HistoricalModelState(
-                version = obj.optString("version", fallback.version),
+                version = version,
                 longWeights = longW,
                 shortWeights = shortW,
                 regimes = regimes,
-                metrics = metrics,
+                metrics = safeMetrics,
                 featureMeans = means,
                 featureStds = stds,
                 calibration = calibration,
-                isChampion = obj.optBoolean("isChampion", metrics.championPromoted),
+                isChampion = safeChampion,
                 timeframe = tf
             ) to true
         }.getOrDefault(fallback to false)

@@ -2,6 +2,7 @@ package com.stormsignal.app.data.local
 
 import android.content.res.AssetManager
 import com.stormsignal.app.domain.engine.HistoricalBrainEngine
+import com.stormsignal.app.domain.engine.ModelJsonSerializer as DomainModelJsonSerializer
 import com.stormsignal.app.domain.engine.RadarLearningEngine
 import com.stormsignal.app.domain.model.CalibrationConfig
 import com.stormsignal.app.domain.model.Candle
@@ -144,20 +145,22 @@ object ModelJsonSerializer {
         }
         return runCatching {
             val root = JSONObject(json)
-            if (root.has("featureCount")) {
-                val fc = root.optInt("featureCount", -1)
-                require(fc == HISTORICAL_FEATURE_COUNT) {
-                    "Incompatible historical featureCount: $fc (expected $HISTORICAL_FEATURE_COUNT)"
-                }
-            }
-            val lw = decodeLogistic(root.getJSONObject("longWeights"))
-            val sw = decodeLogistic(root.getJSONObject("shortWeights"))
-            require(lw.weights.size == HISTORICAL_FEATURE_COUNT && sw.weights.size == HISTORICAL_FEATURE_COUNT) {
-                "Invalid historical weight vector dimension"
-            }
-            require(lw.weights.all { it.isFinite() } && sw.weights.all { it.isFinite() }) {
-                "Non-finite weights detected"
-            }
+            val declaredFc = if (root.has("featureCount")) root.optInt("featureCount", -1) else null
+            val version = root.getString("version")
+            val tfRaw = root.optString("timeframe", "")
+            val rawLw = decodeLogistic(root.getJSONObject("longWeights"))
+            val rawSw = decodeLogistic(root.getJSONObject("shortWeights"))
+            val normalized = DomainModelJsonSerializer.normalizeAndValidateHistoricalVectors(
+                declaredFeatureCount = declaredFc,
+                longWeights = rawLw,
+                shortWeights = rawSw,
+                rawMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
+                rawStds = decodeDoubleList(root.optJSONArray("featureStds")),
+                version = version,
+                timeframe = tfRaw
+            )
+            val lw = normalized.longWeights
+            val sw = normalized.shortWeights
             val regMap = LinkedHashMap<String, HistoricalRegimeStat>()
             val regArr = root.optJSONArray("regimes")
             if (regArr != null) {
@@ -188,56 +191,62 @@ object ModelJsonSerializer {
                 )
             } else CalibrationConfig()
 
+            val rawMetrics = HistoricalMetrics(
+                totalSamples = met.getInt("totalSamples"),
+                symbolsTrained = met.getInt("symbolsTrained"),
+                oosLongPrecision = optNullableDouble(met, "oosLongPrecision"),
+                oosShortPrecision = optNullableDouble(met, "oosShortPrecision"),
+                oosLongProfitFactor = optNullableDouble(met, "oosLongProfitFactor"),
+                oosShortProfitFactor = optNullableDouble(met, "oosShortProfitFactor"),
+                oosBalancedAccuracy = optNullableDouble(met, "oosBalancedAccuracy"),
+                classBalanced = met.optBoolean("classBalanced", true),
+                trainedAtMs = met.getLong("trainedAtMs"),
+                dataSourceLabel = met.optString("dataSourceLabel", "Local Room Model"),
+                oosLongRecall = optNullableDouble(met, "oosLongRecall"),
+                oosShortRecall = optNullableDouble(met, "oosShortRecall"),
+                brierScore = optNullableDouble(met, "brierScore"),
+                logLoss = optNullableDouble(met, "logLoss"),
+                calibrationErrorEce = optNullableDouble(met, "calibrationErrorEce"),
+                oosNetExpectancyPct = optNullableDouble(met, "oosNetExpectancyPct"),
+                oosMaxDrawdownPct = optNullableDouble(met, "oosMaxDrawdownPct"),
+                oosTradeCount = met.optInt("oosTradeCount", 0),
+                winRateCiLowerPct = optNullableDouble(met, "winRateCiLowerPct"),
+                winRateCiUpperPct = optNullableDouble(met, "winRateCiUpperPct"),
+                trainSamples = met.optInt("trainSamples", 0),
+                validationSamples = met.optInt("validationSamples", 0),
+                testSamples = met.optInt("testSamples", 0),
+                isCalibrated = met.optBoolean("isCalibrated", false),
+                championPromoted = met.optBoolean("championPromoted", false),
+                evaluationSummaryFa = met.optString("evaluationSummaryFa", ""),
+                validationStatus = met.optString("validationStatus", "UNVALIDATED_BASELINE"),
+                datasetProvenance = met.optString("datasetProvenance", "UNVERIFIED_NONE"),
+                purgedSplitVerified = met.optBoolean("purgedSplitVerified", false),
+                oosLongTradeCount = met.optInt("oosLongTradeCount", 0),
+                oosShortTradeCount = met.optInt("oosShortTradeCount", 0),
+                ema200Available = met.optBoolean("ema200Available", false),
+                actualEmaPeriodUsed = met.optInt("actualEmaPeriodUsed", 0),
+                validCandlesCount = met.optInt("validCandlesCount", 0),
+                btcValidSamplesCount = met.optInt("btcValidSamplesCount", 0),
+                ema200AvailableSamplesCount = met.optInt("ema200AvailableSamplesCount", 0),
+                isExploratoryPreview = met.optBoolean("isExploratoryPreview", false),
+                unresolvedTradesCount = met.optInt("unresolvedTradesCount", 0)
+            )
+            val (safeMetrics, safeChampion) = DomainModelJsonSerializer.applyPaddingSafetyMetadata(
+                metrics = rawMetrics,
+                rawIsChampion = root.optBoolean("isChampion", false),
+                wasPaddedFrom10F = normalized.wasPaddedFrom10F
+            )
             val state = HistoricalModelState(
-                version = root.getString("version"),
+                version = version,
                 longWeights = lw,
                 shortWeights = sw,
                 regimes = regMap,
-                metrics = HistoricalMetrics(
-                    totalSamples = met.getInt("totalSamples"),
-                    symbolsTrained = met.getInt("symbolsTrained"),
-                    oosLongPrecision = optNullableDouble(met, "oosLongPrecision"),
-                    oosShortPrecision = optNullableDouble(met, "oosShortPrecision"),
-                    oosLongProfitFactor = optNullableDouble(met, "oosLongProfitFactor"),
-                    oosShortProfitFactor = optNullableDouble(met, "oosShortProfitFactor"),
-                    oosBalancedAccuracy = optNullableDouble(met, "oosBalancedAccuracy"),
-                    classBalanced = met.optBoolean("classBalanced", true),
-                    trainedAtMs = met.getLong("trainedAtMs"),
-                    dataSourceLabel = met.optString("dataSourceLabel", "Local Room Model"),
-                    oosLongRecall = optNullableDouble(met, "oosLongRecall"),
-                    oosShortRecall = optNullableDouble(met, "oosShortRecall"),
-                    brierScore = optNullableDouble(met, "brierScore"),
-                    logLoss = optNullableDouble(met, "logLoss"),
-                    calibrationErrorEce = optNullableDouble(met, "calibrationErrorEce"),
-                    oosNetExpectancyPct = optNullableDouble(met, "oosNetExpectancyPct"),
-                    oosMaxDrawdownPct = optNullableDouble(met, "oosMaxDrawdownPct"),
-                    oosTradeCount = met.optInt("oosTradeCount", 0),
-                    winRateCiLowerPct = optNullableDouble(met, "winRateCiLowerPct"),
-                    winRateCiUpperPct = optNullableDouble(met, "winRateCiUpperPct"),
-                    trainSamples = met.optInt("trainSamples", 0),
-                    validationSamples = met.optInt("validationSamples", 0),
-                    testSamples = met.optInt("testSamples", 0),
-                    isCalibrated = met.optBoolean("isCalibrated", false),
-                    championPromoted = met.optBoolean("championPromoted", false),
-                    evaluationSummaryFa = met.optString("evaluationSummaryFa", ""),
-                    validationStatus = met.optString("validationStatus", "UNVALIDATED_BASELINE"),
-                    datasetProvenance = met.optString("datasetProvenance", "UNVERIFIED_NONE"),
-                    purgedSplitVerified = met.optBoolean("purgedSplitVerified", false),
-                    oosLongTradeCount = met.optInt("oosLongTradeCount", 0),
-                    oosShortTradeCount = met.optInt("oosShortTradeCount", 0),
-                    ema200Available = met.optBoolean("ema200Available", false),
-                    actualEmaPeriodUsed = met.optInt("actualEmaPeriodUsed", 0),
-                    validCandlesCount = met.optInt("validCandlesCount", 0),
-                    btcValidSamplesCount = met.optInt("btcValidSamplesCount", 0),
-                    ema200AvailableSamplesCount = met.optInt("ema200AvailableSamplesCount", 0),
-                    isExploratoryPreview = met.optBoolean("isExploratoryPreview", false),
-                    unresolvedTradesCount = met.optInt("unresolvedTradesCount", 0)
-                ),
-                featureMeans = decodeDoubleList(root.optJSONArray("featureMeans")),
-                featureStds = decodeDoubleList(root.optJSONArray("featureStds")),
+                metrics = safeMetrics,
+                featureMeans = normalized.featureMeans,
+                featureStds = normalized.featureStds,
                 calibration = calCfg,
-                isChampion = root.optBoolean("isChampion", false),
-                timeframe = root.optString("timeframe", "")
+                isChampion = safeChampion,
+                timeframe = tfRaw
             )
             DecodeOutcome(state, isValid = true)
         }.getOrElse { err ->

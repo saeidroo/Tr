@@ -443,6 +443,17 @@ class StormRadarEngine(
                 else -> OpportunityLifecycle.INSUFFICIENT_EVIDENCE
             }
 
+            val historicalRepeat = MasterMarketForecastEngine.computeHistoricalRepeatStats(
+                bars = closed,
+                fallbackAtr = if (atrValid) atr else (price * 0.01),
+                direction = if (finalDir != SignalDirection.NEUTRAL) finalDir else rawDir,
+                histModel = histModel,
+                histResult = hist,
+                radarModel = radarModel
+            )
+            val repeatTag = if (historicalRepeat.barsScanned > 0) {
+                "تکرار تاریخی: ${historicalRepeat.repeatCount} بار | "
+            } else ""
             val positiveDrivers = buildList {
                 if (bosConfirmed) add("شکست ساختاری با بدنه (BOS)")
                 if (isBaseBreakout) add("شکست سقف/کف ۱۲ کندلی")
@@ -450,6 +461,7 @@ class StormRadarEngine(
                 if (tech.squeezeRelease) add("رهاسازی فشردگی نوسان")
                 if (rsVsBtcPct.isFinite() && ((isLong && rsVsBtcPct >= 1.5) || (!isLong && rsVsBtcPct <= -1.5))) add("قدرت نسبی برتر نسبت به BTC")
                 if (alignedMtfCount >= 2) add("هم‌راستایی $alignedMtfCount تایم‌فریم")
+                if (historicalRepeat.repeatCount >= 3) add("تکرار تاریخی ${historicalRepeat.repeatCount} بار (${historicalRepeat.alignedWinRatePct}٪ هم‌جهت)")
             }
             val negativeDrivers = buildList {
                 if (!radarModelValidated) add("مدل رادار اعتبارسنجی‌نشده (${radarModel.metrics.validationStatus}) — وزن محدود به ${(mlWeight * 100).toInt()}٪")
@@ -458,6 +470,7 @@ class StormRadarEngine(
                 if (!notClimaxOk) add("هشدار کشیدگی سریع قیمت")
                 if (strongHtfConflict) add("تضاد با تایم‌فریم بالاتر")
                 if (opposingFakeout) add("هشدار فیک‌اوت خلاف جهت")
+                if (historicalRepeat.barsScanned > 0 && historicalRepeat.repeatCount == 0) add("بدون تکرار مشابه در ${historicalRepeat.barsScanned} کندل اخیر")
             }
             val breakdown = PumpDumpRadarScorer.buildFactorBreakdown(
                 direction = finalDir,
@@ -491,7 +504,7 @@ class StormRadarEngine(
                 squeezeOn = tech.squeezeOn || tech.squeezeRelease,
                 atrPct = tech.atrPct,
                 rsi14 = tech.rsi14,
-                reasonFa = finalReasonFa,
+                reasonFa = if (repeatTag.isNotEmpty()) "$repeatTag$finalReasonFa" else finalReasonFa,
                 source = source,
                 featuresCsv = rScore.featuresCsv,
                 marketTier = tier,
@@ -508,7 +521,8 @@ class StormRadarEngine(
                 radarModelWeightApplied = mlWeight,
                 radarModelVersion = radarModel.version,
                 radarValidationStatus = radarModel.metrics.validationStatus,
-                factorBreakdown = breakdown
+                factorBreakdown = breakdown,
+                historicalRepeat = historicalRepeat
             )
         }
 

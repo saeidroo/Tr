@@ -5,8 +5,11 @@ import com.stormsignal.app.domain.model.Candle
 import com.stormsignal.app.domain.model.ForecastScenario
 import com.stormsignal.app.domain.model.Genesis64Result
 import com.stormsignal.app.domain.model.HistoricalBrainResult
+import com.stormsignal.app.domain.model.HistoricalModelState
+import com.stormsignal.app.domain.model.HistoricalPatternRepeatStats
 import com.stormsignal.app.domain.model.MarketTrendPulse
 import com.stormsignal.app.domain.model.MasterMarketForecast
+import com.stormsignal.app.domain.model.RadarModelState
 import com.stormsignal.app.domain.model.SignalDirection
 import com.stormsignal.app.domain.model.TechnicalBrainResult
 import com.stormsignal.app.domain.model.TimeframeAlignment
@@ -432,6 +435,198 @@ object MasterMarketForecastEngine {
             medianFwd12Pct = med12,
             bullishWinRatePct = bullWinPct,
             summaryFa = "${top.size} الگوی مشابه (شباهت $avgSimPct%) · میانه ۱۲ کندل بعد: ${"%+.2f".format(med12)}% ($bullWinPct% صعودی)"
+        )
+    }
+
+    /**
+     * Counts how many DISTINCT non-overlapping times the current 10-bar ATR-normalized
+     * price-action signature repeated in closed historical bars (zero look-ahead),
+     * paired with exact offline model dataset/regime statistics (never fabricated).
+     */
+    fun computeHistoricalRepeatStats(
+        bars: List<Candle>,
+        fallbackAtr: Double,
+        direction: SignalDirection,
+        histModel: HistoricalModelState? = null,
+        histResult: HistoricalBrainResult? = null,
+        radarModel: RadarModelState? = null,
+        similarityThreshold: Double = 0.45,
+        cooldownBars: Int = 6,
+        maxLookbackBars: Int = 350
+    ): HistoricalPatternRepeatStats {
+        val window = 10
+        val fwdHorizon = 12
+        val n = bars.size
+        val safeAtr = if (fallbackAtr.isFinite() && fallbackAtr > 0.0) fallbackAtr else {
+            bars.lastOrNull()?.close?.coerceAtLeast(1e-9)?.times(0.01) ?: 1e-6
+        }
+
+        val regimeKey = histResult?.regimeKey.orEmpty()
+        val regimeStat = if (histModel != null && regimeKey.isNotBlank() && regimeKey != "UNKNOWN") {
+            histModel.regimes[regimeKey]?.takeIf { it.sampleCount > 0 }
+        } else {
+            null
+        }
+        val regimeSamples = regimeStat?.sampleCount ?: 0
+        val regimeHitPct = regimeStat?.let { stat ->
+            val raw = when (direction) {
+                SignalDirection.SHORT -> stat.shortHitRate
+                else -> stat.longHitRate
+            }
+            if (raw.isFinite()) (raw * 100.0).roundToInt().coerceIn(0, 100) else null
+        }
+
+        val histTotal = histModel?.metrics?.totalSamples?.coerceAtLeast(0) ?: 0
+        val histSyms = histModel?.metrics?.symbolsTrained?.coerceAtLeast(0) ?: 0
+        val radarTotal = radarModel?.metrics?.totalSamples?.coerceAtLeast(0) ?: 0
+        val radarSyms = radarModel?.metrics?.symbolsTrained?.coerceAtLeast(0) ?: 0
+
+        val offlineModelNoteFa = when {
+            regimeSamples > 0 -> {
+                val hitTxt = if (regimeHitPct != null) " · نرخ هم‌جهت $regimeHitPct٪" else ""
+                "مدل آفلاین (رژیم مشابه $regimeKey): $regimeSamples بار$hitTxt"
+            }
+            histTotal > 0 -> {
+                val fmtTotal = "%,d".format(java.util.Locale.US, histTotal)
+                "مدل آفلاین تاریخی: $fmtTotal نمونه ($histSyms ارز) · جدول تفکیک حالت در JSON موجود نیست"
+            }
+            radarTotal > 0 -> {
+                val fmtRadar = "%,d".format(java.util.Locale.US, radarTotal)
+                "مدل آفلاین رادار: $fmtRadar نمونه ($radarSyms ارز)"
+            }
+            else -> "مدل آفلاین رادار/تاریخی بدون نمونهٔ تفکیک‌شده (۰ بار)"
+        }
+
+        val minIdx = max(window, n - maxLookbackBars)
+        val maxIdx = n - 1 - fwdHorizon - 1
+        if (n < window + fwdHorizon + 12 || maxIdx < minIdx) {
+            return HistoricalPatternRepeatStats(
+                repeatCount = 0,
+                barsScanned = 0,
+                avgSimilarityPct = 0,
+                alignedWinRatePct = 0,
+                alignedDirection = direction,
+                medianFwd12Pct = Double.NaN,
+                regimeKey = regimeKey,
+                regimeSampleCount = regimeSamples,
+                regimeHitRatePct = regimeHitPct,
+                offlineHistTotalSamples = histTotal,
+                offlineHistSymbolsCount = histSyms,
+                offlineRadarTotalSamples = radarTotal,
+                offlineRadarSymbolsCount = radarSyms,
+                badgeTextFa = "تاریخچه کافی برای شمارش تکرار نیست",
+                summaryFa = "تاریخچه کافی برای شمارش تکرار این حالت موجود نیست · $offlineModelNoteFa",
+                offlineModelNoteFa = offlineModelNoteFa
+            )
+        }
+
+        val atrSeries = StrictIndicatorMath.atrSeries(bars, 14)
+
+        fun extractSignature(endIdx: Int): DoubleArray {
+            val out = DoubleArray(window * 3)
+            var k = 0
+            for (i in (endIdx - window + 1)..endIdx) {
+                val b = bars[i]
+                val prevClose = if (i > 0) bars[i - 1].close else b.open
+                val rawA = atrSeries.getOrNull(i)
+                val a = (if (rawA != null && rawA.isFinite() && rawA > 0.0) rawA else safeAtr * 0.25).coerceAtLeast(1e-9)
+                val range = b.range.coerceAtLeast(1e-9)
+                out[k++] = clamp((b.close - prevClose) / a, -3.0, 3.0)
+                out[k++] = clamp((b.close - b.open) / range, -1.0, 1.0)
+                out[k++] = clamp(((b.close - b.low) / range) - 0.5, -0.5, 0.5) * 2.0
+            }
+            return out
+        }
+
+        fun cosineSim(a: DoubleArray, b: DoubleArray): Double {
+            var dot = 0.0
+            var na = 0.0
+            var nb = 0.0
+            for (i in a.indices) {
+                dot += a[i] * b[i]
+                na += a[i] * a[i]
+                nb += b[i] * b[i]
+            }
+            val denom = sqrt(na * nb)
+            return if (denom > 1e-9) (dot / denom).coerceIn(-1.0, 1.0) else 0.0
+        }
+
+        val currentSig = extractSignature(n - 1)
+        val barsScanned = (maxIdx - minIdx + 1).coerceAtLeast(0)
+
+        data class IndexedAnalog(val idx: Int, val similarity: Double, val fwd12Pct: Double)
+        val rawHits = ArrayList<IndexedAnalog>()
+        for (idx in minIdx..maxIdx) {
+            val sim = cosineSim(currentSig, extractSignature(idx))
+            if (sim.isFinite() && sim >= similarityThreshold) {
+                val baseClose = bars[idx].close.coerceAtLeast(1e-9)
+                val fwd12 = ((bars[idx + fwdHorizon].close - baseClose) / baseClose) * 100.0
+                if (fwd12.isFinite()) {
+                    rawHits.add(IndexedAnalog(idx, sim, fwd12))
+                }
+            }
+        }
+
+        // Greedy non-overlapping episode deduplication by descending similarity
+        val distinct = ArrayList<IndexedAnalog>()
+        for (hit in rawHits.sortedByDescending { it.similarity }) {
+            if (distinct.none { abs(it.idx - hit.idx) < cooldownBars }) {
+                distinct.add(hit)
+            }
+        }
+
+        val repeatCount = distinct.size
+        if (repeatCount == 0) {
+            return HistoricalPatternRepeatStats(
+                repeatCount = 0,
+                barsScanned = barsScanned,
+                avgSimilarityPct = 0,
+                alignedWinRatePct = 0,
+                alignedDirection = direction,
+                medianFwd12Pct = Double.NaN,
+                regimeKey = regimeKey,
+                regimeSampleCount = regimeSamples,
+                regimeHitRatePct = regimeHitPct,
+                offlineHistTotalSamples = histTotal,
+                offlineHistSymbolsCount = histSyms,
+                offlineRadarTotalSamples = radarTotal,
+                offlineRadarSymbolsCount = radarSyms,
+                badgeTextFa = "تکرار در تاریخ ارز: ۰ بار (در $barsScanned کندل)",
+                summaryFa = "در $barsScanned کندل اخیر این ارز تکرار مشابهی یافت نشد (۰ بار) · $offlineModelNoteFa",
+                offlineModelNoteFa = offlineModelNoteFa
+            )
+        }
+
+        val avgSimPct = (distinct.map { it.similarity }.average() * 100.0).roundToInt().coerceIn(0, 99)
+        val med12 = median(distinct.map { it.fwd12Pct })
+        val wins = when (direction) {
+            SignalDirection.SHORT -> distinct.count { it.fwd12Pct < 0.0 }
+            else -> distinct.count { it.fwd12Pct > 0.0 }
+        }
+        val winRatePct = ((wins.toDouble() / repeatCount.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+        val winLabel = when (direction) {
+            SignalDirection.SHORT -> "نزولی"
+            SignalDirection.LONG -> "صعودی"
+            SignalDirection.NEUTRAL -> "صعودی"
+        }
+
+        return HistoricalPatternRepeatStats(
+            repeatCount = repeatCount,
+            barsScanned = barsScanned,
+            avgSimilarityPct = avgSimPct,
+            alignedWinRatePct = winRatePct,
+            alignedDirection = direction,
+            medianFwd12Pct = med12,
+            regimeKey = regimeKey,
+            regimeSampleCount = regimeSamples,
+            regimeHitRatePct = regimeHitPct,
+            offlineHistTotalSamples = histTotal,
+            offlineHistSymbolsCount = histSyms,
+            offlineRadarTotalSamples = radarTotal,
+            offlineRadarSymbolsCount = radarSyms,
+            badgeTextFa = "تکرار در تاریخ ارز: $repeatCount بار (در $barsScanned کندل · $winRatePct٪ $winLabel)",
+            summaryFa = "این حالت $repeatCount بار در $barsScanned کندل تاریخچه تکرار شده (شباهت $avgSimPct٪ · میانه ۱۲ کندل بعد: ${"%+.2f".format(java.util.Locale.US, med12)}% · $winRatePct٪ $winLabel) · $offlineModelNoteFa",
+            offlineModelNoteFa = offlineModelNoteFa
         )
     }
 
