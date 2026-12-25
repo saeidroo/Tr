@@ -11,6 +11,12 @@ import com.stormsignal.app.domain.model.TechnicalBrainResult
 import com.stormsignal.app.domain.model.TimeframeAlignment
 import com.stormsignal.app.domain.model.TradePlan
 import com.stormsignal.app.domain.model.UnifiedConsensus
+import com.stormsignal.app.domain.model.BtcAlignmentSummary
+import com.stormsignal.app.domain.model.DataContract
+import com.stormsignal.app.domain.model.MultiTimeframeDecision
+import com.stormsignal.app.domain.model.RadarCandidate
+import java.util.Locale
+import kotlin.math.max
 import kotlin.math.abs
 
 /**
@@ -746,5 +752,242 @@ object TriBrainConsensusEngine {
             nominalCombinedWeightPct = (W_TECH + W_GENESIS) * 100.0,
             summaryFa = summary
         )
+    }
+
+    /**
+     * Coordinator entry point integrating optional Radar candidate, MTF decision,
+     * UTC-aligned BTC summary, and 3-stage RiskPlanBuilder while emitting real MarketModels contracts.
+     */
+    fun decide(
+        symbol: String,
+        interval: String,
+        contract: DataContract,
+        tech: TechnicalBrainResult,
+        genesis: Genesis64Result,
+        historical: HistoricalBrainResult,
+        radarCandidate: RadarCandidate?,
+        mtfAlignments: List<TimeframeAlignment>,
+        news: NewsSnapshot,
+        marketTrend: MarketTrendPulse? = null,
+        mtfDecision: MultiTimeframeDecision? = null,
+        btcAlignment: BtcAlignmentSummary? = null,
+        exchange: String? = null,
+        marketTier: String = "MID"
+    ): Pair<UnifiedConsensus, TradePlan> {
+        val normTf = StormRegistries.normalizeTimeframe(interval, defaultTf = "4h")
+        val histActive = historical.isParticipatingInConsensus && historical.score0To10.isFinite()
+        val techActive = !tech.insufficientData && tech.score0To100.isFinite()
+        val genActive = genesis.directionalScore0To100.isFinite()
+
+        val radarValidated = radarCandidate?.radarModelValidated == true
+        val radarWeightRaw = when {
+            radarCandidate == null || !radarCandidate.unifiedScore.isFinite() -> 0.0
+            radarValidated -> StormRadarEngine.VALIDATED_RADAR_WEIGHT.coerceAtMost(0.22)
+            else -> StormRadarEngine.UNVALIDATED_RADAR_MAX_WEIGHT
+        }
+
+        val baseBudget = (1.0 - radarWeightRaw).coerceAtLeast(0.40)
+        val wTech = if (techActive) baseBudget * (if (histActive) 0.52 else 0.62) else 0.0
+        val wGen = if (genActive) baseBudget * (if (histActive) 0.34 else 0.38) else 0.0
+        val wHist = if (histActive) (baseBudget - wTech - wGen).coerceAtLeast(0.0) else 0.0
+        val weightSum = wTech + wGen + wHist + radarWeightRaw
+
+        val techNorm = if (techActive) tech.score0To100 else 50.0
+        val genNorm = if (genActive) genesis.directionalScore0To100 else 50.0
+        val histNorm = if (histActive) (historical.score0To10 * 10.0).coerceIn(2.0, 98.0) else 50.0
+        val radarNorm = if (radarCandidate != null && radarWeightRaw > 0.0) {
+            if (radarCandidate.direction == SignalDirection.SHORT) 100.0 - radarCandidate.unifiedScore
+            else radarCandidate.unifiedScore
+        } else 50.0
+
+        val unifiedScore = if (weightSum > 1e-9) {
+            StrictIndicatorMath.clampOrNull(
+                (techNorm * wTech + genNorm * wGen + histNorm * wHist + radarNorm * radarWeightRaw) / weightSum,
+                2.0,
+                98.0
+            ) ?: 50.0
+        } else {
+            50.0
+        }
+
+        val votes = buildList {
+            if (techActive) add(tech.direction)
+            if (genActive) add(genesis.direction)
+            if (histActive) add(historical.direction)
+        }
+        val longVotes = votes.count { it == SignalDirection.LONG }
+        val shortVotes = votes.count { it == SignalDirection.SHORT }
+
+        val hardDataBlock = contract.insufficientData ||
+            !tech.atrValid ||
+            !tech.atr14.isFinite() ||
+            tech.atr14 <= 0.0
+        val mtfConflict = mtfDecision?.conflictsFa?.isNotEmpty() == true
+        val btcConflict = btcAlignment?.status == "CONFLICT"
+
+        val candidateDir = when {
+            hardDataBlock -> SignalDirection.NEUTRAL
+            unifiedScore >= 57.5 && longVotes > shortVotes && genesis.qualityGateScore0To10 >= 4.5 -> SignalDirection.LONG
+            unifiedScore <= 42.5 && shortVotes > longVotes && genesis.qualityGateScore0To10 >= 4.5 -> SignalDirection.SHORT
+            else -> SignalDirection.NEUTRAL
+        }
+
+        val gateReasons = mutableListOf<String>()
+        val rejCodes = mutableListOf<String>()
+        if (hardDataBlock) {
+            gateReasons.add("داده OHLCV یا ATR برای تصمیم‌گیری کافی نیست")
+            rejCodes.add("INSUFFICIENT_DATA_OR_ATR")
+        }
+        if (!histActive) {
+            gateReasons.add("مغز تاریخی در حالت غیرفعال/نامعتبر است (وزن ۰٪)")
+            rejCodes.add("HISTORICAL_INACTIVE")
+        }
+        if (radarCandidate != null && !radarValidated) {
+            gateReasons.add("مدل رادار اعتبارسنجی‌نشده است (سقف وزن ≤۱۰٪)")
+        }
+        if (genesis.riskVetoReasonsFa.isNotEmpty()) {
+            gateReasons.addAll(genesis.riskVetoReasonsFa)
+            rejCodes.add("GENESIS_RISK_VETO")
+        }
+        if (news.highImpactEventRisk) {
+            gateReasons.add("هشدار رویداد خبری پرنوسان")
+            rejCodes.add("HIGH_IMPACT_NEWS")
+        }
+        if (mtfConflict) {
+            gateReasons.addAll(mtfDecision?.conflictsFa.orEmpty())
+            rejCodes.add("MTF_CONFLICT")
+        }
+        if (btcConflict) {
+            gateReasons.add("تضاد کوتاه‌مدت با روند مرجع BTC")
+            rejCodes.add("BTC_CONFLICT")
+        }
+
+        val availMtf = mtfAlignments.filter { it.available }
+        val alignedMtfCount = if (candidateDir != SignalDirection.NEUTRAL) {
+            availMtf.count { it.direction == candidateDir }
+        } else 0
+        val mtfRatio = if (availMtf.isNotEmpty()) {
+            alignedMtfCount.toDouble() / availMtf.size.toDouble()
+        } else Double.NaN
+
+        val voteRatio = if (votes.isNotEmpty()) max(longVotes, shortVotes).toDouble() / votes.size.toDouble() else 0.0
+        val baseConf = tech.confidence * 0.42 +
+            genesis.confidence * 0.38 +
+            (if (histActive) historical.confidence * 0.20 else 0.0)
+        val penaltyFactor = (1.0 -
+            (if (mtfConflict) 0.12 else 0.0) -
+            (if (btcConflict) 0.10 else 0.0) -
+            (if (hardDataBlock) 0.45 else 0.0))
+            .coerceIn(0.25, 1.0)
+        val confidence100 = StrictIndicatorMath.clampOrNull(baseConf * penaltyFactor, 5.0, 96.0) ?: 50.0
+
+        val verdict = when {
+            candidateDir == SignalDirection.LONG && unifiedScore >= 72.0 && confidence100 >= 68.0 -> SignalVerdict.STRONG_BUY
+            candidateDir == SignalDirection.LONG -> SignalVerdict.BUY
+            candidateDir == SignalDirection.SHORT && unifiedScore <= 28.0 && confidence100 >= 68.0 -> SignalVerdict.STRONG_SELL
+            candidateDir == SignalDirection.SHORT -> SignalVerdict.SELL
+            else -> SignalVerdict.WAIT
+        }
+        val grade = when {
+            verdict == SignalVerdict.STRONG_BUY || verdict == SignalVerdict.STRONG_SELL -> "A+"
+            verdict == SignalVerdict.BUY || verdict == SignalVerdict.SELL -> if (confidence100 >= 65.0) "A" else "B"
+            else -> "WAIT"
+        }
+        val consensusStatus = when {
+            hardDataBlock -> ConsensusStatus.INSUFFICIENT_DATA
+            longVotes > 0 && shortVotes > 0 -> ConsensusStatus.DIRECTIONAL_CONFLICT
+            candidateDir != SignalDirection.NEUTRAL && voteRatio >= 0.99 -> ConsensusStatus.FULL_CONFLUENCE
+            candidateDir != SignalDirection.NEUTRAL -> ConsensusStatus.PARTIAL_CONFLUENCE
+            else -> ConsensusStatus.NEUTRAL_RANGE
+        }
+
+        val winProbEst = when (candidateDir) {
+            SignalDirection.LONG, SignalDirection.SHORT -> StrictIndicatorMath.clampOrNull(
+                0.48 + (abs(unifiedScore - 50.0) / 50.0) * 0.20 + voteRatio * 0.08 -
+                    (if (mtfConflict) 0.05 else 0.0) - (if (btcConflict) 0.04 else 0.0),
+                0.35,
+                0.72
+            ) ?: 0.50
+            SignalDirection.NEUTRAL -> 0.50
+        }
+
+        val participatingBrains = buildList {
+            if (techActive) add("TECHNICAL")
+            if (genActive) add("GENESIS")
+            if (histActive) add("HISTORICAL")
+            if (radarCandidate != null && radarWeightRaw > 0.0) add("RADAR")
+        }
+        val unavailableBrains = buildList {
+            if (!techActive) add("TECHNICAL")
+            if (!genActive) add("GENESIS")
+            if (!histActive) add("HISTORICAL")
+        }
+
+        val summaryFa = buildString {
+            append("اجماع سه‌مغزه ($normTf · $symbol): ")
+            when (candidateDir) {
+                SignalDirection.LONG -> append("خرید / LONG")
+                SignalDirection.SHORT -> append("فروش / SHORT")
+                SignalDirection.NEUTRAL -> append("انتظار / صبر")
+            }
+            append(" · امتیاز ${"%.1f".format(Locale.US, unifiedScore)}/100")
+            append(" · اطمینان ${"%.0f".format(Locale.US, confidence100)}٪")
+            if (alignedMtfCount > 0) append(" · MTF هم‌جهت: $alignedMtfCount")
+            marketTrend?.regimeLabelFa?.takeIf { it.isNotBlank() }?.let { append(" · بازار: $it") }
+            if (gateReasons.isNotEmpty()) append(" · هشدار: ${gateReasons.first()}")
+        }
+
+        val consensus = UnifiedConsensus(
+            verdict = verdict,
+            direction = candidateDir,
+            unifiedScore0To100 = unifiedScore,
+            confidence0To100 = confidence100,
+            signalGrade = grade,
+            technicalWeight = wTech,
+            genesisWeight = wGen,
+            historicalWeight = wHist,
+            mtfAgreementRatio = mtfRatio,
+            vetoReasonsFa = gateReasons.distinct(),
+            summaryFa = summaryFa,
+            marketRegimeFa = marketTrend?.regimeLabelFa.orEmpty(),
+            isProbabilityCalibrated = false,
+            calibrationStatusFa = "تخمین تحلیلی غیرکالیبره",
+            rejectionCodes = rejCodes.distinct(),
+            mtfAvailableCount = availMtf.size,
+            consensusStatus = consensusStatus,
+            technicalQualityScore = if (techActive) tech.score0To100 else Double.NaN,
+            genesisQualityScore = if (genActive) genesis.qualityGateScore0To10 * 10.0 else Double.NaN,
+            historicalQualityScore = if (histActive) historical.score0To10 * 10.0 else Double.NaN,
+            weightRationaleFa = "وزن مؤثر: Tech=${(wTech * 100).toInt()}% · Gen=${(wGen * 100).toInt()}% · Hist=${(wHist * 100).toInt()}% · Radar=${(radarWeightRaw * 100).toInt()}%",
+            participatingBrains = participatingBrains,
+            unavailableBrains = unavailableBrains,
+            brainDirections = buildMap {
+                if (techActive) put("TECHNICAL", tech.direction)
+                if (genActive) put("GENESIS", genesis.direction)
+                if (histActive) put("HISTORICAL", historical.direction)
+                if (radarCandidate != null) put("RADAR", radarCandidate.direction)
+            },
+            brainStatuses = mapOf(
+                "TECHNICAL" to if (techActive) "ACTIVE" else "UNAVAILABLE",
+                "GENESIS" to if (genActive) "ACTIVE" else "UNAVAILABLE",
+                "HISTORICAL" to if (histActive) "VALIDATED" else historical.validationStatus,
+                "RADAR" to when {
+                    radarCandidate == null -> "ABSENT"
+                    radarValidated -> "VALIDATED"
+                    else -> "UNVALIDATED_CAPPED_10PCT"
+                }
+            )
+        )
+
+        val plan = RiskPlanBuilder.build(
+            side = candidateDir,
+            tech = tech,
+            winProbEst = winProbEst,
+            interval = normTf,
+            exchange = exchange,
+            marketTier = marketTier
+        )
+
+        return consensus to plan
     }
 }

@@ -364,8 +364,8 @@ class Ultra50xIntelligenceTest {
     fun radarConsensusHistoricalIntegrityHardening_verified() {
         // 2.3 Registry weekly fetch limit >= 260 (never legacy 120)
         assertEquals(260, StormRegistries.specFor("1w").fetchLimit)
-        assertEquals(280, StormRegistries.specFor("4h").fetchLimit)
-        assertEquals(280, StormRegistries.specFor("1d").fetchLimit)
+        assertEquals(300, StormRegistries.specFor("4h").fetchLimit)
+        assertEquals(300, StormRegistries.specFor("1d").fetchLimit)
 
         val bars = makeTrendBars(120, stepPct = 0.004)
         val ticker = com.stormsignal.app.domain.model.MarketTicker(
@@ -511,7 +511,7 @@ class Ultra50xIntelligenceTest {
 
         // 4. Radar default baseline clears unverified 132-coin / 111,780-sample claims and PF < 1.50 status
         val radarBase = RadarLearningEngine.defaultModelState()
-        assertEquals("UNVALIDATED-PRIOR-4H-V7", radarBase.version)
+        assertEquals("UNVALIDATED-PRIOR-4H-V8", radarBase.version)
         assertEquals("UNVALIDATED_BASELINE", radarBase.metrics.validationStatus)
         assertEquals("UNVERIFIED_NONE", radarBase.metrics.datasetProvenance)
         assertEquals(0, radarBase.metrics.totalSamples)
@@ -623,7 +623,7 @@ class Ultra50xIntelligenceTest {
             maxRetriesPerSymbol = 2,
             onProgress = { progressEvents.add(it) },
             fetchTickers = { tickers },
-            fetchCandles = { sym, tf, _, _ ->
+            fetchCandles = { sym, tf, _, _, _ ->
                 if (tf == "4h") {
                     fetchAttempts.computeIfAbsent(sym) { java.util.concurrent.atomic.AtomicInteger(0) }.incrementAndGet()
                 }
@@ -671,7 +671,7 @@ class Ultra50xIntelligenceTest {
                     interBatchDelayMs = 200L,
                     scanAllEligible = true,
                     fetchTickers = { tickers },
-                    fetchCandles = { sym, tf, _, _ ->
+                    fetchCandles = { sym, tf, _, _, _ ->
                         cancelCounter.incrementAndGet()
                         kotlinx.coroutines.delay(150L)
                         makeBatch(sym, tf, fullBars)

@@ -271,7 +271,7 @@ class StormRobolectricSuiteTest {
         val radarSha = ModelJsonSerializer.sha256Hex(radarJson)
         val radarDecoded = ModelJsonSerializer.decodeRadarChecked(radarJson, radarSha)
         assertTrue(radarDecoded.isValid)
-        assertEquals("UNVALIDATED-PRIOR-4H-V7", radarDecoded.value.version)
+        assertEquals("UNVALIDATED-PRIOR-4H-V8", radarDecoded.value.version)
         assertEquals("UNVALIDATED_BASELINE", radarDecoded.value.metrics.validationStatus)
         assertFalse(radarDecoded.value.isChampion)
         assertFalse(radarDecoded.value.metrics.championPromoted)

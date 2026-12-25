@@ -9,18 +9,10 @@ import com.stormsignal.app.domain.model.StrictIchimokuSnapshot
 import com.stormsignal.app.domain.model.VolumeConfirmationStatus
 import kotlin.math.abs
 import kotlin.math.max
-import kotlin.math.min
 
 /**
- * Institutional Master Price Action & Full 8-Factor Goichi Hosoda Ichimoku Kinko Hyo Analyzer.
- *
- * Powers TechnicalBrainEngine's strictly 16 engines with trade-grade precision:
- * - Full Ichimoku Kinko Hyo: Tenkan(9), Kijun(26), Current Kumo (Span A/B), Future Kumo Twist (26 ahead),
- *   Chikou Span Open-Space validation (vs price & historical Kumo), Kumo thickness, Fresh Kumo Breakout,
- *   TK Cross quality (Strong/Medium/Weak), and Flat Kijun Equilibrium Rubber-Band guard.
- * - Full Pure Price Action: Fakey/Inside-Bar Traps, Volume Engulfing, Institutional Pin Bar at S/R/Kijun,
- *   Morning/Evening Star, Marubozu Impulse, Multi-Touch S/R Flip Zones, Body-Close BOS vs Wick Fakeout,
- *   EQH/EQL Liquidity Pools, plus Kaufman Efficiency Ratio (ER) & Choppiness Index (CHOP).
+ * Institutional Master Price Action & Full 8-Factor Goichi Hosoda Ichimoku Kinko Hyo Analyzer
+ * (Phase 2 — Strict Parity, Zero Legacy IndicatorMath in Core).
  */
 object PriceActionIchimokuAnalyzer {
 
@@ -97,7 +89,6 @@ object PriceActionIchimokuAnalyzer {
 
     /**
      * Computes strict Goichi Hosoda Ichimoku Kinko Hyo analysis (9/26/52, shift = 26) + overlay series.
-     * Delegates directly to [StrictPriceActionIchimoku.analyzeIchimokuStrict] with zero silent shortening.
      */
     fun analyzeIchimoku(bars: List<Candle>, atr14: Double): Pair<Double, IchimokuSnapshot> {
         val strict = StrictPriceActionIchimoku.analyzeIchimokuStrict(bars, atr14.takeIf { it.isFinite() && it > 0.0 })
@@ -105,11 +96,13 @@ object PriceActionIchimokuAnalyzer {
     }
 
     /**
-     * Institutional Pure Price Action Analyzer:
-     * Candlestick formations (Fakey, Engulfing, Pin Bar, Morning/Evening Star, Marubozu),
-     * Multi-Touch S/R Clustering & Role-Reversal Flip Zones, Body-Close BOS vs Wick Fakeouts,
-     * EQH/EQL Liquidity Pools, Kaufman Efficiency Ratio & Choppiness Index.
+     * Temporary compatibility bridge for callers not yet migrated to StrictIndicatorMath.StrictPivotPoint.
      */
+    @Deprecated(
+        message = "Use analyzePriceAction with StrictIndicatorMath.StrictPivotPoint.",
+        level = DeprecationLevel.WARNING
+    )
+    @JvmName("analyzePriceActionLegacyPivots")
     fun analyzePriceAction(
         bars: List<Candle>,
         pivots: List<IndicatorMath.PivotPoint>,
@@ -119,7 +112,35 @@ object PriceActionIchimokuAnalyzer {
         kijun: Double,
         atr14: Double,
         rvol: Double,
-        dowSigned: Double
+        dowSigned: Double,
+        sourceTimeframe: String = "4h"
+    ): PriceActionSnapshot = analyzePriceAction(
+        bars = bars,
+        pivots = pivots.map { StrictIndicatorMath.StrictPivotPoint(it.index, it.price, it.isHigh) },
+        support = support,
+        resistance = resistance,
+        ema20 = ema20,
+        kijun = kijun,
+        atr14 = atr14,
+        rvol = rvol,
+        dowSigned = dowSigned,
+        sourceTimeframe = sourceTimeframe
+    )
+
+    /**
+     * Institutional Pure Price Action Analyzer (Strict Pivot & Zero-Fabrication ATR/Volume Edition).
+     */
+    fun analyzePriceAction(
+        bars: List<Candle>,
+        pivots: List<StrictIndicatorMath.StrictPivotPoint>,
+        support: Double,
+        resistance: Double,
+        ema20: Double,
+        kijun: Double,
+        atr14: Double,
+        rvol: Double,
+        dowSigned: Double,
+        sourceTimeframe: String = "4h"
     ): PriceActionSnapshot {
         val n = bars.size
         if (n < 10) return PriceActionSnapshot()
@@ -129,7 +150,10 @@ object PriceActionIchimokuAnalyzer {
         val prev2 = bars[n - 3]
         val price = last.close
         val atrValid = atr14.isFinite() && atr14 > 0.0
-        val volStatus = PriceActionEventDetector.resolveVolumeStatus(rvol.takeIf { it.isFinite() }, PriceActionEventDetector.RVOL_CONFIRM_THRESHOLD)
+        val volStatus = PriceActionEventDetector.resolveVolumeStatus(
+            rvol.takeIf { it.isFinite() },
+            PriceActionEventDetector.RVOL_CONFIRM_THRESHOLD
+        )
         val closes = bars.map { it.close }
 
         val erReading = StrictIndicatorMath.efficiencyRatio(closes, 14)
@@ -140,6 +164,7 @@ object PriceActionIchimokuAnalyzer {
         if (!atrValid) {
             val safeEvents = PriceActionEventDetector.detectEvents(
                 closedBars = bars,
+                sourceTimeframe = sourceTimeframe,
                 ema20Series = if (ema20.isFinite()) List(n) { if (it == n - 1) ema20 else Double.NaN } else emptyList(),
                 atr14Series = emptyList()
             )
@@ -171,7 +196,6 @@ object PriceActionIchimokuAnalyzer {
         val supTouches = pivotLows.count { abs(it.price - support) <= atr * 0.65 }.coerceAtLeast(1)
         val resTouches = pivotHighs.count { abs(it.price - resistance) <= atr * 0.65 }.coerceAtLeast(1)
 
-        // S/R Flip Zone: Prior pivot resistance now below price & being retested as support (or vice versa)
         val flippedBullLevel = pivotHighs
             .filter { it.index < n - 4 && price >= it.price - atr * 0.25 && abs(last.low - it.price) <= atr * 0.80 }
             .maxByOrNull { it.price }
@@ -216,7 +240,7 @@ object PriceActionIchimokuAnalyzer {
             eqlLevel?.let { add("استخر نقدینگی کف‌های برابر EQL در ${TechnicalBrainEngine.formatSmartPrice(it)}") }
         }.joinToString(" | ")
 
-        // 3. Body-Close BOS Confirmation vs Wick-Only Fakeout Warning (volume tracked separately!)
+        // 3. Body-Close BOS Confirmation vs Wick-Only Fakeout Warning
         val lastPivotHigh = pivotHighs.lastOrNull()?.price
         val lastPivotLow = pivotLows.lastOrNull()?.price
         val rvolOk = volStatus == VolumeConfirmationStatus.VOLUME_CONFIRMED
@@ -239,9 +263,13 @@ object PriceActionIchimokuAnalyzer {
             else -> ""
         }
 
-        // 4. Institutional Multi-Candle Price Action Pattern Detection (Priority Order)
-        val nearDemand = abs(last.low - support) <= atr * 0.9 || abs(last.low - ema20) <= atr * 0.7 || (kijun > 0.0 && abs(last.low - kijun) <= atr * 0.7)
-        val nearSupply = abs(last.high - resistance) <= atr * 0.9 || abs(last.high - ema20) <= atr * 0.7 || (kijun > 0.0 && abs(last.high - kijun) <= atr * 0.7)
+        // 4. Institutional Multi-Candle Price Action Pattern Detection
+        val nearDemand = abs(last.low - support) <= atr * 0.9 ||
+            (ema20.isFinite() && abs(last.low - ema20) <= atr * 0.7) ||
+            (kijun > 0.0 && abs(last.low - kijun) <= atr * 0.7)
+        val nearSupply = abs(last.high - resistance) <= atr * 0.9 ||
+            (ema20.isFinite() && abs(last.high - ema20) <= atr * 0.7) ||
+            (kijun > 0.0 && abs(last.high - kijun) <= atr * 0.7)
 
         val wasInsideBar = prev.high <= prev2.high && prev.low >= prev2.low
         val bullFakey = wasInsideBar && last.low < prev.low && last.close > prev.high
@@ -297,7 +325,6 @@ object PriceActionIchimokuAnalyzer {
             -0.96,
             0.96
         ) ?: 0.0
-        // Dampen extreme Price Action score ONLY when valid Choppiness is high (>61.8) & ER is low (<0.26)
         val chopFactor = if (chop.isFinite() && er.isFinite() && chop > 61.8 && er < 0.26 && abs(patternStrength) < 0.7) 0.68 else 1.0
         val finalPaSigned = StrictIndicatorMath.clampOrNull(rawPaSigned * chopFactor, -0.96, 0.96) ?: 0.0
         val paScore10 = StrictIndicatorMath.clampOrNull(5.0 + finalPaSigned * 4.8, 0.2, 9.8) ?: 5.0
@@ -312,6 +339,7 @@ object PriceActionIchimokuAnalyzer {
 
         val typedEvents = PriceActionEventDetector.detectEvents(
             closedBars = bars,
+            sourceTimeframe = sourceTimeframe,
             ema20Series = if (ema20.isFinite()) List(n) { if (it == n - 1) ema20 else Double.NaN } else emptyList(),
             atr14Series = List(n) { atr }
         )
@@ -332,7 +360,11 @@ object PriceActionIchimokuAnalyzer {
             summaryFa = summaryFa,
             atrValid = true,
             volumeConfirmationStatus = volStatus,
-            confirmationStatus = if (bosBodyConfirmed || patternDir != SignalDirection.NEUTRAL) EventConfirmationStatus.CONFIRMED else EventConfirmationStatus.DETECTED,
+            confirmationStatus = if (bosBodyConfirmed || patternDir != SignalDirection.NEUTRAL) {
+                EventConfirmationStatus.CONFIRMED
+            } else {
+                EventConfirmationStatus.DETECTED
+            },
             events = typedEvents
         )
     }

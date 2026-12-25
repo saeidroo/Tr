@@ -5,6 +5,7 @@ import com.stormsignal.app.domain.model.IndicatorValidityStatus
 import com.stormsignal.app.domain.model.StrictIchimokuSnapshot
 import com.stormsignal.app.domain.model.StrictPriceActionSnapshot
 import com.stormsignal.app.domain.model.TechnicalDirection
+import com.stormsignal.app.domain.model.VolumeConfirmationStatus
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -220,7 +221,6 @@ object StrictPriceActionIchimoku {
             else -> 0.0
         }
         // Keep current decision strictly based on CURRENT shifted Kumo (bar - 26), TK, Chikou, and Kijun slope.
-        // Future Kumo (projected 26 ahead) is exposed purely as forward context metadata — never leaks into current signal.
         var raw = cloudSigned + tkSigned + chikouSigned + kijunSlope + breakoutBonus
         if (priceVsCloud == "INSIDE") raw *= 0.45
         if (flatKijun && kijunDistAtr != null && abs(kijunDistAtr) > 2.7 && kijunDistAtr * raw > 0.0) {
@@ -280,6 +280,14 @@ object StrictPriceActionIchimoku {
         )
     }
 
+    /**
+     * Compatibility bridge for callers not yet migrated to StrictIndicatorMath.StrictPivotPoint.
+     */
+    @Deprecated(
+        message = "Use analyzePriceActionStrict with StrictIndicatorMath.StrictPivotPoint.",
+        level = DeprecationLevel.WARNING
+    )
+    @JvmName("analyzePriceActionStrictLegacyPivots")
     fun analyzePriceActionStrict(
         bars: List<Candle>,
         pivots: List<IndicatorMath.PivotPoint>,
@@ -287,7 +295,28 @@ object StrictPriceActionIchimoku {
         resistance: Double,
         ema20: Double?,
         atr14: Double?,
-        rvol: Double?
+        rvol: Double?,
+        sourceTimeframe: String = "4h"
+    ): StrictPriceActionSnapshot = analyzePriceActionStrict(
+        bars = bars,
+        pivots = pivots.map { StrictIndicatorMath.StrictPivotPoint(it.index, it.price, it.isHigh) },
+        support = support,
+        resistance = resistance,
+        ema20 = ema20,
+        atr14 = atr14,
+        rvol = rvol,
+        sourceTimeframe = sourceTimeframe
+    )
+
+    fun analyzePriceActionStrict(
+        bars: List<Candle>,
+        pivots: List<StrictIndicatorMath.StrictPivotPoint>,
+        support: Double,
+        resistance: Double,
+        ema20: Double?,
+        atr14: Double?,
+        rvol: Double?,
+        sourceTimeframe: String = "4h"
     ): StrictPriceActionSnapshot {
         val n = bars.size
         if (n < 20) {
@@ -330,9 +359,9 @@ object StrictPriceActionIchimoku {
         val lastSwingLow = pivotLows.lastOrNull()?.price
         val volStatus = PriceActionEventDetector.resolveVolumeStatus(rvol, PriceActionEventDetector.RVOL_CONFIRM_THRESHOLD)
         val strongVolStatus = PriceActionEventDetector.resolveVolumeStatus(rvol, PriceActionEventDetector.RVOL_STRONG_THRESHOLD)
-        val volConfirmed = volStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_CONFIRMED
-        val strongVolConfirmed = strongVolStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_CONFIRMED
-        // Structure confirmation stays independent of missing volume; volume status is reported separately.
+        val volConfirmed = volStatus == VolumeConfirmationStatus.VOLUME_CONFIRMED
+        val strongVolConfirmed = strongVolStatus == VolumeConfirmationStatus.VOLUME_CONFIRMED
+
         val bosState = when {
             lastSwingHigh != null && price > lastSwingHigh && last.isBull && hhHlState != "LH_LL" -> "BULLISH_BOS"
             lastSwingLow != null && price < lastSwingLow && !last.isBull && hhHlState != "HH_HL" -> "BEARISH_BOS"
@@ -343,12 +372,13 @@ object StrictPriceActionIchimoku {
             lastSwingLow != null && price < lastSwingLow && hhHlState == "HH_HL" -> "BEARISH_CHOCH"
             else -> "NONE"
         }
-        // Market Structure Shift (MSS): aggressive displacement CHoCH with strong body (and explicit volume when available)
         val rawRange = last.high - last.low
         val bodyRatio = if (rawRange > 1e-12) last.body / rawRange else 0.0
         val mssState = when {
-            chochState == "BULLISH_CHOCH" && bodyRatio >= 0.58 && (strongVolConfirmed || (last.body >= safeAtr * 0.9 && !volConfirmed && strongVolStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_UNAVAILABLE)) -> "BULLISH_MSS"
-            chochState == "BEARISH_CHOCH" && bodyRatio >= 0.58 && (strongVolConfirmed || (last.body >= safeAtr * 0.9 && !volConfirmed && strongVolStatus == com.stormsignal.app.domain.model.VolumeConfirmationStatus.VOLUME_UNAVAILABLE)) -> "BEARISH_MSS"
+            chochState == "BULLISH_CHOCH" && bodyRatio >= 0.58 &&
+                (strongVolConfirmed || (last.body >= safeAtr * 0.9 && !volConfirmed && strongVolStatus == VolumeConfirmationStatus.VOLUME_UNAVAILABLE)) -> "BULLISH_MSS"
+            chochState == "BEARISH_CHOCH" && bodyRatio >= 0.58 &&
+                (strongVolConfirmed || (last.body >= safeAtr * 0.9 && !volConfirmed && strongVolStatus == VolumeConfirmationStatus.VOLUME_UNAVAILABLE)) -> "BEARISH_MSS"
             else -> "NONE"
         }
 
@@ -366,7 +396,7 @@ object StrictPriceActionIchimoku {
             else -> "NONE"
         }
 
-        // EQH / EQL Liquidity pools (explicit numeric levels)
+        // EQH / EQL Liquidity pools
         val recentHighs = pivotHighs.takeLast(5)
         val recentLows = pivotLows.takeLast(5)
         var eqhLevel: Double? = null
@@ -386,12 +416,10 @@ object StrictPriceActionIchimoku {
             }
         }
 
-        // Liquidity Sweep (2-bar closed lookback)
-        val prior20High = bars.subList(max(0, n - 21), n - 1).maxOf { it.high }
-        val prior20Low = bars.subList(max(0, n - 21), n - 1).minOf { it.low }
+        // Liquidity Sweep
         val liquiditySweep = when {
-            last.low < prior20Low && last.close > prior20Low && last.lowerWick > last.body * 0.55 -> "BULLISH_SWEEP"
-            last.high > prior20High && last.close < prior20High && last.upperWick > last.body * 0.55 -> "BEARISH_SWEEP"
+            last.low < prevRangeLow && last.close > prevRangeLow && last.lowerWick > last.body * 0.55 -> "BULLISH_SWEEP"
+            last.high > prevRangeHigh && last.close < prevRangeHigh && last.upperWick > last.body * 0.55 -> "BEARISH_SWEEP"
             else -> "NONE"
         }
 
@@ -416,7 +444,7 @@ object StrictPriceActionIchimoku {
             else -> "NONE"
         }
 
-        // Multi-bar context-validated candlestick patterns (never score single candles in isolation)
+        // Multi-bar context-validated candlestick patterns
         val nearDemand = abs(last.low - support) <= safeAtr * 0.9 || (ema20 != null && abs(last.low - ema20) <= safeAtr * 0.7)
         val nearSupply = abs(last.high - resistance) <= safeAtr * 0.9 || (ema20 != null && abs(last.high - ema20) <= safeAtr * 0.7)
         val patterns = mutableListOf<String>()
@@ -492,6 +520,7 @@ object StrictPriceActionIchimoku {
             volumeConfirmationStatus = volStatus,
             events = PriceActionEventDetector.detectEvents(
                 closedBars = bars,
+                sourceTimeframe = sourceTimeframe,
                 ema20Series = ema20?.let { List(n) { idx -> if (idx == n - 1) it else Double.NaN } } ?: emptyList(),
                 atr14Series = List(n) { safeAtr }
             )

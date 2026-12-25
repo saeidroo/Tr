@@ -1,10 +1,12 @@
 package com.stormsignal.app.domain.engine
 
+import java.util.Locale
+
 /**
  * Centralized round-trip execution cost policy (spot/perp fee + slippage).
  *
- * Defaults to a conservative 0.25% round-trip cost for every exchange (replacing
- * legacy scattered 0.16% constants), while allowing explicit per-exchange overrides.
+ * Defaults to a conservative 0.25% round-trip cost for every exchange, while allowing
+ * explicit per-exchange overrides and liquidity-tier slippage adjustments for risk plans.
  */
 class ExecutionCostPolicy(
     private val defaultCostPct: Double = DEFAULT_ROUND_TRIP_COST_PCT,
@@ -34,7 +36,26 @@ class ExecutionCostPolicy(
         fun roundTripCostPctFor(exchange: String? = null): Double =
             globalPolicy.costFor(exchange)
 
+        fun tierSlippageAddonPct(marketTier: String?): Double = when (marketTier?.trim()?.uppercase(Locale.US)) {
+            "MAJOR" -> 0.00
+            "MID" -> 0.05
+            "SMALL" -> 0.14
+            "MICRO" -> 0.28
+            else -> 0.05
+        }
+
+        fun effectiveRoundTripCostPct(
+            exchange: String? = null,
+            marketTier: String? = null,
+            isMaker: Boolean = false
+        ): Double {
+            val base = roundTripCostPctFor(exchange)
+            val makerDiscount = if (isMaker) 0.04 else 0.0
+            val addon = tierSlippageAddonPct(marketTier)
+            return (base - makerDiscount + addon).coerceIn(0.08, 1.50)
+        }
+
         private fun normalizeExchangeKey(raw: String): String =
-            raw.trim().uppercase().substringBefore("(").substringBefore("_").substringBefore("-")
+            raw.trim().uppercase(Locale.US).substringBefore("(").substringBefore("_").substringBefore("-")
     }
 }

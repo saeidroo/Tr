@@ -145,7 +145,7 @@ class LeveragedTokenExclusionTest {
             mtfTimeframes = listOf("4h"),
             interBatchDelayMs = 0L,
             fetchTickers = { mixed },
-            fetchCandles = { sym, _, _, _ ->
+            fetchCandles = { sym, _, _, _, _ ->
                 fetchedSymbols.add(sym)
                 dummyBatch(sym)
             }

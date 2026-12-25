@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
- * Carbon-Grade Master Market Forecasting Engine.
+ * Carbon-Grade Master Market Forecasting Engine (Stage-Aligned Strict Edition).
  *
  * Synthesizes 8 independent market lenses into a calibrated probability distribution,
  * empirical k-NN historical candle-pattern analogs, upper/lower liquidity magnets,
@@ -34,6 +34,9 @@ object MasterMarketForecastEngine {
         val fwd12Pct: Double
     )
 
+    private fun clamp(v: Double, lo: Double, hi: Double): Double =
+        StrictIndicatorMath.clampOrNull(v, lo, hi) ?: ((lo + hi) * 0.5)
+
     fun forecast(
         closedBars: List<Candle>,
         tech: TechnicalBrainResult,
@@ -45,10 +48,14 @@ object MasterMarketForecastEngine {
         marketTrend: MarketTrendPulse? = null
     ): MasterMarketForecast {
         val price = tech.lastClose.coerceAtLeast(1e-9)
-        val atr = tech.atr14.coerceAtLeast(price * 0.002)
+        val atr = if (tech.atrValid && tech.atr14.isFinite() && tech.atr14 > 0.0) {
+            tech.atr14
+        } else {
+            price * 0.015
+        }
         val atrPct = ((atr / price) * 100.0).coerceIn(0.15, 18.0)
 
-        // 1. Empirical k-NN Historical Pattern Analog Matcher (reuse TechnicalBrainResult's zero-lookahead match when present)
+        // 1. Empirical k-NN Historical Pattern Analog Matcher
         val analog = if (tech.analog.matchedCount > 0 || tech.analog.summaryFa.isNotBlank()) {
             tech.analog
         } else {
@@ -56,14 +63,26 @@ object MasterMarketForecastEngine {
         }
 
         // 2. Gather 8 normalized directional edges (-1..+1)
-        val techEdge = IndicatorMath.clamp((tech.score0To100 - 50.0) / 42.0, -1.0, 1.0)
-        val genesisEdge = IndicatorMath.clamp((genesis.directionalScore0To100 - 50.0) / 42.0, -1.0, 1.0)
-        val histEdge = IndicatorMath.clamp((historical.score0To100 - 50.0) / 42.0, -1.0, 1.0)
-        val ichiValid = tech.ichimoku.valid && tech.ichimoku.score0To10.isFinite()
+        val techEdge = if (tech.score0To100.isFinite()) clamp((tech.score0To100 - 50.0) / 42.0, -1.0, 1.0) else 0.0
+        val genesisEdge = if (genesis.directionalScore0To100.isFinite()) clamp((genesis.directionalScore0To100 - 50.0) / 42.0, -1.0, 1.0) else 0.0
+        val histEdge = if (historical.isParticipatingInConsensus && historical.score0To100.isFinite()) {
+            clamp((historical.score0To100 - 50.0) / 42.0, -1.0, 1.0)
+        } else 0.0
+
+        val strictIchi = tech.strictIchimoku
+        val ichiValid = if (strictIchi != null) {
+            strictIchi.valid && strictIchi.signedSignal?.isFinite() == true
+        } else {
+            tech.ichimoku.valid && tech.ichimoku.score0To10.isFinite()
+        }
         val ichiEdge = if (ichiValid) {
-            StrictIndicatorMath.clampOrNull((tech.ichimoku.score0To10 - 5.0) / 4.5, -1.0, 1.0)
+            val rawIchi = strictIchi?.signedSignal ?: ((tech.ichimoku.score0To10 - 5.0) / 4.5)
+            StrictIndicatorMath.clampOrNull(rawIchi, -1.0, 1.0)
         } else null
-        val paEdge = IndicatorMath.clamp((tech.priceAction.score0To10 - 5.0) / 4.5, -1.0, 1.0)
+
+        val strictPa = tech.strictPriceAction
+        val paStrength = strictPa?.patternStrength ?: tech.priceAction.patternStrength
+        val paEdge = clamp((tech.priceAction.score0To10 - 5.0) / 4.5, -1.0, 1.0)
 
         val availMtf = mtfAlignments.filter { it.available }
         val mtfEdge = if (availMtf.isNotEmpty()) {
@@ -77,13 +96,13 @@ object MasterMarketForecastEngine {
         } else 0.0
 
         val macroEdge = if (marketTrend != null) {
-            IndicatorMath.clamp((marketTrend.score0To100 - 50.0) / 38.0, -1.0, 1.0)
+            clamp((marketTrend.score0To100 - 50.0) / 38.0, -1.0, 1.0)
         } else 0.0
 
         val analogEdge = if (analog.matchedCount >= 3) {
             val winSkew = (analog.bullishWinRatePct - 50.0) / 50.0
-            val retSkew = IndicatorMath.clamp(analog.medianFwd12Pct / (atrPct * 3.0).coerceAtLeast(1.0), -1.0, 1.0)
-            IndicatorMath.clamp(winSkew * 0.60 + retSkew * 0.40, -1.0, 1.0)
+            val retSkew = clamp(analog.medianFwd12Pct / (atrPct * 3.0).coerceAtLeast(1.0), -1.0, 1.0)
+            clamp(winSkew * 0.60 + retSkew * 0.40, -1.0, 1.0)
         } else 0.0
 
         val edgeTerms = listOf(
@@ -106,29 +125,27 @@ object MasterMarketForecastEngine {
         }
         val rawEdge = if (edgeTotalWeight > 0.0) (edgeWeightedSum / edgeTotalWeight).coerceIn(-1.0, 1.0) else 0.0
 
-        // 3. Honest Sideways / Range Probability Mass (driven by Chop, ER, ADX, Inside Kumo, Conflict)
-        val chop = tech.priceAction.choppinessIndex
-        val er = tech.priceAction.efficiencyRatio
-        val chopStress = IndicatorMath.clamp((chop - 46.0) / 28.0, 0.0, 1.0)
-        val lowErStress = IndicatorMath.clamp((0.38 - er) / 0.30, 0.0, 1.0)
-        val lowAdxStress = IndicatorMath.clamp((22.0 - tech.adx14) / 14.0, 0.0, 1.0)
+        // 3. Honest Sideways / Range Probability Mass
+        val chop = if (tech.priceAction.choppinessIndex.isFinite()) tech.priceAction.choppinessIndex else 50.0
+        val er = if (tech.priceAction.efficiencyRatio.isFinite()) tech.priceAction.efficiencyRatio else 0.5
+        val chopStress = clamp((chop - 46.0) / 28.0, 0.0, 1.0)
+        val lowErStress = clamp((0.38 - er) / 0.30, 0.0, 1.0)
+        val lowAdxStress = if (tech.adx14.isFinite()) clamp((22.0 - tech.adx14) / 14.0, 0.0, 1.0) else 0.4
         val insideKumoBoost = if (ichiValid && tech.ichimoku.priceVsCloud == "INSIDE") 0.13 else 0.0
         val edgeDamp = (1.0 - abs(rawEdge) * 0.68).coerceIn(0.22, 1.0)
 
-        val sidewaysFrac = IndicatorMath.clamp(
+        val sidewaysFrac = clamp(
             (0.11 + chopStress * 0.16 + lowErStress * 0.10 + lowAdxStress * 0.10 + insideKumoBoost + tech.contradictionPenalty * 0.22) * edgeDamp,
             0.08,
             0.56
         )
 
-        // Allocate remaining directional probability via calibrated sigmoid
         val directionalMass = 1.0 - sidewaysFrac
         val bullShare = 1.0 / (1.0 + exp(-rawEdge * 3.1))
         var bullPct = (directionalMass * bullShare * 100.0).roundToInt().coerceIn(5, 86)
         var bearPct = (directionalMass * (1.0 - bullShare) * 100.0).roundToInt().coerceIn(5, 86)
         var sidewaysPct = (100 - bullPct - bearPct).coerceIn(6, 60)
 
-        // Guarantee exact integer sum == 100
         val sum = bullPct + sidewaysPct + bearPct
         if (sum != 100) {
             val diff = 100 - sum
@@ -149,35 +166,36 @@ object MasterMarketForecastEngine {
         val (upperMagnetPrice, upperMagnetLabelFa) = selectUpperMagnet(price, atr, tech)
         val (lowerMagnetPrice, lowerMagnetLabelFa) = selectLowerMagnet(price, atr, tech)
 
-        // 5. Expected 6-Bar and 12-Bar Move % (blending probabilistic edge, ATR volatility, magnets & k-NN analogs)
-        val netProbSkew = (bullPct - bearPct) / 100.0 // -0.8..+0.8
+        // 5. Expected 6-Bar and 12-Bar Move %
+        val netProbSkew = (bullPct - bearPct) / 100.0
         val modelMove12Pct = netProbSkew * atrPct * (2.6 + (1.0 - sidewaysFrac) * 1.4)
         val blendedMove12Pct = if (analog.matchedCount >= 3) {
-            IndicatorMath.clamp(modelMove12Pct * 0.72 + analog.medianFwd12Pct * 0.28, -atrPct * 6.5, atrPct * 6.5)
+            clamp(modelMove12Pct * 0.72 + analog.medianFwd12Pct * 0.28, -atrPct * 6.5, atrPct * 6.5)
         } else {
-            IndicatorMath.clamp(modelMove12Pct, -atrPct * 6.5, atrPct * 6.5)
+            clamp(modelMove12Pct, -atrPct * 6.5, atrPct * 6.5)
         }
         val blendedMove6Pct = if (analog.matchedCount >= 3) {
-            IndicatorMath.clamp(blendedMove12Pct * 0.56 * 0.75 + analog.medianFwd6Pct * 0.25, -atrPct * 4.2, atrPct * 4.2)
+            clamp(blendedMove12Pct * 0.56 * 0.75 + analog.medianFwd6Pct * 0.25, -atrPct * 4.2, atrPct * 4.2)
         } else {
             blendedMove12Pct * 0.56
         }
         val expectedPrice12 = (price * (1.0 + blendedMove12Pct / 100.0)).coerceAtLeast(price * 0.25)
 
-        // 6. Breakout Energy % (0..100) & Reversal / Fakeout Risk % (0..100)
+        // 6. Breakout Energy % & Reversal / Fakeout Risk %
         var energy = 34.0
         if (tech.squeezeRelease) energy += 28.0 else if (tech.squeezeOn) energy += 18.0
-        if (tech.rvol >= 1.35) energy += 15.0 else if (tech.rvol >= 1.10) energy += 8.0
+        if (tech.rvol.isFinite() && tech.rvol >= 1.35) energy += 15.0 else if (tech.rvol.isFinite() && tech.rvol >= 1.10) energy += 8.0
         if (ichiValid && tech.ichimoku.kumoBreakoutFa.isNotBlank()) energy += 14.0
         if (tech.priceAction.bosBodyConfirmed) energy += 12.0
         if (er >= 0.42) energy += 10.0
         if (chop > 61.8 && !tech.squeezeOn) energy -= 14.0
         val breakoutEnergyPct = energy.roundToInt().coerceIn(8, 98)
 
+        val kijunDist = strictIchi?.kijunDistAtr ?: tech.ichimoku.kijunDistAtr
         var revRisk = 22.0
         if (tech.priceAction.fakeoutWarningFa.isNotBlank()) revRisk += 26.0
-        if (ichiValid && tech.ichimoku.flatKijunMagnet && tech.ichimoku.kijunDistAtr.isFinite() && abs(tech.ichimoku.kijunDistAtr) > 2.4) revRisk += 20.0
-        if (tech.rsi14 > 76.0 || tech.rsi14 < 24.0) revRisk += 16.0
+        if (ichiValid && tech.ichimoku.flatKijunMagnet && kijunDist.isFinite() && abs(kijunDist) > 2.4) revRisk += 20.0
+        if (tech.rsi14.isFinite() && (tech.rsi14 > 76.0 || tech.rsi14 < 24.0)) revRisk += 16.0
         if (tech.contradictionPenalty > 0.16) revRisk += 14.0
         if (ichiValid && tech.ichimoku.priceVsCloud == "INSIDE") revRisk += 10.0
         if (tech.priceAction.bosBodyConfirmed && ichiValid && tech.ichimoku.chikouOpenSpace) revRisk -= 12.0
@@ -195,7 +213,10 @@ object MasterMarketForecastEngine {
         val bullMovePct = ((bullTarget - price) / price) * 100.0
 
         val kijunEquil = if (ichiValid) tech.ichimoku.kijun.takeIf { it > 0.0 } ?: tech.ema20 else tech.ema20
-        val baseTarget = ((tech.poc + tech.ema20 + kijunEquil) / 3.0).coerceIn(price * 0.85, price * 1.15)
+        val pocRef = if (tech.poc.isFinite() && tech.poc > 0.0) tech.poc else price
+        val emaRef = if (tech.ema20.isFinite() && tech.ema20 > 0.0) tech.ema20 else price
+        val kijunRef = if (kijunEquil.isFinite() && kijunEquil > 0.0) kijunEquil else price
+        val baseTarget = ((pocRef + emaRef + kijunRef) / 3.0).coerceIn(price * 0.85, price * 1.15)
         val baseMovePct = ((baseTarget - price) / price) * 100.0
 
         val cloudBotRef = if (ichiValid && tech.ichimoku.cloudBot > 0.0) min(tech.support, tech.ichimoku.cloudBot) else tech.support
@@ -224,8 +245,8 @@ object MasterMarketForecastEngine {
                 probabilityPct = sidewaysPct,
                 targetPrice = baseTarget,
                 movePct = baseMovePct,
-                triggerPrice = kijunEquil,
-                triggerLabelFa = "نوسان حول محور تعادل ${TechnicalBrainEngine.formatSmartPrice(kijunEquil)}"
+                triggerPrice = kijunRef,
+                triggerLabelFa = "نوسان حول محور تعادل ${TechnicalBrainEngine.formatSmartPrice(kijunRef)}"
             ),
             ForecastScenario(
                 id = "BEAR",
@@ -238,34 +259,28 @@ object MasterMarketForecastEngine {
             )
         )
 
-        // 8. Carbon Forecast Quality Grade (S / A / B / C) — Elite Multi-Cycle Institutional Precision (Zero BOS Bypass)
+        // 8. Forecast Quality Grade (S / A / B / C)
         val domProb = max(bullPct, max(bearPct, sidewaysPct))
         val consensusAligned = dominantDirection != SignalDirection.NEUTRAL && consensus.direction == dominantDirection
         val tkAligned = ichiValid && (
             (dominantDirection == SignalDirection.LONG && tech.ichimoku.tenkan > tech.ichimoku.kijun) ||
                 (dominantDirection == SignalDirection.SHORT && tech.ichimoku.tenkan < tech.ichimoku.kijun)
             )
-        val futureKumoAligned = ichiValid && (
-            (dominantDirection == SignalDirection.LONG && tech.ichimoku.futureCloudBullish) ||
-                (dominantDirection == SignalDirection.SHORT && !tech.ichimoku.futureCloudBullish)
+        val cmfAligned = !tech.cmf20.isFinite() || (
+            (dominantDirection == SignalDirection.LONG && tech.cmf20 >= -0.05) ||
+                (dominantDirection == SignalDirection.SHORT && tech.cmf20 <= 0.05)
             )
-        val cmfAligned = (dominantDirection == SignalDirection.LONG && tech.cmf20 >= -0.05) ||
-            (dominantDirection == SignalDirection.SHORT && tech.cmf20 <= 0.05)
         val clearStructure = ichiValid && tech.ichimoku.priceVsCloud != "INSIDE" &&
             tech.ichimoku.priceVsCloud != "UNKNOWN" && tech.ichimoku.chikouOpenSpace &&
             tkAligned && cmfAligned
         val superTrendAligned = (dominantDirection == SignalDirection.LONG && tech.supertrendDir > 0) ||
             (dominantDirection == SignalDirection.SHORT && tech.supertrendDir < 0)
-        val signedKijunDist = if (!ichiValid || !tech.ichimoku.kijunDistAtr.isFinite()) {
-            0.0
-        } else {
-            when (dominantDirection) {
-                SignalDirection.LONG -> tech.ichimoku.kijunDistAtr
-                SignalDirection.SHORT -> -tech.ichimoku.kijunDistAtr
-                SignalDirection.NEUTRAL -> 0.0
-            }
+        val signedKijunDist = if (!ichiValid || !kijunDist.isFinite()) 0.0 else when (dominantDirection) {
+            SignalDirection.LONG -> kijunDist
+            SignalDirection.SHORT -> -kijunDist
+            SignalDirection.NEUTRAL -> 0.0
         }
-        val signedEma20Dist = when (dominantDirection) {
+        val signedEma20Dist = if (!tech.ema20.isFinite()) 0.0 else when (dominantDirection) {
             SignalDirection.LONG -> (price - tech.ema20) / atr
             SignalDirection.SHORT -> (tech.ema20 - price) / atr
             SignalDirection.NEUTRAL -> 0.0
@@ -280,41 +295,40 @@ object MasterMarketForecastEngine {
             SignalDirection.SHORT -> (price - tech.support) / atr
             SignalDirection.NEUTRAL -> 9.0
         }
-        val signedRet3Atr = when (dominantDirection) {
+        val signedRet3Atr = if (!tech.ret3Atr.isFinite()) 0.0 else when (dominantDirection) {
             SignalDirection.LONG -> tech.ret3Atr
             SignalDirection.SHORT -> -tech.ret3Atr
             SignalDirection.NEUTRAL -> 0.0
         }
-        val dirRsi = when (dominantDirection) {
+        val dirRsi = if (!tech.rsi14.isFinite()) 50.0 else when (dominantDirection) {
             SignalDirection.LONG -> tech.rsi14
             SignalDirection.SHORT -> 100.0 - tech.rsi14
             SignalDirection.NEUTRAL -> 50.0
         }
-        val ppoAligned = (dominantDirection == SignalDirection.LONG && tech.ppoLine > 0.0 && tech.ppoHist >= -0.18) ||
-            (dominantDirection == SignalDirection.SHORT && tech.ppoLine < 0.0 && tech.ppoHist <= 0.18)
+        val ppoAligned = !tech.ppoLine.isFinite() || (
+            (dominantDirection == SignalDirection.LONG && tech.ppoLine > 0.0 && tech.ppoHist >= -0.18) ||
+                (dominantDirection == SignalDirection.SHORT && tech.ppoLine < 0.0 && tech.ppoHist <= 0.18)
+            )
         val activeImpulseOk = signedRet3Atr >= 0.32 && signedEma20Dist >= 0.55 && dirRsi >= 54.0
-        val adxTrendOk = tech.adx14 >= 20.0 && (tech.adx14 <= 36.0 || tech.priceAction.efficiencyRatio >= 0.62)
+        val adxTrendOk = tech.adx14.isFinite() && tech.adx14 >= 20.0 && (tech.adx14 <= 36.0 || er >= 0.62)
         val triggerCandleOk = dirClosePos >= 0.45
         val channelEdgeOk = distToBoundary <= 0.70
         val kijunEscape = signedKijunDist >= 0.40
-        val notClimaxExhausted = signedEma20Dist <= 2.45 || tech.priceAction.efficiencyRatio >= 0.60
-        val cleanEfficiencyS = tech.priceAction.efficiencyRatio >= 0.35
-        val cleanEfficiencyA = tech.priceAction.efficiencyRatio >= 0.32
-        val lowChopS = tech.priceAction.choppinessIndex <= 47.0
-        val lowChopA = tech.priceAction.choppinessIndex <= 48.0
+        val notClimaxExhausted = signedEma20Dist <= 2.45 || er >= 0.60
         val analogConfirmsS = analog.matchedCount < 5 ||
             (dominantDirection == SignalDirection.LONG && analog.bullishWinRatePct >= 42) ||
             (dominantDirection == SignalDirection.SHORT && analog.bullishWinRatePct <= 58)
         val analogNonConflict = analog.matchedCount < 5 ||
             (dominantDirection == SignalDirection.LONG && analog.bullishWinRatePct >= 35) ||
             (dominantDirection == SignalDirection.SHORT && analog.bullishWinRatePct <= 65)
+
         val forecastGrade = when {
             consensusAligned && clearStructure && superTrendAligned && ppoAligned && activeImpulseOk &&
                 adxTrendOk && kijunEscape && triggerCandleOk && channelEdgeOk && notClimaxExhausted &&
-                cleanEfficiencyS && lowChopS && analogConfirmsS &&
+                er >= 0.35 && chop <= 47.0 && analogConfirmsS &&
                 domProb >= 56 && reversalRiskPct <= 46 && consensus.confidence0To100 >= 62.0 -> "S"
             consensusAligned && clearStructure && superTrendAligned && ppoAligned && activeImpulseOk &&
-                adxTrendOk && triggerCandleOk && channelEdgeOk && cleanEfficiencyA && lowChopA &&
+                adxTrendOk && triggerCandleOk && channelEdgeOk && er >= 0.32 && chop <= 48.0 &&
                 analogNonConflict && notClimaxExhausted &&
                 domProb >= 50 && reversalRiskPct <= 55 && consensus.confidence0To100 >= 54.0 -> "A"
             domProb >= 45 -> "B"
@@ -353,10 +367,6 @@ object MasterMarketForecastEngine {
         )
     }
 
-    /**
-     * Finds top K historical 10-bar ATR-normalized candle-structure analogs within the asset's own history
-     * and computes empirical forward 6-bar & 12-bar outcomes with zero look-ahead bias.
-     */
     internal fun matchHistoricalAnalogs(bars: List<Candle>, fallbackAtr: Double): AnalogMatchSummary {
         val window = 10
         val fwdHorizon = 12
@@ -365,7 +375,7 @@ object MasterMarketForecastEngine {
             return AnalogMatchSummary(0, 0, 0.0, 0.0, 50, "تاریخچه کافی برای تطبیق الگو موجود نیست")
         }
 
-        val atrSeries = IndicatorMath.atr(bars, 14)
+        val atrSeries = StrictIndicatorMath.atrSeries(bars, 14)
 
         fun extractSignature(endIdx: Int): DoubleArray {
             val out = DoubleArray(window * 3)
@@ -373,35 +383,29 @@ object MasterMarketForecastEngine {
             for (i in (endIdx - window + 1)..endIdx) {
                 val b = bars[i]
                 val prevClose = if (i > 0) bars[i - 1].close else b.open
-                val a = atrSeries[i].coerceAtLeast(fallbackAtr * 0.25).coerceAtLeast(1e-9)
-                out[k++] = IndicatorMath.clamp((b.close - prevClose) / a, -3.0, 3.0)
-                out[k++] = IndicatorMath.clamp((b.close - b.open) / b.range, -1.0, 1.0)
-                out[k++] = IndicatorMath.clamp(((b.close - b.low) / b.range) - 0.5, -0.5, 0.5) * 2.0
+                val rawA = atrSeries.getOrNull(i)
+                val a = (if (rawA != null && rawA.isFinite() && rawA > 0.0) rawA else fallbackAtr * 0.25).coerceAtLeast(1e-9)
+                out[k++] = clamp((b.close - prevClose) / a, -3.0, 3.0)
+                out[k++] = clamp((b.close - b.open) / b.range, -1.0, 1.0)
+                out[k++] = clamp(((b.close - b.low) / b.range) - 0.5, -0.5, 0.5) * 2.0
             }
             return out
         }
 
         fun cosineSim(a: DoubleArray, b: DoubleArray): Double {
-            var dot = 0.0
-            var na = 0.0
-            var nb = 0.0
-            for (i in a.indices) {
-                dot += a[i] * b[i]
-                na += a[i] * a[i]
-                nb += b[i] * b[i]
-            }
+            var dot = 0.0; var na = 0.0; var nb = 0.0
+            for (i in a.indices) { dot += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i] }
             val denom = sqrt(na * nb)
             return if (denom > 1e-9) (dot / denom).coerceIn(-1.0, 1.0) else 0.0
         }
 
         val currentSig = extractSignature(n - 1)
         val minIdx = max(window, n - 250)
-        val maxIdx = n - 1 - fwdHorizon - 1 // strictly exclude overlapping recent bars
+        val maxIdx = n - 1 - fwdHorizon - 1
 
         val candidates = ArrayList<AnalogHit>()
         for (idx in minIdx..maxIdx) {
-            val sig = extractSignature(idx)
-            val sim = cosineSim(currentSig, sig)
+            val sim = cosineSim(currentSig, extractSignature(idx))
             if (sim >= 0.35) {
                 val baseClose = bars[idx].close.coerceAtLeast(1e-9)
                 val fwd6 = ((bars[idx + 6].close - baseClose) / baseClose) * 100.0
@@ -421,14 +425,13 @@ object MasterMarketForecastEngine {
         val bullWins = top.count { it.fwd12Pct > 0.0 }
         val bullWinPct = ((bullWins.toDouble() / top.size.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
 
-        val summaryFa = "${top.size} الگوی مشابه (شباهت $avgSimPct%) · میانه ۱۲ کندل بعد: ${"%+.2f".format(med12)}% ($bullWinPct% صعودی)"
         return AnalogMatchSummary(
             matchedCount = top.size,
             avgSimilarityPct = avgSimPct,
             medianFwd6Pct = med6,
             medianFwd12Pct = med12,
             bullishWinRatePct = bullWinPct,
-            summaryFa = summaryFa
+            summaryFa = "${top.size} الگوی مشابه (شباهت $avgSimPct%) · میانه ۱۲ کندل بعد: ${"%+.2f".format(med12)}% ($bullWinPct% صعودی)"
         )
     }
 
@@ -436,7 +439,7 @@ object MasterMarketForecastEngine {
         val candidates = mutableListOf<Pair<Double, String>>()
         val minDist = atr * 0.45
         if (tech.resistance > price + minDist) candidates.add(tech.resistance to "مقاومت ساختاری")
-        if (tech.vah > price + minDist) candidates.add(tech.vah to "سقف ناحیه ارزش (VAH)")
+        if (tech.vah.isFinite() && tech.vah > price + minDist) candidates.add(tech.vah to "سقف ناحیه ارزش (VAH)")
         if (tech.ichimoku.valid && tech.ichimoku.cloudTop > price + minDist) candidates.add(tech.ichimoku.cloudTop to "سقف ابر کومو")
         if (tech.ichimoku.valid && tech.ichimoku.kijun > price + minDist) candidates.add(tech.ichimoku.kijun to "کیجون-سن ایچیموکو")
         tech.orderBlocks.filter { !it.isBullish && !it.mitigated && it.low > price + minDist }
@@ -445,16 +448,14 @@ object MasterMarketForecastEngine {
         tech.fvgs.filter { !it.isBullish && !it.filled && it.bottom > price + minDist }
             .minByOrNull { it.bottom }
             ?.let { candidates.add(it.bottom to "گپ FVG نزولی") }
-
-        return candidates.minByOrNull { it.first }
-            ?: ((price + atr * 2.2) to "گسترش نوسانی ATR+")
+        return candidates.minByOrNull { it.first } ?: ((price + atr * 2.2) to "گسترش نوسانی ATR+")
     }
 
     private fun selectLowerMagnet(price: Double, atr: Double, tech: TechnicalBrainResult): Pair<Double, String> {
         val candidates = mutableListOf<Pair<Double, String>>()
         val minDist = atr * 0.45
         if (tech.support in (price * 0.2)..(price - minDist)) candidates.add(tech.support to "حمایت ساختاری")
-        if (tech.valPrice in (price * 0.2)..(price - minDist)) candidates.add(tech.valPrice to "کف ناحیه ارزش (VAL)")
+        if (tech.valPrice.isFinite() && tech.valPrice in (price * 0.2)..(price - minDist)) candidates.add(tech.valPrice to "کف ناحیه ارزش (VAL)")
         if (tech.ichimoku.valid && tech.ichimoku.cloudBot in (price * 0.2)..(price - minDist)) candidates.add(tech.ichimoku.cloudBot to "کف ابر کومو")
         if (tech.ichimoku.valid && tech.ichimoku.kijun in (price * 0.2)..(price - minDist)) candidates.add(tech.ichimoku.kijun to "کیجون-سن ایچیموکو")
         tech.orderBlocks.filter { it.isBullish && !it.mitigated && it.high in (price * 0.2)..(price - minDist) }
@@ -463,9 +464,7 @@ object MasterMarketForecastEngine {
         tech.fvgs.filter { it.isBullish && !it.filled && it.top in (price * 0.2)..(price - minDist) }
             .maxByOrNull { it.top }
             ?.let { candidates.add(it.top to "گپ FVG صعودی") }
-
-        return candidates.maxByOrNull { it.first }
-            ?: ((price - atr * 2.2).coerceAtLeast(price * 0.25) to "گسترش نوسانی ATR-")
+        return candidates.maxByOrNull { it.first } ?: ((price - atr * 2.2).coerceAtLeast(price * 0.25) to "گسترش نوسانی ATR-")
     }
 
     private fun median(values: List<Double>): Double {

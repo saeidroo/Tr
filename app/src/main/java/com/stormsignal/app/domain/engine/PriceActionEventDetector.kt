@@ -12,9 +12,10 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Strictly non-repainting Price Action event detector over closed candles only.
+ * Strictly non-repainting Price Action event detector over closed candles only (Phase 2 — Strict Parity).
  *
  * Guarantees:
+ * - Zero dependency on legacy indicator math; uses StrictIndicatorMath confirmed pivots exclusively.
  * - Only confirmed pivots (confirmed at pivot.index + pivotRight < closedBars.size) are used.
  * - No candle beyond confirmationCandleIndex is inspected when confirming an event.
  * - Zero-range candles (high - low <= 1e-12) and invalid OHLC bars are rejected/guarded safely.
@@ -68,11 +69,29 @@ object PriceActionEventDetector {
     }
 
     /**
+     * Convenience bridge accepting StrictIndicatorMath nullable series (`List<Double?>`)
+     * directly without fabricating warmup defaults (nulls map to `Double.NaN`).
+     */
+    fun detectEventsFromNullableSeries(
+        closedBars: List<Candle>,
+        sourceTimeframe: String = "4h",
+        pivotLeft: Int = DEFAULT_PIVOT_LEFT,
+        pivotRight: Int = DEFAULT_PIVOT_RIGHT,
+        ema20Series: List<Double?> = emptyList(),
+        atr14Series: List<Double?> = emptyList(),
+        maxHistoryWindow: Int = 120
+    ): List<PriceActionEvent> = detectEvents(
+        closedBars = closedBars,
+        sourceTimeframe = sourceTimeframe,
+        pivotLeft = pivotLeft,
+        pivotRight = pivotRight,
+        ema20Series = ema20Series.map { it ?: Double.NaN },
+        atr14Series = atr14Series.map { it ?: Double.NaN },
+        maxHistoryWindow = maxHistoryWindow
+    )
+
+    /**
      * Detects strictly non-repainting typed Price Action events from closed candles.
-     *
-     * Note: Invalid OHLC candles invalidate their immediate bar checks rather than crashing or
-     * emitting fake signals. If [closedBars] contains any invalid candle at the end or insufficient
-     * valid bars, the result stays safely empty/partial.
      */
     fun detectEvents(
         closedBars: List<Candle>,
@@ -94,17 +113,17 @@ object PriceActionEventDetector {
 
         // Precompute strictly non-repainting confirmed pivots with confirmation index = p.index + pivotRight
         val allPivots = if (n >= pivotLeft + pivotRight + 1) {
-            IndicatorMath.confirmedPivots(closedBars, pivotLeft, pivotRight)
+            StrictIndicatorMath.confirmedPivots(closedBars, pivotLeft, pivotRight)
         } else emptyList()
 
-        val confirmedHighs = mutableListOf<IndicatorMath.PivotPoint>()
-        val confirmedLows = mutableListOf<IndicatorMath.PivotPoint>()
+        val confirmedHighs = mutableListOf<StrictIndicatorMath.StrictPivotPoint>()
+        val confirmedLows = mutableListOf<StrictIndicatorMath.StrictPivotPoint>()
         val pivotsByConfirmBar = allPivots.groupBy { it.index + pivotRight }
 
         // Keep chronological scan strictly causal: at bar i we ONLY see pivots confirmed at <= i
         var currentHhHl = "UNKNOWN"
-        var lastHighLevel: IndicatorMath.PivotPoint? = null
-        var lastLowLevel: IndicatorMath.PivotPoint? = null
+        var lastHighLevel: StrictIndicatorMath.StrictPivotPoint? = null
+        var lastLowLevel: StrictIndicatorMath.StrictPivotPoint? = null
         val brokenHighs = mutableSetOf<Int>()
         val brokenLows = mutableSetOf<Int>()
         var lastBullBosIdx = -10
@@ -280,7 +299,6 @@ object PriceActionEventDetector {
                     )
                     brokenHighs.add(swingH.index)
                 } else if (i - lastBullBosIdx >= 2) {
-                    // Structure confirmed by close beyond swing high; volume tracked separately!
                     addEvent(
                         PriceActionEvent(
                             eventId = "BULLISH_BOS_${swingH.index}_$i",
@@ -802,10 +820,13 @@ object PriceActionEventDetector {
         val touchCount: Int
     )
 
-    private fun clusterZones(pivots: List<IndicatorMath.PivotPoint>, tolerance: Double): List<ZoneCluster> {
+    private fun clusterZones(
+        pivots: List<StrictIndicatorMath.StrictPivotPoint>,
+        tolerance: Double
+    ): List<ZoneCluster> {
         if (pivots.isEmpty()) return emptyList()
         val sorted = pivots.sortedBy { it.price }
-        val clusters = mutableListOf<MutableList<IndicatorMath.PivotPoint>>()
+        val clusters = mutableListOf<MutableList<StrictIndicatorMath.StrictPivotPoint>>()
         for (p in sorted) {
             val existing = clusters.lastOrNull()
             if (existing != null && abs(p.price - existing.map { it.price }.average()) <= tolerance) {
